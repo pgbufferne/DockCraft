@@ -1,0 +1,18 @@
+[package]
+name = "dockcraft-core"
+description = "DockCraft : modèle de données, magnification gaussienne, configuration TOML et protocole IPC (JSON-RPC / MCP)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+dirs.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

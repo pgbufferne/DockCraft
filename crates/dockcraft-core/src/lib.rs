@@ -1,0 +1,11 @@
+//! Cœur indépendant de la plateforme et du rendu : aucune dépendance X11 / egui ici.
+
+pub mod config;
+pub mod geometry;
+pub mod ipc;
+pub mod magnify;
+pub mod model;
+
+pub use config::{Config, ConfigError, DockPosition};
+pub use geometry::PxRect;
+pub use model::{AppCatalog, AppId, DockItem, DockLayout, DockModel, IconRef, ItemKind, WindowId, WindowInfo};

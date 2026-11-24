@@ -1,0 +1,147 @@
+//! Lecture des fenêtres de premier niveau : `_NET_CLIENT_LIST`, `_NET_ACTIVE_WINDOW`, propriétés ICCCM/EWMH.
+
+use dockcraft_core::{WindowId, WindowInfo};
+use x11rb::{
+    cookie::Cookie,
+    errors::ReplyError,
+    protocol::xproto::{AtomEnum, ConnectionExt as _, GetPropertyReply, Window},
+    rust_connection::RustConnection,
+};
+
+use super::Inner;
+use crate::{
+    backend::{BackendError, DesktopSnapshot, IconImage, Result},
+    desktop_entry::WindowHints,
+};
+
+type PropCookie<'c> = Cookie<'c, RustConnection, GetPropertyReply>;
+
+/// `None` si la fenêtre a disparu entre-temps (BadWindow) : situation normale, pas une erreur.
+fn reply(c: PropCookie<'_>) -> Result<Option<GetPropertyReply>> {
+    match c.reply() {
+        Ok(r) => Ok(Some(r)),
+        Err(ReplyError::X11Error(_)) => Ok(None),
+        Err(e) => Err(BackendError::from(e)),
+    }
+}
+
+fn words(r: &GetPropertyReply) -> Vec<u32> {
+    r.value32().map(Iterator::collect).unwrap_or_default()
+}
+
+fn text(r: &GetPropertyReply) -> Option<String> {
+    (r.value_len > 0).then(|| String::from_utf8_lossy(&r.value).trim_end_matches('\0').to_owned()).filter(|s| !s.is_empty())
+}
+
+impl Inner {
+    fn get(&self, w: Window, prop: impl Into<u32>, ty: impl Into<u32>, len: u32) -> Result<PropCookie<'_>> {
+        Ok(self.conn.get_property(false, w, prop, ty, 0, len)?)
+    }
+
+    pub(super) fn client_list(&self) -> Result<Vec<Window>> {
+        let c = self.get(self.root, self.atoms._NET_CLIENT_LIST, AtomEnum::WINDOW, 4096)?;
+        Ok(reply(c)?.map(|r| words(&r)).unwrap_or_default())
+    }
+
+    pub(super) fn active_window(&self) -> Result<Option<Window>> {
+        let c = self.get(self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW, 1)?;
+        Ok(reply(c)?.and_then(|r| words(&r).first().copied()).filter(|w| *w != 0))
+    }
+
+    /// Toutes les requêtes d'une fenêtre partent *avant* la première lecture de réponse (pipelining).
+    /// Renvoie `None` pour les fenêtres à ignorer (docks, bureau, hors barre des tâches…).
+    pub(super) fn read_window(&self, w: Window) -> Result<Option<WindowInfo>> {
+        let a = &self.atoms;
+        let c_type = self.get(w, a._NET_WM_WINDOW_TYPE, AtomEnum::ATOM, 16)?;
+        let c_state = self.get(w, a._NET_WM_STATE, AtomEnum::ATOM, 32)?;
+        let c_name = self.get(w, a._NET_WM_NAME, a.UTF8_STRING, 256)?;
+        let c_name_legacy = self.get(w, AtomEnum::WM_NAME, AtomEnum::ANY, 256)?;
+        let c_class = self.get(w, AtomEnum::WM_CLASS, AtomEnum::STRING, 256)?;
+        let c_gtk = self.get(w, a._GTK_APPLICATION_ID, a.UTF8_STRING, 64)?;
+        let c_pid = self.get(w, a._NET_WM_PID, AtomEnum::CARDINAL, 1)?;
+        let c_desktop = self.get(w, a._NET_WM_DESKTOP, AtomEnum::CARDINAL, 1)?;
+        let c_hints = self.get(w, AtomEnum::WM_HINTS, AtomEnum::WM_HINTS, 9)?;
+
+        let (Some(r_type), Some(r_state), Some(r_name), Some(r_legacy), Some(r_class), Some(r_gtk), Some(r_pid), Some(r_desktop), Some(r_hints)) =
+            (reply(c_type)?, reply(c_state)?, reply(c_name)?, reply(c_name_legacy)?, reply(c_class)?, reply(c_gtk)?, reply(c_pid)?, reply(c_desktop)?, reply(c_hints)?)
+        else {
+            return Ok(None); // la fenêtre a disparu
+        };
+
+        // Seules les fenêtres « normales » ou les dialogues (ou sans type) ont leur place dans un Dock.
+        let types = words(&r_type);
+        if !types.is_empty() && !types.iter().any(|t| *t == a._NET_WM_WINDOW_TYPE_NORMAL || *t == a._NET_WM_WINDOW_TYPE_DIALOG) {
+            return Ok(None);
+        }
+        let states = words(&r_state);
+        if states.contains(&a._NET_WM_STATE_SKIP_TASKBAR) {
+            return Ok(None);
+        }
+
+        // WM_CLASS = « instance\0classe\0 ».
+        let class_text = String::from_utf8_lossy(&r_class.value).into_owned();
+        let mut parts = class_text.split('\0').filter(|s| !s.is_empty());
+        let (wm_instance, wm_class) = (parts.next().map(String::from), parts.next().map(String::from));
+        let gtk_app_id = text(&r_gtk);
+        let pid = words(&r_pid).first().copied();
+        // Les fenêtres de DockCraft lui-même (lanceur, menus) n'ont pas leur place dans le Dock.
+        if pid == Some(std::process::id()) {
+            return Ok(None);
+        }
+        // WM_HINTS : `flags` est le 1er mot ; UrgencyHint = 1 << 8.
+        let urgent_hint = words(&r_hints).first().is_some_and(|f| f & (1 << 8) != 0);
+
+        let hints = WindowHints { wm_class: wm_class.as_deref(), wm_instance: wm_instance.as_deref(), gtk_application_id: gtk_app_id.as_deref(), pid };
+        let app_id = self.index.resolve(&hints).map(|e| e.id.clone());
+
+        Ok(Some(WindowInfo {
+            id: WindowId(u64::from(w)),
+            title: text(&r_name).or_else(|| text(&r_legacy)).unwrap_or_default(),
+            wm_instance,
+            wm_class,
+            gtk_app_id,
+            pid,
+            app_id,
+            desktop: words(&r_desktop).first().copied(),
+            minimized: states.contains(&a._NET_WM_STATE_HIDDEN),
+            demands_attention: urgent_hint || states.contains(&a._NET_WM_STATE_DEMANDS_ATTENTION),
+        }))
+    }
+
+    pub(super) fn snapshot(&self) -> Result<DesktopSnapshot> {
+        let mut windows = Vec::new();
+        for w in self.client_list()? {
+            if let Some(info) = self.read_window(w)? {
+                windows.push(info);
+            }
+        }
+        let active = self.active_window()?.map(|w| WindowId(u64::from(w)));
+        Ok(DesktopSnapshot { windows, active })
+    }
+
+    /// `_NET_WM_ICON` : suite de blocs `[largeur, hauteur, largeur×hauteur pixels ARGB]`.
+    /// Choisit la plus petite icône ≥ `min_size`, sinon la plus grande disponible.
+    pub(super) fn window_icon(&self, w: Window, min_size: u32) -> Result<Option<IconImage>> {
+        let c = self.get(w, self.atoms._NET_WM_ICON, AtomEnum::CARDINAL, 1 << 18)?;
+        let Some(data) = reply(c)?.map(|r| words(&r)) else { return Ok(None) };
+
+        let mut best: Option<(u32, u32, &[u32])> = None;
+        let mut rest = data.as_slice();
+        while let [width, height, tail @ ..] = rest {
+            let n = (*width as usize).saturating_mul(*height as usize);
+            if *width == 0 || *height == 0 || n > tail.len() {
+                break;
+            }
+            let (pixels, next) = tail.split_at(n);
+            let better = match best {
+                None => true,
+                Some((bw, _, _)) => (*width >= min_size && (bw < min_size || *width < bw)) || (bw < min_size && *width > bw),
+            };
+            if better {
+                best = Some((*width, *height, pixels));
+            }
+            rest = next;
+        }
+        Ok(best.map(|(w, h, px)| IconImage::from_argb32(w, h, px)))
+    }
+}

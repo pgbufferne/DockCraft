@@ -1,0 +1,215 @@
+//! Le contrat entre l'UI et le système de fenêtres.
+
+use std::sync::{Arc, mpsc::Sender};
+
+use dockcraft_core::{DockPosition, PxRect, WindowId, WindowInfo};
+
+#[derive(Debug, thiserror::Error)]
+pub enum BackendError {
+    #[error("connexion au serveur d'affichage: {0}")]
+    Connection(String),
+    #[error("requête échouée: {0}")]
+    Protocol(String),
+    #[error("« {feature} » n'est pas pris en charge par le backend {backend}")]
+    Unsupported { backend: &'static str, feature: &'static str },
+    #[error("la fenêtre {0:#x} n'existe plus")]
+    NoSuchWindow(u64),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+pub type Result<T> = std::result::Result<T, BackendError>;
+
+/// Identifiant natif de la fenêtre du Dock (XID sous X11, HWND sous Windows).
+pub type NativeWindowId = u64;
+
+/// Fonction appelée par le thread d'événements pour réveiller la boucle UI.
+pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MonitorInfo {
+    pub name: String,
+    pub rect: PxRect,
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScreenInfo {
+    /// Taille totale de l'écran virtuel (racine X11), en pixels.
+    pub size: (u32, u32),
+    pub monitors: Vec<MonitorInfo>,
+}
+
+impl ScreenInfo {
+    pub fn primary(&self) -> &MonitorInfo {
+        self.monitors.iter().find(|m| m.primary).unwrap_or(&self.monitors[0])
+    }
+}
+
+/// Image d'icône RGBA 8 bits, **alpha prémultiplié**.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IconImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba_premultiplied: Vec<u8>,
+}
+
+impl IconImage {
+    /// Convertit des pixels `0xAARRGGBB` (alpha non prémultiplié, format `_NET_WM_ICON`).
+    pub fn from_argb32(width: u32, height: u32, argb: &[u32]) -> Self {
+        let mut out = Vec::with_capacity(argb.len() * 4);
+        for &p in argb {
+            let (a, r, g, b) = ((p >> 24) & 0xff, (p >> 16) & 0xff, (p >> 8) & 0xff, p & 0xff);
+            let premul = |c: u32| ((c * a + 127) / 255) as u8;
+            out.extend_from_slice(&[premul(r), premul(g), premul(b), a as u8]);
+        }
+        Self { width, height, rgba_premultiplied: out }
+    }
+}
+
+/// Réservation d'espace EWMH (`_NET_WM_STRUT_PARTIAL`) : les fenêtres maximisées
+/// s'arrêtent avant cette zone. Toutes les valeurs sont en pixels, **mesurées depuis
+/// le bord de l'écran virtuel** (et non du moniteur) — d'où `for_edge`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct StrutReservation {
+    pub left: u32,
+    pub right: u32,
+    pub top: u32,
+    pub bottom: u32,
+    pub left_start_y: u32,
+    pub left_end_y: u32,
+    pub right_start_y: u32,
+    pub right_end_y: u32,
+    pub top_start_x: u32,
+    pub top_end_x: u32,
+    pub bottom_start_x: u32,
+    pub bottom_end_x: u32,
+}
+
+impl StrutReservation {
+    /// `thickness` : épaisseur à réserver à partir du bord du *moniteur* ;
+    /// `monitor` : rectangle du moniteur portant le Dock ; `screen` : taille de l'écran virtuel.
+    pub fn for_edge(edge: DockPosition, thickness: u32, monitor: PxRect, screen: (u32, u32)) -> Self {
+        let (mx, my) = (monitor.x.max(0) as u32, monitor.y.max(0) as u32);
+        let (mr, mb) = (monitor.right().max(0) as u32, monitor.bottom().max(0) as u32);
+        let mut s = Self::default();
+        match edge {
+            DockPosition::Bottom => {
+                s.bottom = thickness + screen.1.saturating_sub(mb);
+                s.bottom_start_x = mx;
+                s.bottom_end_x = mr.saturating_sub(1);
+            }
+            DockPosition::Left => {
+                s.left = thickness + mx;
+                s.left_start_y = my;
+                s.left_end_y = mb.saturating_sub(1);
+            }
+            DockPosition::Right => {
+                s.right = thickness + screen.0.saturating_sub(mr);
+                s.right_start_y = my;
+                s.right_end_y = mb.saturating_sub(1);
+            }
+        }
+        s
+    }
+
+    /// Ordre imposé par la spécification : left, right, top, bottom, puis les 8 bornes.
+    pub fn to_partial(&self) -> [u32; 12] {
+        [
+            self.left, self.right, self.top, self.bottom,
+            self.left_start_y, self.left_end_y, self.right_start_y, self.right_end_y,
+            self.top_start_x, self.top_end_x, self.bottom_start_x, self.bottom_end_x,
+        ]
+    }
+
+    /// Ancienne propriété `_NET_WM_STRUT`, lue par les gestionnaires qui ignorent la variante partielle.
+    pub fn to_legacy(&self) -> [u32; 4] {
+        [self.left, self.right, self.top, self.bottom]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DesktopSnapshot {
+    pub windows: Vec<WindowInfo>,
+    pub active: Option<WindowId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendEvent {
+    /// La liste des fenêtres, la fenêtre active ou un titre/état a changé.
+    Snapshot(DesktopSnapshot),
+    /// Géométrie des moniteurs modifiée (RandR) : l'UI doit repositionner le Dock.
+    ScreenChanged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    pub struts: bool,
+    pub input_region: bool,
+    pub window_list: bool,
+    pub minimize: bool,
+}
+
+/// Opérations dont le Dock a besoin ; toutes prennent `&self` (backend partagé entre threads).
+pub trait DesktopBackend: Send + Sync {
+    fn name(&self) -> &'static str;
+    fn capabilities(&self) -> Capabilities;
+
+    /// Moniteurs et taille de l'écran virtuel.
+    fn screen_info(&self) -> Result<ScreenInfo>;
+
+    /// Type « dock », état « sticky / au-dessus / hors barre des tâches », tous bureaux virtuels.
+    fn setup_dock_window(&self, window: NativeWindowId, edge: DockPosition) -> Result<()>;
+    /// Position absolue (racine) et taille réelles de la fenêtre, telles que le gestionnaire de
+    /// fenêtres les a appliquées — qui peuvent différer de la demande.
+    fn window_geometry(&self, window: NativeWindowId) -> Result<PxRect>;
+    /// Place la fenêtre en pixels physiques (indépendamment du facteur d'échelle du toolkit).
+    fn place_window(&self, window: NativeWindowId, rect: PxRect) -> Result<()>;
+    /// `Some` : réserve l'espace ; `None` : libère (mode masquage automatique).
+    fn reserve_space(&self, window: NativeWindowId, strut: Option<StrutReservation>) -> Result<()>;
+    /// Restreint la zone cliquable (le reste laisse passer les clics) ; `None` = fenêtre entière.
+    fn set_input_region(&self, window: NativeWindowId, region: Option<&[PxRect]>) -> Result<()>;
+
+    /// Fenêtres ouvertes, ordre de mappage, fenêtres « normales » uniquement.
+    fn snapshot(&self) -> Result<DesktopSnapshot>;
+    /// Lance un thread qui envoie un [`BackendEvent`] à chaque changement (coalescés) puis appelle `wake`.
+    fn start_event_stream(&self, tx: Sender<BackendEvent>, wake: WakeFn) -> Result<()>;
+
+    fn activate_window(&self, id: WindowId) -> Result<()>;
+    fn minimize_window(&self, id: WindowId) -> Result<()>;
+    fn close_window(&self, id: WindowId) -> Result<()>;
+    /// Icône embarquée par la fenêtre (repli quand le thème n'en fournit pas).
+    fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strut_bottom_single_monitor() {
+        let s = StrutReservation::for_edge(DockPosition::Bottom, 70, PxRect::new(0, 0, 1920, 1080), (1920, 1080));
+        assert_eq!(s.to_partial(), [0, 0, 0, 70, 0, 0, 0, 0, 0, 0, 0, 1919]);
+        assert_eq!(s.to_legacy(), [0, 0, 0, 70]);
+    }
+
+    #[test]
+    fn strut_is_measured_from_the_virtual_screen_edge() {
+        // Deux moniteurs côte à côte ; le second est plus court (décalé vers le haut).
+        let right_mon = PxRect::new(1920, 0, 1280, 800);
+        let s = StrutReservation::for_edge(DockPosition::Bottom, 70, right_mon, (3200, 1080));
+        assert_eq!(s.bottom, 70 + (1080 - 800));
+        assert_eq!((s.bottom_start_x, s.bottom_end_x), (1920, 3199));
+        let l = StrutReservation::for_edge(DockPosition::Left, 70, right_mon, (3200, 1080));
+        assert_eq!((l.left, l.left_start_y, l.left_end_y), (70 + 1920, 0, 799));
+        let r = StrutReservation::for_edge(DockPosition::Right, 70, PxRect::new(0, 0, 1920, 1080), (3200, 1080));
+        assert_eq!(r.right, 70 + 1280);
+    }
+
+    #[test]
+    fn argb_is_premultiplied() {
+        let img = IconImage::from_argb32(1, 2, &[0x80ff0000, 0xff00ff00]);
+        assert_eq!(&img.rgba_premultiplied[..4], &[128, 0, 0, 128]);
+        assert_eq!(&img.rgba_premultiplied[4..], &[0, 255, 0, 255]);
+    }
+}

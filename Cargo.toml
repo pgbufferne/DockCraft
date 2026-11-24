@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/dockcraft-core",
+    "crates/dockcraft-platform",
+    "crates/dockcraft-ui",
+    "crates/dockcraft",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT OR Apache-2.0"
+repository = "https://example.invalid/craftdock"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.dependencies]
+# --- crates internes ---
+dockcraft-core     = { path = "crates/dockcraft-core" }
+dockcraft-platform = { path = "crates/dockcraft-platform" }
+dockcraft-ui       = { path = "crates/dockcraft-ui" }
+
+# --- sérialisation / config ---
+serde       = { version = "=1.0.229", features = ["derive"] }
+serde_json  = "=1.0.154"
+toml        = "=1.2.2"
+dirs        = "=7.0.0"
+
+# --- rendu : egui + wgpu (sans WebView) ---
+egui   = { version = "=0.37.0", default-features = false }
+eframe = { version = "=0.37.0", default-features = false, features = ["default_fonts", "x11"] }
+
+# --- backends système ---
+x11rb                    = { version = "=0.14.0", features = ["randr", "shape"] }
+smithay-client-toolkit   = "=0.21.1"          # Phase 2 (Wayland)
+windows                  = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] } # Phase 3
+raw-window-handle        = "=0.6.2"
+
+# --- icônes ---
+freedesktop-icons = "=0.4.0"
+resvg             = { version = "=0.50.0", default-features = false }
+image             = { version = "=0.25.10", default-features = false, features = ["png"] }
+
+# --- erreurs / logs / CLI ---
+thiserror           = "=2.0.21"
+anyhow              = "=1.0.105"
+tracing             = "=0.1.44"
+tracing-subscriber  = { version = "=0.3.23", features = ["env-filter"] }
+clap                = { version = "=4.6.9", features = ["derive"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

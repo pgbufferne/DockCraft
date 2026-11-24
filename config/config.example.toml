@@ -1,0 +1,37 @@
+# ~/.config/dockcraft/config.toml — tous les champs sont optionnels (valeurs par défaut ci-dessous).
+
+# Applications épinglées (identifiants .desktop), dans l'ordre d'affichage. Celles qui ne sont pas
+# installées sont ignorées. `dockcraft --pin <app>` / `--unpin <app>` modifient cette liste.
+pinned = ["nemo.desktop", "firefox-esr.desktop", "xfce4-Terminal.desktop"]
+
+[dock]
+position = "bottom"        # bottom | left | right
+icon_size = 48.0           # points logiques
+spacing = 6.0
+margin = 6.0               # distance au bord de l'écran
+padding = 8.0              # marge interne du socle
+monitor = ""               # nom RandR (xrandr), indice, ou vide = écran principal
+autohide = false           # true : plus de struts (les fenêtres maximisées passent dessous)
+launcher_command = ""      # vide = lanceur intégré (recherche + grille) ; sinon commande, ex. "rofi -show drun"
+
+[magnification]
+enabled = true
+factor = 1.9               # agrandissement maximal (1.0 = aucun)
+sigma_icons = 1.5          # largeur de la gaussienne, en « pas d'icône »
+
+[running]
+mode = "recent"            # recent | all
+recent_count = 3
+
+[appearance]
+theme = "system"           # system | light | dark
+corner_radius = 18.0
+shelf_opacity = 0.55
+show_labels = true
+
+[render]
+backend = "wgpu"           # wgpu | glow (glow : compiler avec --no-default-features --features glow)
+
+[[stacks]]
+path = "~/Downloads"
+display = "fan"            # fan | grid | list   (le rendu des piles arrive en V1.1)

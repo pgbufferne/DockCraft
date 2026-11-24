@@ -1,0 +1,32 @@
+[package]
+name = "dockcraft-platform"
+description = "DockCraft : trait DesktopBackend et implémentations X11 (complète), Wayland et Windows (stubs)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["x11"]
+x11 = ["dep:x11rb"]
+wayland = ["dep:smithay-client-toolkit"]
+
+[dependencies]
+dockcraft-core.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+freedesktop-icons.workspace = true
+resvg.workspace = true
+image.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { workspace = true, optional = true }
+smithay-client-toolkit = { workspace = true, optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

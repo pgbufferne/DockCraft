@@ -1,0 +1,35 @@
+gitignore
+# ==========================================
+# Rust / Cargo
+# ==========================================
+/target/
+**/*.rs.bk
+*.pdb
+
+# Note : Pour une application (binaire), on garde généralement Cargo.lock
+# sur Git pour garantir des builds reproductibles.
+# Décommente la ligne ci-dessous uniquement si tu publies une bibliothèque :
+# Cargo.lock
+
+# ==========================================
+# Fichiers de config / données locales de test
+# ==========================================
+config.local.toml
+*.log
+*.sock
+
+# ==========================================
+# Éditeurs & IDE
+# ==========================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ==========================================
+# Système (Linux & Windows)
+# ==========================================
+.DS_Store
+Thumbs.db
+desktop.ini
