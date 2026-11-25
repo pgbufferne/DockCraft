@@ -589,6 +589,7 @@ dependencies = [
  "freedesktop-icons",
  "image",
  "resvg",
+ "serde_json",
  "smithay-client-toolkit",
  "thiserror 2.0.21",
  "tracing",

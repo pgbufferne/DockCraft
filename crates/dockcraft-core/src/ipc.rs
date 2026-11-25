@@ -8,6 +8,11 @@
 //! {"jsonrpc":"2.0","id":1,"method":"dock.badge","params":{"app":"firefox","count":3}}
 //! ```
 
+use std::{
+    io::{self, BufRead, Write},
+    path::PathBuf,
+};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -151,6 +156,49 @@ where
     })
 }
 
+/// Reçoit les commandes ; appelé depuis les threads de connexion (commun à tous les transports).
+pub trait Handler: Send + Sync + 'static {
+    fn handle(&self, cmd: Command) -> Result<Value, RpcError>;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("DockCraft ne répond pas sur {path} (est-il lancé ?): {source}")]
+    Connect { path: PathBuf, #[source] source: io::Error },
+    #[error("erreur d'entrée/sortie: {0}")]
+    Io(#[from] io::Error),
+    #[error("réponse invalide: {0}")]
+    Protocol(String),
+    #[error(transparent)]
+    Rpc(#[from] RpcError),
+}
+
+/// Boucle serveur d'une connexion : une requête JSON par ligne, une réponse par ligne.
+/// Indépendante du transport (socket Unix, named pipe…).
+pub fn serve_lines<R: BufRead, W: Write, H: Handler>(reader: R, mut writer: W, handler: &H) {
+    for line in reader.lines() {
+        let Ok(line) = line else { return };
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(resp) = dispatch(&line, |cmd| handler.handle(cmd)) {
+            if writeln!(writer, "{resp}").is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// Interprète la ligne de réponse d'un serveur : `result` en cas de succès, sinon l'erreur RPC.
+pub fn parse_reply(line: &str) -> Result<Value, ClientError> {
+    let resp: Value = serde_json::from_str(line).map_err(|e| ClientError::Protocol(e.to_string()))?;
+    if let Some(err) = resp.get("error") {
+        let e: RpcError = serde_json::from_value(err.clone()).map_err(|e| ClientError::Protocol(e.to_string()))?;
+        return Err(e.into());
+    }
+    resp.get("result").cloned().ok_or_else(|| ClientError::Protocol("ni result ni error".into()))
+}
+
 #[cfg(unix)]
 pub mod transport {
     use std::{
@@ -164,7 +212,8 @@ pub mod transport {
 
     use serde_json::Value;
 
-    use super::{Command, RpcError, dispatch};
+    pub use super::{ClientError, Handler};
+    use super::{Command, parse_reply, serve_lines};
 
     /// `$XDG_RUNTIME_DIR/dockcraft.sock`, sinon `/tmp/dockcraft-<uid>.sock`.
     pub fn default_socket_path() -> PathBuf {
@@ -173,11 +222,6 @@ pub mod transport {
         }
         let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0);
         PathBuf::from(format!("/tmp/dockcraft-{uid}.sock"))
-    }
-
-    /// Reçoit les commandes ; appelé depuis les threads de connexion.
-    pub trait Handler: Send + Sync + 'static {
-        fn handle(&self, cmd: Command) -> Result<Value, RpcError>;
     }
 
     /// Démarre le serveur. Échoue avec `AddrInUse` si une autre instance répond déjà.
@@ -204,30 +248,8 @@ pub mod transport {
     }
 
     fn serve_connection<H: Handler>(stream: UnixStream, handler: &H) {
-        let Ok(mut writer) = stream.try_clone() else { return };
-        for line in BufReader::new(stream).lines() {
-            let Ok(line) = line else { return };
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Some(resp) = dispatch(&line, |cmd| handler.handle(cmd)) {
-                if writeln!(writer, "{resp}").is_err() {
-                    return;
-                }
-            }
-        }
-    }
-
-    #[derive(Debug, thiserror::Error)]
-    pub enum ClientError {
-        #[error("DockCraft ne répond pas sur {path} (est-il lancé ?): {source}")]
-        Connect { path: PathBuf, #[source] source: io::Error },
-        #[error("erreur d'entrée/sortie: {0}")]
-        Io(#[from] io::Error),
-        #[error("réponse invalide: {0}")]
-        Protocol(String),
-        #[error(transparent)]
-        Rpc(#[from] RpcError),
+        let Ok(writer) = stream.try_clone() else { return };
+        serve_lines(BufReader::new(stream), writer, handler);
     }
 
     /// Envoie une commande à l'instance en cours et renvoie le `result` JSON.
@@ -239,12 +261,7 @@ pub mod transport {
         writeln!(stream, "{req}")?;
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line)?;
-        let resp: Value = serde_json::from_str(&line).map_err(|e| ClientError::Protocol(e.to_string()))?;
-        if let Some(err) = resp.get("error") {
-            let e: RpcError = serde_json::from_value(err.clone()).map_err(|e| ClientError::Protocol(e.to_string()))?;
-            return Err(e.into());
-        }
-        resp.get("result").cloned().ok_or_else(|| ClientError::Protocol("ni result ni error".into()))
+        parse_reply(&line)
     }
 }
 
@@ -268,7 +285,8 @@ mod tests {
     #[test]
     fn app_names_are_normalised() {
         let c = Command::from_rpc("dock.pin", &json!({"app":"firefox"})).unwrap();
-        assert_eq!(c, Command::Pin { app: "firefox.desktop".into() });
+        assert_eq!(c, Command::Pin { app: normalize_app_id("firefox") });
+        assert!(matches!(&c, Command::Pin { app } if app.starts_with("firefox.")));
     }
 
     #[test]

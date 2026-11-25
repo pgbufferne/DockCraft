@@ -8,7 +8,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicU32, AtomicUsize, Ordering},
         mpsc::Sender,
     },
     time::Duration,
@@ -25,7 +25,9 @@ use windows::Win32::{
     },
 };
 
-use super::{Inner, screen};
+use super::{Inner, hwnd, screen, toplevel::visible_frame};
+use dockcraft_core::PxRect;
+
 use crate::backend::{BackendError, BackendEvent, DesktopSnapshot, Result, ScreenInfo, WakeFn};
 
 /// Délai de coalescence après le premier événement d'une rafale.
@@ -36,6 +38,7 @@ const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
 const EVENT_SYSTEM_MINIMIZEEND: u32 = 0x0017;
 const EVENT_OBJECT_CREATE: u32 = 0x8000;
 const EVENT_OBJECT_HIDE: u32 = 0x8003; // couvre CREATE, DESTROY, SHOW, HIDE
+const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
 const EVENT_OBJECT_NAMECHANGE: u32 = 0x800C;
 const EVENT_OBJECT_CLOAKED: u32 = 0x8017;
 const EVENT_OBJECT_UNCLOAKED: u32 = 0x8018;
@@ -44,15 +47,29 @@ const CHILDID_SELF: i32 = 0;
 
 /// Fil qui exécute la boucle de messages (cible des `PostThreadMessageW` du rappel).
 static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
+/// Fenêtre active (HWND) dont on suit les déplacements ; 0 = aucune. Mis à jour après chaque instantané.
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+/// Message « la fenêtre active a bougé » (le `WM_APP` simple signifie « relire les fenêtres »).
+const WM_GEOM: u32 = WM_APP + 1;
 
-unsafe extern "system" fn on_event(_: HWINEVENTHOOK, _event: u32, hwnd: HWND, id_object: i32, id_child: i32, _thread: u32, _time: u32) {
+unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _thread: u32, _time: u32) {
     // Seules les fenêtres elles-mêmes comptent (pas leurs éléments internes, curseur, etc.).
-    if id_object == OBJID_WINDOW && id_child == CHILDID_SELF && !hwnd.0.is_null() {
-        let t = HOOK_THREAD.load(Ordering::Relaxed);
-        if t != 0 {
-            // SAFETY : appel Win32 sans pointeur ; l'échec (file pleine) est sans conséquence.
-            let _ = unsafe { PostThreadMessageW(t, WM_APP, WPARAM(0), LPARAM(0)) };
+    if id_object != OBJID_WINDOW || id_child != CHILDID_SELF || hwnd.0.is_null() {
+        return;
+    }
+    let message = if event == EVENT_OBJECT_LOCATIONCHANGE {
+        // Très fréquent (toute fenêtre qui bouge) : on ne réagit qu'à la fenêtre active.
+        if hwnd.0 as usize != ACTIVE.load(Ordering::Relaxed) {
+            return;
         }
+        WM_GEOM
+    } else {
+        WM_APP
+    };
+    let t = HOOK_THREAD.load(Ordering::Relaxed);
+    if t != 0 {
+        // SAFETY : appel Win32 sans pointeur ; l'échec (file pleine) est sans conséquence.
+        let _ = unsafe { PostThreadMessageW(t, message, WPARAM(0), LPARAM(0)) };
     }
 }
 
@@ -67,6 +84,7 @@ pub(super) fn spawn(inner: Arc<Inner>, tx: Sender<BackendEvent>, wake: WakeFn) -
 fn run(inner: &Inner, tx: &Sender<BackendEvent>, wake: &WakeFn) {
     let mut last: Option<DesktopSnapshot> = None;
     let mut last_screen: Option<ScreenInfo> = screen::screen_info().ok();
+    let mut last_geometry: Option<PxRect> = None;
     let mut dirty = true; // instantané initial
 
     // SAFETY : tout est exécuté sur ce fil, qui possède sa file de messages et ses crochets.
@@ -80,6 +98,7 @@ fn run(inner: &Inner, tx: &Sender<BackendEvent>, wake: &WakeFn) {
             (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
             (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND),
             (EVENT_OBJECT_CREATE, EVENT_OBJECT_HIDE),
+            (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE),
             (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
         ];
@@ -96,14 +115,17 @@ fn run(inner: &Inner, tx: &Sender<BackendEvent>, wake: &WakeFn) {
             if dirty {
                 dirty = false;
                 match inner.snapshot() {
-                    Ok(snap) if last.as_ref() != Some(&snap) => {
-                        last = Some(snap.clone());
-                        if tx.send(BackendEvent::Snapshot(snap)).is_err() {
-                            break 'outer; // l'UI est fermée
+                    Ok(snap) => {
+                        ACTIVE.store(snap.active.map_or(0, |id| id.0 as usize), Ordering::Relaxed);
+                        last_geometry = snap.active_geometry;
+                        if last.as_ref() != Some(&snap) {
+                            last = Some(snap.clone());
+                            if tx.send(BackendEvent::Snapshot(snap)).is_err() {
+                                break 'outer; // l'UI est fermée
+                            }
+                            wake();
                         }
-                        wake();
                     }
-                    Ok(_) => {}
                     Err(e) => tracing::warn!("instantané Windows impossible: {e}"),
                 }
             }
@@ -118,6 +140,19 @@ fn run(inner: &Inner, tx: &Sender<BackendEvent>, wake: &WakeFn) {
                     std::thread::sleep(DEBOUNCE);
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {}
                     dirty = true;
+                }
+                WM_GEOM => {
+                    // La fenêtre active bouge : on ne garde que la dernière position, sans relire les propriétés.
+                    while PeekMessageW(&mut msg, None, WM_GEOM, WM_GEOM, PM_REMOVE).as_bool() {}
+                    let active = ACTIVE.load(Ordering::Relaxed);
+                    let now = (active != 0).then(|| visible_frame(hwnd(active as u64))).flatten();
+                    if now != last_geometry {
+                        last_geometry = now;
+                        if tx.send(BackendEvent::ActiveGeometry(now)).is_err() {
+                            break 'outer;
+                        }
+                        wake();
+                    }
                 }
                 WM_TIMER => {
                     let now = screen::screen_info().ok();

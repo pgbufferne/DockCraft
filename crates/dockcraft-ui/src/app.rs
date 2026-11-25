@@ -15,11 +15,11 @@ use std::{
 use dockcraft_core::{
     AppCatalog, Config, ConfigEvent, ConfigStore, DockItem, DockLayout, DockModel, DockPosition, HideMode, ItemKind, PxRect, ThemeMode,
     config::RenderBackend,
-    ipc::{Command, RpcError, transport},
+    ipc::{Command, RpcError},
     magnify::{self, MagnifyParams, StripItem},
     model::Slot,
 };
-use dockcraft_platform::{BackendError, BackendEvent, DesktopBackend, DesktopIndex, MonitorInfo, ScreenInfo, StrutReservation, WakeFn, launch};
+use dockcraft_platform::{AppIndex, BackendError, BackendEvent, DesktopBackend, MonitorInfo, ScreenInfo, StrutReservation, WakeFn, ipc_transport as transport, launch, split_command};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
@@ -44,7 +44,7 @@ pub struct RunArgs {
     pub config_path: PathBuf,
     pub config: Config,
     pub backend: Arc<dyn DesktopBackend>,
-    pub index: Arc<DesktopIndex>,
+    pub index: Arc<AppIndex>,
     /// `None` : pas de serveur IPC.
     pub socket_path: Option<PathBuf>,
 }
@@ -117,7 +117,7 @@ fn window_rect(pos: DockPosition, m: &Metrics, mon: PxRect, ppp: f32) -> PxRect 
 
 struct IpcHandler {
     model: Arc<Mutex<DockModel>>,
-    index: Arc<DesktopIndex>,
+    index: Arc<AppIndex>,
     tx: Mutex<mpsc::Sender<Command>>,
     ctx: egui::Context,
     /// Géométrie et écrans, mis à jour par l'UI : sortie de `dockcraft --state` pour le diagnostic.
@@ -137,8 +137,24 @@ impl IpcHandler {
     }
 }
 
+impl IpcHandler {
+    /// Remplace l'identifiant d'application par celui du catalogue, casse comprise : sous Windows,
+    /// `firefox.lnk` et `Firefox.lnk` désignent la même application, mais les fenêtres portent la seconde forme.
+    fn canonical(&self, cmd: Command) -> Command {
+        let fix = |app: String| self.index.get(&app).map_or(app, |e| e.id.clone());
+        match cmd {
+            Command::Pin { app } => Command::Pin { app: fix(app) },
+            Command::Unpin { app } => Command::Unpin { app: fix(app) },
+            Command::Bounce { app } => Command::Bounce { app: fix(app) },
+            Command::Badge { app, count } => Command::Badge { app: fix(app), count },
+            other => other,
+        }
+    }
+}
+
 impl transport::Handler for IpcHandler {
     fn handle(&self, cmd: Command) -> Result<Value, RpcError> {
+        let cmd = self.canonical(cmd);
         match &cmd {
             Command::State => return Ok(self.state()),
             Command::Pin { app } if !self.index.is_installed(app) => return Err(RpcError::invalid_params(format!("application introuvable: {app}"))),
@@ -163,7 +179,7 @@ struct DockApp {
     socket_path: Option<PathBuf>,
 
     backend: Arc<dyn DesktopBackend>,
-    index: Arc<DesktopIndex>,
+    index: Arc<AppIndex>,
     model: Arc<Mutex<DockModel>>,
     backend_rx: mpsc::Receiver<BackendEvent>,
     cmd_rx: mpsc::Receiver<Command>,
@@ -384,14 +400,16 @@ impl DockApp {
 
     // ── fenêtre native ──────────────────────────────────────────────────────
 
-    /// Récupère l'identifiant X11 de la fenêtre créée par winit, une seule fois.
+    /// Récupère l'identifiant natif (XID sous X11, HWND sous Windows) de la fenêtre créée par winit, une seule fois.
     fn bind_native_window(&mut self, frame: &eframe::Frame) {
         if self.native.is_some() {
             return;
         }
         let id = frame.window_handle().ok().and_then(|h| match h.as_raw() {
             RawWindowHandle::Xcb(h) => Some(u64::from(h.window.get())),
-            RawWindowHandle::Xlib(h) => Some(h.window),
+            // `c_ulong` : 64 bits sous Linux, 32 bits sous Windows (d'où la conversion explicite).
+            RawWindowHandle::Xlib(h) => Some(u64::from(h.window)),
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get() as u64),
             _ => None,
         });
         if let Some(id) = id {
@@ -658,7 +676,7 @@ impl DockApp {
 
     fn click(&mut self, item: &DockItem) {
         let result: Result<(), String> = match item.kind {
-            ItemKind::Launcher => match dockcraft_platform::desktop_entry::split_exec(&self.cfg.dock.launcher_command) {
+            ItemKind::Launcher => match split_command(&self.cfg.dock.launcher_command) {
                 // Pas de commande configurée : lanceur intégré (bascule ouvert/fermé).
                 cmd if cmd.is_empty() => {
                     self.launcher = if self.launcher.is_some() { None } else { Some(Launcher::new(&self.index)) };
@@ -673,7 +691,7 @@ impl DockApp {
                 target.map_or(Ok(()), |w| self.backend.activate_window(w).map_err(|e| e.to_string()))
             }
             ItemKind::Stack => item.folder.as_deref().map_or(Ok(()), |p| launch::open_path(p).map_err(|e| e.to_string())),
-            ItemKind::Trash => launch::spawn_detached(&["xdg-open".into(), "trash:///".into()]).map_err(|e| e.to_string()),
+            ItemKind::Trash => open_trash().map_err(|e| e.to_string()),
         };
         if let Err(e) = result {
             tracing::warn!("action sur « {} »: {e}", item.label);
@@ -681,7 +699,7 @@ impl DockApp {
     }
 
     fn launch_app(&mut self, item: &DockItem, files: &[PathBuf]) -> Result<(), String> {
-        let id = item.app_id.as_deref().ok_or("application sans fichier .desktop")?;
+        let id = item.app_id.as_deref().ok_or("application sans raccourci ni fichier .desktop")?;
         let entry = self.index.get(id).ok_or_else(|| format!("{id} introuvable"))?;
         launch::launch_entry(&entry, None, files).map_err(|e| e.to_string())?;
         self.bounce.insert(id.to_owned(), (Instant::now(), true));
@@ -1027,6 +1045,17 @@ impl eframe::App for DockApp {
     }
 }
 
+/// Ouvre la corbeille avec le gestionnaire de fichiers du système.
+#[cfg(unix)]
+fn open_trash() -> std::io::Result<()> {
+    launch::spawn_detached(&["xdg-open".into(), "trash:///".into()])
+}
+
+#[cfg(windows)]
+fn open_trash() -> std::io::Result<()> {
+    launch::open_trash()
+}
+
 fn renderer(cfg: &Config) -> eframe::Renderer {
     match cfg.render.backend {
         #[cfg(feature = "glow")]
@@ -1055,10 +1084,11 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
         // ensuite tout changement (taille d'icône, bascule bas → gauche…) demandé par `place_window`.
         .with_resizable(true)
         .with_taskbar(false)
-        .with_always_on_top()
-        .with_window_type(egui::X11WindowType::Dock)
-        .with_inner_size([r.w as f32, r.h as f32])
-        .with_position([r.x as f32, r.y as f32]);
+        .with_always_on_top();
+    // Type de fenêtre X11 « dock » : sans objet ailleurs (sous Windows, `setup_dock_window` fait le travail).
+    #[cfg(target_os = "linux")]
+    let viewport = viewport.with_window_type(egui::X11WindowType::Dock);
+    let viewport = viewport.with_inner_size([r.w as f32, r.h as f32]).with_position([r.x as f32, r.y as f32]);
     let options = eframe::NativeOptions { viewport, renderer: renderer(&args.config), ..Default::default() };
 
     eframe::run_native("DockCraft", options, Box::new(move |cc| Ok(Box::new(DockApp::new(cc, args)?)))).map_err(|e| UiError::Gui(e.to_string()))

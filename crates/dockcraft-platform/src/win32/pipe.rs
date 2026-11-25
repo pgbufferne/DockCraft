@@ -23,7 +23,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dockcraft_core::ipc::{ClientError, Command, Handler, parse_reply, serve_lines};
+// Réexportés : `transport::Handler` / `transport::ClientError` doivent exister sous Windows comme sous Unix.
+pub use dockcraft_core::ipc::{ClientError, Handler};
+use dockcraft_core::ipc::{Command, parse_reply, serve_lines};
 use serde_json::Value;
 use windows::{
     Win32::{

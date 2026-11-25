@@ -11,6 +11,9 @@
 //! | Icône d'une fenêtre           | `WM_GETICON` / `GCLP_HICON` → `GetDIBits`                    | `icons.rs`    |
 //! | Activer / minimiser / fermer  | `SetForegroundWindow` (+ `SW_RESTORE`) / `SW_MINIMIZE` / `WM_CLOSE` | `mod.rs` |
 //! | IPC de la CLI                 | named pipe                                                   | `pipe.rs`     |
+//! | Applications installées       | raccourcis `.lnk` du menu Démarrer (COM `IShellLinkW`)       | `catalog.rs`, `shortcut.rs` |
+//! | Lancer une application        | `ShellExecuteExW`                                            | `launch.rs`   |
+//! | Icônes d'applications          | `SHDefExtractIconW` (alias `icons` côté UI)                  | `shell_icons.rs` |
 //!
 //! Coordonnées : **pixels physiques**, comme sous X11 (winit rend le processus « per-monitor DPI aware »).
 //!
@@ -18,12 +21,18 @@
 #![allow(unsafe_code)]
 
 mod appbar;
+mod catalog;
 mod events;
 mod icons;
 mod input;
+pub mod launch;
 pub mod pipe;
 mod screen;
+pub mod shell_icons;
+mod shortcut;
 mod toplevel;
+
+pub use catalog::{APP_ID_SUFFIX, AppAction, AppEntry, WindowsCatalog};
 
 use std::{
     ffi::c_void,
@@ -43,6 +52,8 @@ use windows::Win32::{
     },
 };
 use windows::Win32::Foundation::{LPARAM, WPARAM};
+
+use input::Shared;
 
 use crate::backend::*;
 
@@ -70,8 +81,9 @@ fn px(r: RECT) -> PxRect {
 }
 
 /// État partagé entre l'UI, le thread d'événements et le thread de zone cliquable.
-#[derive(Default)]
 pub(crate) struct Inner {
+    /// Catalogue d'applications : rattache chaque fenêtre à son raccourci.
+    index: Arc<WindowsCatalog>,
     /// Identifiants de fenêtres dans l'ordre où elles ont été vues (ordre d'affichage stable :
     /// `EnumWindows` suit l'ordre Z, qui change à chaque changement de focus).
     seen: Mutex<Vec<u64>>,
@@ -80,6 +92,12 @@ pub(crate) struct Inner {
     /// Zone cliquable courante (fenêtre, rectangles relatifs à la fenêtre).
     input: input::Shared,
     input_thread_started: AtomicBool,
+}
+
+impl Inner {
+    fn new(index: Arc<WindowsCatalog>) -> Self {
+        Self { index, seen: Mutex::default(), appbar: Mutex::default(), input: Shared::default(), input_thread_started: AtomicBool::new(false) }
+    }
 }
 
 impl Drop for Inner {
@@ -95,8 +113,8 @@ pub struct WindowsBackend {
 }
 
 impl WindowsBackend {
-    pub fn new() -> Result<Self> {
-        Ok(Self { inner: Arc::new(Inner::default()) })
+    pub fn new(index: Arc<WindowsCatalog>) -> Result<Self> {
+        Ok(Self { inner: Arc::new(Inner::new(index)) })
     }
 
     fn live(&self, id: WindowId) -> Result<HWND> {

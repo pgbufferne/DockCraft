@@ -77,8 +77,8 @@ fn convert(info: &ICONINFO) -> Option<IconImage> {
     Some(IconImage::from_argb32(w as u32, h as u32, &px))
 }
 
-pub(super) fn window_icon(h: HWND, _min_size: u32) -> Option<IconImage> {
-    let icon = icon_handle(h)?;
+/// Convertit une icône en image RGBA prémultipliée. L'icône reste la propriété de l'appelant.
+pub(super) fn hicon_to_image(icon: HICON) -> Option<IconImage> {
     let mut info = ICONINFO::default();
     // SAFETY : `info` est valide ; les bitmaps renvoyées nous appartiennent et sont supprimées ci-dessous.
     unsafe {
@@ -92,4 +92,8 @@ pub(super) fn window_icon(h: HWND, _min_size: u32) -> Option<IconImage> {
         }
         image
     }
+}
+
+pub(super) fn window_icon(h: HWND, _min_size: u32) -> Option<IconImage> {
+    hicon_to_image(icon_handle(h)?)
 }

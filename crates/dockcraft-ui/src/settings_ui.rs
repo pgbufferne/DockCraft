@@ -8,8 +8,7 @@
 //!   réveille le Dock, qui l'applique immédiatement puis la sauvegarde.
 
 use std::{
-    os::unix::net::UnixStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -208,12 +207,12 @@ fn menu_row(ui: &mut Ui, c: &Colors, label: &str, mark: Mark, indent: bool) -> b
         p.rect_filled(rect, CornerRadius::from(6.0), c.accent);
     }
     let fg = if hot { Color32::WHITE } else { c.text };
-    let x0 = rect.left() + if indent { 28.0 } else { 10.0 };
+    let text_x = rect.left() + if indent { 44.0 } else { 28.0 };
     let mid = rect.center().y;
     match mark {
-        Mark::Check(true) => paint_check(p, pos2(rect.left() + 17.0, mid), fg),
+        Mark::Check(true) => paint_check(p, pos2(rect.left() + 15.0, mid), fg),
         Mark::Radio(true) => {
-            p.circle_filled(pos2(x0 - 9.0, mid), 3.2, fg);
+            p.circle_filled(pos2(text_x - 15.0, mid), 3.2, fg);
         }
         Mark::Submenu(open) => {
             let x = rect.right() - 14.0;
@@ -223,7 +222,7 @@ fn menu_row(ui: &mut Ui, c: &Colors, label: &str, mark: Mark, indent: bool) -> b
         }
         _ => {}
     }
-    p.text(pos2(x0 + if matches!(mark, Mark::Check(_)) { 16.0 } else { 0.0 }, mid), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), fg);
+    p.text(pos2(text_x, mid), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), fg);
     resp.clicked()
 }
 
@@ -654,6 +653,17 @@ fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
     });
 }
 
+#[cfg(unix)]
+fn is_socket_alive(path: &Path) -> bool {
+    std::os::unix::net::UnixStream::connect(path).is_ok()
+}
+
+#[cfg(windows)]
+fn is_socket_alive(path: &Path) -> bool {
+    // À adapter selon le transport IPC Windows (ex. Named Pipe ou chemin accessible).
+    std::fs::OpenOptions::new().read(true).write(true).open(path).is_ok()
+}
+
 fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset_confirm: &mut bool, ipc_alive: &mut (Instant, bool)) {
     section_title(ui, c, "Fichier de configuration");
     card(ui, c, |ui| {
@@ -680,7 +690,7 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
     section_title(ui, c, "Contrôle à distance (CLI / MCP)");
     card(ui, c, |ui| {
         if ipc_alive.0.elapsed() > Duration::from_secs(1) {
-            *ipc_alive = (Instant::now(), env.socket_path.as_ref().is_some_and(|p| UnixStream::connect(p).is_ok()));
+            *ipc_alive = (Instant::now(), env.socket_path.as_deref().is_some_and(is_socket_alive));
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
         row(ui, c, "Socket JSON-RPC", None, |ui| {

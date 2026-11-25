@@ -4,7 +4,7 @@
 use std::{sync::Arc, time::Instant};
 
 use dockcraft_core::{IconRef, PxRect};
-use dockcraft_platform::{DesktopEntry, DesktopIndex};
+use dockcraft_platform::{AppEntry, AppIndex};
 use egui::{Color32, CornerRadius, FontId, Key, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::icons::IconLoader;
@@ -18,13 +18,13 @@ const ROW_H: f32 = 104.0;
 pub enum Outcome {
     Keep,
     Close,
-    Launch(Arc<DesktopEntry>),
+    Launch(Arc<AppEntry>),
 }
 
 pub struct Launcher {
     query: String,
     /// (texte de recherche en minuscules, entrée), triées par nom.
-    entries: Vec<(String, Arc<DesktopEntry>)>,
+    entries: Vec<(String, Arc<AppEntry>)>,
     selected: usize,
     scroll_to_selected: bool,
     focus_search: bool,
@@ -33,13 +33,13 @@ pub struct Launcher {
 }
 
 impl Launcher {
-    pub fn new(index: &DesktopIndex) -> Self {
-        let mut entries: Vec<(String, Arc<DesktopEntry>)> = index
+    pub fn new(index: &AppIndex) -> Self {
+        let mut entries: Vec<(String, Arc<AppEntry>)> = index
             .entries()
             .into_iter()
             .filter(|e| !e.no_display)
             .map(|e| {
-                let hay = format!("{} {} {}", e.name, e.generic_name.as_deref().unwrap_or(""), e.id.trim_end_matches(".desktop")).to_lowercase();
+                let hay = format!("{} {} {}", e.name, e.generic_name.as_deref().unwrap_or(""), e.id.trim_end_matches(".desktop").trim_end_matches(".lnk")).to_lowercase();
                 (hay, e)
             })
             .collect();
@@ -48,7 +48,7 @@ impl Launcher {
     }
 
     /// Entrées correspondant à tous les mots de la requête (copie de simples `Arc`).
-    fn filtered(&self) -> Vec<Arc<DesktopEntry>> {
+    fn filtered(&self) -> Vec<Arc<AppEntry>> {
         let q = self.query.trim().to_lowercase();
         self.entries.iter().filter(|(hay, _)| q.split_whitespace().all(|w| hay.contains(w))).map(|(_, e)| Arc::clone(e)).collect()
     }

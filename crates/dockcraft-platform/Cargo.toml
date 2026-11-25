@@ -6,8 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[lints]
-workspace = true
+# `forbid` (workspace) ne peut pas être levé localement : cette crate passe en `deny`,
+# et seul `src/win32/` autorise `unsafe` (`#![allow(unsafe_code)]`).
+[lints.rust]
+unsafe_code = "deny"
 
 [features]
 default = ["x11"]
@@ -18,6 +20,7 @@ wayland = ["dep:smithay-client-toolkit"]
 dockcraft-core.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+serde_json.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 freedesktop-icons.workspace = true

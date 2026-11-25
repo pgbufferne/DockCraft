@@ -1,0 +1,263 @@
+//! Catalogue d'applications Windows : les raccourcis `.lnk` du menu Démarrer.
+//!
+//! * identifiant d'application = nom du raccourci + `.lnk` (`Mozilla Firefox.lnk`) ; `get` accepte aussi
+//!   la forme sans suffixe (`mozilla firefox`) et la forme `.desktop` (compatibilité avec la config actuelle) ;
+//! * une fenêtre est rattachée à une application par le chemin de son exécutable (cible du raccourci),
+//!   puis par le nom de l'exécutable, puis par le nom du raccourci ;
+//! * les applications UWP / du Store (sans `.lnk` dans le menu Démarrer) ne sont pas encore indexées.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, RwLock},
+};
+
+use dockcraft_core::AppCatalog;
+
+use super::shortcut::{self, ComGuard};
+
+/// Suffixe des identifiants d'application sous Windows.
+pub const APP_ID_SUFFIX: &str = ".lnk";
+
+/// Programmes « hôtes » : leur exécutable ne désigne pas une application précise.
+const HOSTS: [&str; 4] = ["explorer", "msiexec", "rundll32", "applicationframehost"];
+const MAX_DEPTH: usize = 6;
+
+/// Équivalent Windows des *Desktop Actions* : pas de listes de raccourcis pour l'instant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppAction {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppEntry {
+    /// `Mozilla Firefox.lnk`.
+    pub id: String,
+    pub name: String,
+    /// Description du raccourci.
+    pub generic_name: Option<String>,
+    pub link: PathBuf,
+    pub target: Option<PathBuf>,
+    pub arguments: String,
+    pub working_dir: Option<PathBuf>,
+    /// Emplacement d'icône au format Windows `fichier,indice` (ou chemin seul).
+    pub icon: Option<String>,
+    pub no_display: bool,
+    pub actions: Vec<AppAction>,
+}
+
+/// Dossiers du menu Démarrer : utilisateur d'abord (il masque le dossier commun en cas de doublon).
+pub fn start_menu_dirs() -> Vec<PathBuf> {
+    ["APPDATA", "ProgramData"].iter().filter_map(|v| std::env::var_os(v)).map(|base| PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs")).collect()
+}
+
+/// Clé de recherche d'un identifiant : minuscules, sans suffixe `.lnk` / `.desktop` / `.exe`.
+pub(crate) fn key(id: &str) -> String {
+    let lc = id.trim().to_lowercase();
+    for suffix in [".lnk", ".desktop", ".exe"] {
+        if let Some(stem) = lc.strip_suffix(suffix) {
+            return stem.to_owned();
+        }
+    }
+    lc
+}
+
+fn path_key(p: &Path) -> String {
+    p.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
+fn stem_key(p: &Path) -> Option<String> {
+    p.file_stem().map(|s| s.to_string_lossy().to_lowercase())
+}
+
+fn is_host(stem: &str) -> bool {
+    HOSTS.contains(&stem)
+}
+
+/// Désinstallateurs et assimilés : sans intérêt dans un lanceur.
+fn is_noise(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["uninstall", "désinstall", "desinstall", "unins000"].iter().any(|w| n.contains(w))
+}
+
+fn is_launchable(target: &Path) -> bool {
+    target.extension().map(|e| e.to_string_lossy().to_lowercase()).is_some_and(|e| ["exe", "bat", "cmd", "com", "msc"].contains(&e.as_str()))
+}
+
+fn collect_links(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(read) = fs::read_dir(dir) else { return };
+    for e in read.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            if depth < MAX_DEPTH {
+                collect_links(&p, depth + 1, out);
+            }
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lnk")) {
+            out.push(p);
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    entries: Vec<Arc<AppEntry>>,
+    by_key: HashMap<String, usize>,
+    by_exe: HashMap<String, usize>,
+    by_stem: HashMap<String, usize>,
+    by_name: HashMap<String, usize>,
+}
+
+impl State {
+    fn insert(&mut self, e: AppEntry) {
+        let i = self.entries.len();
+        self.by_key.entry(key(&e.id)).or_insert(i);
+        if let Some(t) = &e.target {
+            let stem = stem_key(t).unwrap_or_default();
+            if !is_host(&stem) {
+                self.by_exe.entry(path_key(t)).or_insert(i);
+                self.by_stem.entry(stem).or_insert(i);
+            }
+        }
+        self.by_name.entry(e.name.to_lowercase()).or_insert(i);
+        self.entries.push(Arc::new(e));
+    }
+}
+
+/// Lit tous les raccourcis. À appeler sur un fil où COM peut être initialisé (voir `reload`).
+fn scan(dirs: &[PathBuf]) -> State {
+    let mut state = State::default();
+    let Some(_com) = ComGuard::new() else {
+        tracing::warn!("COM indisponible : catalogue d'applications vide");
+        return state;
+    };
+    let mut seen: HashSet<String> = HashSet::new();
+    for dir in dirs {
+        let mut links = Vec::new();
+        collect_links(dir, 0, &mut links);
+        links.sort();
+        for link in links {
+            let Some(name) = link.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
+            if is_noise(&name) || !seen.insert(key(&name)) {
+                continue; // désinstallateur, ou masqué par un dossier de priorité supérieure
+            }
+            let sc = shortcut::read(&link).unwrap_or_default();
+            if sc.target.as_deref().is_some_and(|t| !is_launchable(t)) {
+                continue; // dossier, document, lien Internet…
+            }
+            let icon = match (&sc.icon, &sc.target) {
+                (Some((f, i)), _) => Some(format!("{},{i}", f.display())),
+                (None, Some(t)) => Some(format!("{},0", t.display())),
+                (None, None) => Some(link.display().to_string()),
+            };
+            state.insert(AppEntry {
+                id: format!("{name}{APP_ID_SUFFIX}"),
+                name,
+                generic_name: sc.description,
+                link,
+                target: sc.target,
+                arguments: sc.arguments,
+                working_dir: sc.working_dir,
+                icon,
+                no_display: false,
+                actions: Vec::new(),
+            });
+        }
+    }
+    tracing::debug!("{} raccourcis indexés", state.entries.len());
+    state
+}
+
+pub struct WindowsCatalog {
+    dirs: Vec<PathBuf>,
+    state: RwLock<State>,
+}
+
+impl WindowsCatalog {
+    /// Index du menu Démarrer de l'utilisateur et du dossier commun.
+    pub fn load() -> Arc<Self> {
+        Arc::new(Self::from_dirs(start_menu_dirs()))
+    }
+
+    pub fn from_dirs(dirs: Vec<PathBuf>) -> Self {
+        let c = Self { dirs, state: RwLock::default() };
+        c.reload();
+        c
+    }
+
+    /// Relit les dossiers (après une installation, ou `--reload`). Le travail se fait sur un fil dédié :
+    /// le fil appelant peut déjà avoir initialisé COM/OLE dans un autre mode (winit).
+    pub fn reload(&self) {
+        let dirs = self.dirs.clone();
+        let fresh = std::thread::Builder::new().name("dockcraft-catalog".into()).spawn(move || scan(&dirs)).ok().and_then(|h| h.join().ok()).unwrap_or_default();
+        if let Ok(mut w) = self.state.write() {
+            *w = fresh;
+        }
+    }
+
+    pub fn entries(&self) -> Vec<Arc<AppEntry>> {
+        self.state.read().map(|s| s.entries.clone()).unwrap_or_default()
+    }
+
+    /// Par identifiant : `Mozilla Firefox.lnk`, `mozilla firefox`, ou `mozilla firefox.desktop`.
+    pub fn get(&self, id: &str) -> Option<Arc<AppEntry>> {
+        let s = self.state.read().ok()?;
+        s.by_key.get(&key(id)).map(|&i| Arc::clone(&s.entries[i]))
+    }
+
+    /// Application à laquelle appartient un processus, d'après le chemin de son exécutable.
+    pub fn resolve_exe(&self, exe: &Path) -> Option<Arc<AppEntry>> {
+        let s = self.state.read().ok()?;
+        let stem = stem_key(exe)?;
+        let hit = s.by_exe.get(&path_key(exe)).or_else(|| s.by_stem.get(&stem)).or_else(|| s.by_name.get(&stem))?;
+        Some(Arc::clone(&s.entries[*hit]))
+    }
+}
+
+impl AppCatalog for WindowsCatalog {
+    fn label(&self, app_id: &str) -> Option<String> {
+        self.get(app_id).map(|e| e.name.clone())
+    }
+    fn icon_name(&self, app_id: &str) -> Option<String> {
+        self.get(app_id).and_then(|e| e.icon.clone())
+    }
+    fn is_installed(&self, app_id: &str) -> bool {
+        self.get(app_id).is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, target: &str) -> AppEntry {
+        AppEntry { id: format!("{name}{APP_ID_SUFFIX}"), name: name.into(), target: Some(PathBuf::from(target)), ..Default::default() }
+    }
+
+    #[test]
+    fn ids_are_matched_leniently() {
+        assert_eq!(key("Mozilla Firefox.lnk"), "mozilla firefox");
+        assert_eq!(key("firefox.desktop"), "firefox");
+        assert_eq!(key("Firefox"), "firefox");
+    }
+
+    #[test]
+    fn windows_are_resolved_by_path_then_stem_then_name() {
+        let mut s = State::default();
+        s.insert(entry("Firefox", r"C:\Program Files\Mozilla Firefox\firefox.exe"));
+        s.insert(entry("Explorateur", r"C:\Windows\explorer.exe"));
+        let cat = WindowsCatalog { dirs: vec![], state: RwLock::new(s) };
+        assert_eq!(cat.resolve_exe(Path::new(r"c:\program files\mozilla firefox\FIREFOX.EXE")).unwrap().name, "Firefox");
+        assert_eq!(cat.resolve_exe(Path::new(r"D:\portable\firefox.exe")).unwrap().name, "Firefox");
+        assert_eq!(cat.resolve_exe(Path::new(r"C:\x\Firefox.exe")).unwrap().name, "Firefox");
+        assert!(cat.resolve_exe(Path::new(r"C:\Windows\explorer.exe")).is_none(), "hôte : jamais rattaché par l'exécutable");
+        assert!(cat.get("firefox.desktop").is_some());
+    }
+
+    #[test]
+    fn uninstallers_are_noise() {
+        assert!(is_noise("Uninstall Foo"));
+        assert!(!is_noise("Foo"));
+    }
+}

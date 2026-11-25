@@ -4,7 +4,7 @@
 //! |---------------------------|-------------|-------------|
 //! | Linux X11 (Xorg/Muffin)   | [`x11`]     | **complet** |
 //! | Linux Wayland             | `wayland`   | stub (phase 2) |
-//! | Windows 10/11             | `win32`     | stub (phase 3) |
+//! | Windows 10/11             | `win32`     | fenêtres, AppBar, icônes, catalogue `.lnk` (phase 3, à tester) |
 
 pub mod backend;
 #[cfg(unix)]
@@ -23,8 +23,21 @@ pub mod win32;
 
 pub use backend::*;
 
+/// Transport IPC de la plateforme (`default_socket_path`, `serve`, `request`) : socket Unix ou named pipe.
+#[cfg(unix)]
+pub use dockcraft_core::ipc::transport as ipc_transport;
+#[cfg(windows)]
+pub use win32::pipe as ipc_transport;
+
 #[cfg(unix)]
 pub use desktop_entry::{DesktopEntry, DesktopIndex, WindowHints};
+
+// Noms neutres, identiques sur toutes les plateformes : `AppIndex::load()`, `.get()`, `.entries()`…
+// (l'UI peut s'y référer sans `cfg`). `launch` et `icons` existent aussi sous Windows, avec les mêmes fonctions.
+#[cfg(unix)]
+pub use desktop_entry::{DesktopEntry as AppEntry, DesktopIndex as AppIndex, split_exec as split_command};
+#[cfg(windows)]
+pub use win32::{APP_ID_SUFFIX, AppAction, AppEntry, WindowsCatalog as AppIndex, launch, launch::split_command, shell_icons as icons};
 
 /// Choisit le backend selon la session : Wayland natif si `WAYLAND_DISPLAY` est défini
 /// *sans* `DISPLAY`, sinon X11 (y compris XWayland).
@@ -45,6 +58,6 @@ pub fn create_backend(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::
 }
 
 #[cfg(windows)]
-pub fn create_backend() -> Result<std::sync::Arc<dyn DesktopBackend>> {
-    Ok(std::sync::Arc::new(win32::WindowsBackend::new()?))
+pub fn create_backend(index: std::sync::Arc<AppIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
+    Ok(std::sync::Arc::new(win32::WindowsBackend::new(index)?))
 }

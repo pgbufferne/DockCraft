@@ -5,11 +5,8 @@ use std::{path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use dockcraft_core::{
-    Config,
-    ipc::{Command, transport},
-};
-use dockcraft_platform::{DesktopIndex, create_backend};
+use dockcraft_core::{Config, ipc::Command};
+use dockcraft_platform::{AppIndex, create_backend, ipc_transport as transport};
 use dockcraft_ui::RunArgs;
 use tracing_subscriber::EnvFilter;
 
@@ -97,7 +94,7 @@ fn main() -> Result<()> {
     // Mode serveur : le Dock lui-même.
     let config_path = cli.config.unwrap_or_else(Config::default_path);
     let config = Config::load_or_default(&config_path).with_context(|| format!("lecture de {}", config_path.display()))?;
-    let index = DesktopIndex::load();
+    let index = AppIndex::load();
     let backend = create_backend(index.clone()).context("connexion au serveur d'affichage")?;
     tracing::info!("backend « {} », configuration {}", backend.name(), config_path.display());
 
