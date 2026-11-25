@@ -23,6 +23,12 @@ pub mod win32;
 
 pub use backend::*;
 
+/// Transport IPC de la plateforme (`default_socket_path`, `serve`, `request`) : socket Unix ou named pipe.
+#[cfg(unix)]
+pub use dockcraft_core::ipc::transport as ipc_transport;
+#[cfg(windows)]
+pub use win32::pipe as ipc_transport;
+
 #[cfg(unix)]
 pub use desktop_entry::{DesktopEntry, DesktopIndex, WindowHints};
 
