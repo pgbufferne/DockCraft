@@ -132,6 +132,8 @@ impl StrutReservation {
 pub struct DesktopSnapshot {
     pub windows: Vec<WindowInfo>,
     pub active: Option<WindowId>,
+    /// Position absolue et taille de la fenêtre active (si elle est visible) : sert au masquage intelligent.
+    pub active_geometry: Option<PxRect>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,6 +142,8 @@ pub enum BackendEvent {
     Snapshot(DesktopSnapshot),
     /// Géométrie des moniteurs modifiée (RandR) : l'UI doit repositionner le Dock.
     ScreenChanged,
+    /// La fenêtre active a été déplacée ou redimensionnée (événement léger, sans relecture des propriétés).
+    ActiveGeometry(Option<PxRect>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

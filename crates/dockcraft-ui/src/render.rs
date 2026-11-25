@@ -66,11 +66,14 @@ pub fn bounce_offset(elapsed: f32, height: f32, duration: f32) -> f32 {
 pub struct Frame {
     pub win: Rect,
     pub edge: dockcraft_core::DockPosition,
+    /// Décalage vers l'extérieur de l'écran (masquage animé) : tout se dessine `offset` points plus près du bord.
+    pub offset: f32,
 }
 
 impl Frame {
     pub fn pos(&self, main: f32, cross: f32) -> Pos2 {
         use dockcraft_core::DockPosition::*;
+        let cross = cross - self.offset;
         match self.edge {
             Bottom => Pos2::new(main, self.win.bottom() - cross),
             Left => Pos2::new(self.win.left() + cross, main),

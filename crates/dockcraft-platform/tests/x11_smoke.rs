@@ -159,7 +159,20 @@ fn dock_properties_window_tracking_and_commands() {
     next(&|s| s.windows.len() == 1 && s.active.is_none());
     c.change_property32(PropMode::REPLACE, root, active_atom, AtomEnum::WINDOW, &[client]).unwrap();
     c.sync().unwrap();
-    assert_eq!(next(&|s| s.active.is_some()).active, Some(WindowId(u64::from(client))));
+    let with_active = next(&|s| s.active.is_some());
+    assert_eq!(with_active.active, Some(WindowId(u64::from(client))));
+    assert_eq!(with_active.active_geometry, Some(PxRect::new(0, 0, 200, 100)), "géométrie de la fenêtre active");
+    // Déplacement de la fenêtre active : ConfigureNotify → événement léger, sans nouvel instantané.
+    c.configure_window(client, &ConfigureWindowAux::new().x(50).y(60)).unwrap();
+    c.sync().unwrap();
+    let end = Instant::now() + Duration::from_secs(3);
+    let moved = loop {
+        let left = end.checked_duration_since(Instant::now()).expect("ActiveGeometry attendu");
+        if let Ok(BackendEvent::ActiveGeometry(g)) = rx.recv_timeout(left) {
+            break g;
+        }
+    };
+    assert_eq!(moved, Some(PxRect::new(50, 60, 200, 100)));
     c.change_property32(PropMode::REPLACE, client, net_state, AtomEnum::ATOM, &[hidden]).unwrap();
     c.sync().unwrap();
     assert!(next(&|s| s.windows.first().is_some_and(|w| w.minimized)).windows[0].minimized, "_NET_WM_STATE_HIDDEN → minimisée");

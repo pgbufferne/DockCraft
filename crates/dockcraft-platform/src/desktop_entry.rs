@@ -469,7 +469,7 @@ mod tests {
     use super::*;
 
     const FIREFOX: &str = "[Desktop Entry]\nType=Application\nName=Firefox Web Browser\nName[fr]=Navigateur Web Firefox\nExec=firefox %u\nIcon=firefox\nStartupWMClass=firefox\nActions=new-window;private-window;\nMimeType=text/html;x-scheme-handler/http;\n\n[Desktop Action new-window]\nName=Open a New Window\nName[fr]=Nouvelle fenêtre\nExec=firefox --new-window %u\n\n[Desktop Action private-window]\nName=New Private Window\nExec=firefox --private-window %u\n";
-    const TERM: &str = "[Desktop Entry]\nType=Application\nName=Terminal\nExec=xfce4-terminal\nIcon=utilities-terminal\n";
+    const TERM: &str = "[Desktop Entry]\nType=Application\nName=Terminal\nExec=gnome-terminal\nIcon=utilities-terminal\n";
     const HIDDEN: &str = "[Desktop Entry]\nType=Application\nName=Masquée\nExec=x\nHidden=true\n";
 
     fn index(files: &[(&str, &str)]) -> (DesktopIndex, PathBuf) {
@@ -484,7 +484,7 @@ mod tests {
 
     #[test]
     fn parses_localised_name_and_desktop_actions() {
-        let e = DesktopEntry::parse("firefox-esr.desktop", Path::new("/x/firefox.desktop"), FIREFOX, &["fr_FR".into(), "fr".into()]).unwrap();
+        let e = DesktopEntry::parse("firefox.desktop", Path::new("/x/firefox.desktop"), FIREFOX, &["fr_FR".into(), "fr".into()]).unwrap();
         assert_eq!(e.name, "Navigateur Web Firefox");
         assert_eq!(e.actions.len(), 2);
         assert_eq!(e.actions[0].name, "Nouvelle fenêtre");

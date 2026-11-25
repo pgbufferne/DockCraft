@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, RunningMode, StackDisplay, expand_tilde};
+use crate::config::{Config, MAX_RECENT_APPS, StackDisplay, expand_tilde};
 
 /// Identifiant de fichier `.desktop`, ex. `org.gnome.Nautilus.desktop`.
 pub type AppId = String;
@@ -90,14 +90,16 @@ pub enum Slot<'a> {
 }
 
 impl DockLayout {
-    pub fn slots(&self) -> Vec<Slot<'_>> {
+    /// `strict` : un séparateur entre chaque zone non vide. Sinon, les zones 1 et 2 se fondent
+    /// (seul subsiste le séparateur avant la zone 3 : piles, fenêtres réduites, corbeille).
+    pub fn slots(&self, strict: bool) -> Vec<Slot<'_>> {
         let mut out = Vec::new();
         let mut first = true;
-        for zone in [&self.zone1, &self.zone2, &self.zone3] {
+        for (i, zone) in [&self.zone1, &self.zone2, &self.zone3].into_iter().enumerate() {
             if zone.is_empty() {
                 continue;
             }
-            if !first {
+            if !first && (strict || i == 2) {
                 out.push(Slot::Separator);
             }
             first = false;
@@ -253,16 +255,13 @@ impl DockModel {
 
         // Zone 2 : applications actives non épinglées.
         let pinned: HashSet<&str> = self.pinned.iter().map(String::as_str).collect();
-        let order: Vec<&String> = match cfg.running.mode {
-            RunningMode::All => by_group.iter().map(|(k, _)| k).collect(),
-            RunningMode::Recent => self.recent.iter().collect(),
-        };
+        let order: Vec<&String> = if cfg.dock.show_recent_apps { self.recent.iter().collect() } else { Vec::new() };
         let mut shown = 0usize;
         for key in order {
             if pinned.contains(key.as_str()) {
                 continue;
             }
-            if cfg.running.mode == RunningMode::Recent && shown >= cfg.running.recent_count {
+            if shown >= MAX_RECENT_APPS {
                 break;
             }
             let Some(group) = group_of(key) else { continue };
@@ -312,7 +311,7 @@ impl DockModel {
                 stack_display: Some(s.display),
             });
         }
-        for w in self.windows.iter().filter(|w| w.minimized) {
+        for w in self.windows.iter().filter(|w| w.minimized && !cfg.dock.minimize_to_app_icon) {
             let icon = w
                 .app_id
                 .as_deref()
@@ -391,21 +390,34 @@ mod tests {
         assert!(l.zone2[0].active);
         assert_eq!(l.zone3.first().unwrap().kind, ItemKind::Minimized);
         assert_eq!(l.zone3.last().unwrap().kind, ItemKind::Trash);
-        assert_eq!(l.slots().iter().filter(|s| matches!(s, Slot::Separator)).count(), 2);
+        assert_eq!(l.slots(true).iter().filter(|s| matches!(s, Slot::Separator)).count(), 2);
+        // Zones non strictes : zones 1 et 2 fondues, seul le séparateur avant la zone 3 reste.
+        assert_eq!(l.slots(false).iter().filter(|s| matches!(s, Slot::Separator)).count(), 1);
     }
 
     #[test]
-    fn recent_limit_and_order() {
+    fn recent_apps_are_capped_at_three_and_ordered_by_use() {
         let mut c = cfg();
-        c.running.recent_count = 2;
         let mut m = DockModel::new(&c);
-        let wins: Vec<_> = (1..=4).map(|i| win(i, Some(&format!("app{i}.desktop")), false)).collect();
+        let wins: Vec<_> = (1..=5).map(|i| win(i, Some(&format!("app{i}.desktop")), false)).collect();
         m.apply_snapshot(wins.clone(), Some(WindowId(3)));
         m.apply_snapshot(wins, Some(WindowId(1)));
         let l = m.build_layout(&c, &Cat);
-        assert_eq!(l.zone2.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["APP1", "APP3"]);
-        c.running.mode = RunningMode::All;
-        assert_eq!(m.build_layout(&c, &Cat).zone2.len(), 4);
+        assert_eq!(l.zone2.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["APP1", "APP3", "APP2"]);
+        c.dock.show_recent_apps = false;
+        assert!(m.build_layout(&c, &Cat).zone2.is_empty());
+    }
+
+    #[test]
+    fn minimize_to_app_icon_hides_minimised_windows_from_zone_3() {
+        let mut c = cfg();
+        let mut m = DockModel::new(&c);
+        m.apply_snapshot(vec![win(3, Some("vlc.desktop"), true)], None);
+        assert_eq!(m.build_layout(&c, &Cat).zone3.iter().filter(|i| i.kind == ItemKind::Minimized).count(), 1);
+        c.dock.minimize_to_app_icon = true;
+        let l = m.build_layout(&c, &Cat);
+        assert!(l.zone3.iter().all(|i| i.kind != ItemKind::Minimized));
+        assert_eq!(l.zone2.len(), 1, "l'application reste visible en zone 2");
     }
 
     #[test]

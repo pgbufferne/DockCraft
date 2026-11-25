@@ -1,11 +1,26 @@
-//! Configuration locale `~/.config/dockcraft/config.toml`.
+//! Configuration locale `~/.config/dockcraft/config.toml`, synchronisée dans les deux sens.
 //!
-//! Chaque section a `#[serde(default)]` : un fichier partiel (ou absent) est valide.
-//! Les champs « valeurs simples » (`pinned`) sont placés avant les tables pour
-//! garantir une sérialisation TOML valide.
+//! * [`Config`] / [`DockConfig`] : modèle sérialisable (serde + TOML). Chaque champ a une valeur par
+//!   défaut ; un fichier partiel, ou écrit par une version précédente, reste valide (les clés inconnues
+//!   sont ignorées, les valeurs hors plage sont ramenées dans la plage par [`Config::sanitize`]).
+//! * [`Config::save_atomic`] : fichier temporaire + `fsync` + `rename` — un lecteur ne voit jamais
+//!   un fichier à moitié écrit.
+//! * [`ConfigStore`] : deux threads dormants (zéro CPU au repos).
+//!   - *sauvegarde* : regroupe les changements de l'UI (debounce de 200 ms) puis écrit ;
+//!   - *surveillance* : `notify` (inotify) observe le **dossier** — un éditeur ou notre propre écriture
+//!     atomique *remplace* le fichier, ce qu'une surveillance du fichier seul manquerait — puis recharge,
+//!     ignore l'écho de nos propres écritures et signale les fichiers invalides sans perdre la config courante.
 
-use std::{fs, io, path::{Path, PathBuf}};
+use std::{
+    fs, io,
+    ops::RangeInclusive,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
 
+use notify::{EventKind, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 
 use crate::model::AppId;
@@ -18,7 +33,11 @@ pub enum ConfigError {
     Parse { path: PathBuf, #[source] source: toml::de::Error },
     #[error("sérialisation TOML: {0}")]
     Serialize(#[from] toml::ser::Error),
+    #[error("surveillance du fichier de configuration: {0}")]
+    Watch(String),
 }
+
+// ───────────────────────────── énumérations ─────────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,8 +49,16 @@ pub enum DockPosition {
 }
 
 impl DockPosition {
+    pub const ALL: [Self; 3] = [Self::Bottom, Self::Left, Self::Right];
     pub const fn is_horizontal(self) -> bool {
         matches!(self, Self::Bottom)
+    }
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Bottom => "Bas",
+            Self::Left => "Gauche",
+            Self::Right => "Droite",
+        }
     }
 }
 
@@ -39,9 +66,22 @@ impl DockPosition {
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
     #[default]
-    System,
+    #[serde(alias = "system")]
+    Auto,
     Light,
     Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HideMode {
+    /// Le Dock réserve son espace (struts) et reste affiché.
+    #[default]
+    AlwaysVisible,
+    /// Masqué dès que le curseur le quitte ; réapparaît au contact du bord de l'écran.
+    AutoHide,
+    /// Masqué seulement quand la fenêtre active le chevauche.
+    IntelligentDodge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -55,95 +95,122 @@ pub enum StackDisplay {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum RunningMode {
-    /// Les `recent_count` dernières applications actives non épinglées.
-    #[default]
-    Recent,
-    /// Toutes les applications actives non épinglées.
-    All,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
 pub enum RenderBackend {
     #[default]
     Wgpu,
     Glow,
 }
 
+// ───────────────────────────── plages valides ─────────────────────────────
+
+pub const ICON_SIZE_RANGE: RangeInclusive<f32> = 24.0..=96.0;
+pub const MAGNIFICATION_RANGE: RangeInclusive<f32> = 1.0..=2.5;
+pub const OPACITY_RANGE: RangeInclusive<f32> = 0.2..=1.0;
+pub const REVEAL_DELAY_RANGE: RangeInclusive<u64> = 0..=2000;
+/// Nombre maximal d'applications récentes (non épinglées) en zone 2.
+pub const MAX_RECENT_APPS: usize = 3;
+
+fn clamp_f32(v: f32, range: &RangeInclusive<f32>, default: f32) -> f32 {
+    if v.is_finite() { v.clamp(*range.start(), *range.end()) } else { default }
+}
+
+// ───────────────────────────── sections ─────────────────────────────
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DockConfig {
-    pub position: DockPosition,
-    /// Taille de base d'une icône, en points logiques.
+    // ── Apparence ──
+    /// Taille de base d'une icône, en points logiques (24 – 96).
     pub icon_size: f32,
-    /// Espace entre deux icônes (points).
+    pub magnification_enabled: bool,
+    /// Facteur d'agrandissement maximal (1,0 – 2,5).
+    pub magnification_scale: f32,
+    pub theme: ThemeMode,
+    /// Opacité du socle « verre » (0,2 – 1,0).
+    pub opacity: f32,
+    pub show_active_dots: bool,
+    pub show_badges: bool,
+
+    // ── Position & comportement ──
+    pub position: DockPosition,
+    /// Indice dans la liste des moniteurs, l'écran principal d'abord (0 = principal).
+    pub monitor_index: usize,
+    pub hide_mode: HideMode,
+    /// Délai de réapparition au contact du bord de l'écran.
+    pub reveal_delay_ms: u64,
+
+    // ── Fenêtres & zones ──
+    /// Zone 2 : jusqu'à [`MAX_RECENT_APPS`] applications actives non épinglées.
+    pub show_recent_apps: bool,
+    /// `true` : pas de miniature de fenêtre réduite en zone 3 (la fenêtre reste sur l'icône de son appli).
+    pub minimize_to_app_icon: bool,
+    /// Liste des fenêtres de l'application sous l'icône survolée.
+    pub hover_window_preview: bool,
+    /// `true` : séparateurs entre les trois zones (apps | récentes | contenus). `false` : les récentes
+    /// se fondent avec les épinglées ; seul le séparateur avant piles et corbeille subsiste.
+    pub strict_zones: bool,
+
+    // ── Réglages fins (fichier uniquement) ──
     pub spacing: f32,
-    /// Distance entre le bord de l'écran et le Dock (points).
     pub margin: f32,
-    /// Marge interne du « socle » (points).
     pub padding: f32,
-    pub autohide: bool,
-    /// Moniteur du Dock : nom RandR (ex. `HDMI-1`), indice (`0`, `1`…), ou vide = moniteur principal.
-    pub monitor: String,
-    /// Commande lancée par le bouton « lanceur » (vide = aucune action).
+    pub corner_radius: f32,
+    /// Largeur de la gaussienne de magnification, en « pas d'icône ».
+    pub magnification_sigma: f32,
+    pub show_labels: bool,
+    /// Commande du bouton « Applications » ; vide = lanceur intégré.
     pub launcher_command: String,
 }
 
 impl Default for DockConfig {
     fn default() -> Self {
-        Self { position: DockPosition::Bottom, icon_size: 48.0, spacing: 6.0, margin: 6.0, padding: 8.0, autohide: false, monitor: String::new(), launcher_command: String::new() }
+        Self {
+            icon_size: 48.0,
+            magnification_enabled: true,
+            magnification_scale: 1.6,
+            theme: ThemeMode::Auto,
+            opacity: 0.85,
+            show_active_dots: true,
+            show_badges: true,
+            position: DockPosition::Bottom,
+            monitor_index: 0,
+            hide_mode: HideMode::AlwaysVisible,
+            reveal_delay_ms: 150,
+            show_recent_apps: true,
+            minimize_to_app_icon: false,
+            hover_window_preview: false,
+            strict_zones: true,
+            spacing: 6.0,
+            margin: 6.0,
+            padding: 8.0,
+            corner_radius: 18.0,
+            magnification_sigma: 1.5,
+            show_labels: true,
+            launcher_command: String::new(),
+        }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MagnificationConfig {
-    pub enabled: bool,
-    /// Facteur d'agrandissement maximal (1.0 = aucun).
-    pub factor: f32,
-    /// Écart-type de la gaussienne, exprimé en « pas d'icône » (taille + espacement).
-    pub sigma_icons: f32,
-}
-
-impl Default for MagnificationConfig {
-    fn default() -> Self {
-        Self { enabled: true, factor: 1.9, sigma_icons: 1.5 }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RunningConfig {
-    pub mode: RunningMode,
-    pub recent_count: usize,
-}
-
-impl Default for RunningConfig {
-    fn default() -> Self {
-        Self { mode: RunningMode::Recent, recent_count: 3 }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AppearanceConfig {
-    pub theme: ThemeMode,
-    pub corner_radius: f32,
-    /// Opacité du socle « verre » (0.0 – 1.0).
-    pub shelf_opacity: f32,
-    pub show_labels: bool,
-}
-
-impl Default for AppearanceConfig {
-    fn default() -> Self {
-        Self { theme: ThemeMode::System, corner_radius: 18.0, shelf_opacity: 0.55, show_labels: true }
+impl DockConfig {
+    /// Ramène toute valeur hors plage (ou non finie) dans sa plage plutôt que de refuser le fichier.
+    pub fn sanitize(&mut self) {
+        let d = Self::default();
+        self.icon_size = clamp_f32(self.icon_size, &ICON_SIZE_RANGE, d.icon_size);
+        self.magnification_scale = clamp_f32(self.magnification_scale, &MAGNIFICATION_RANGE, d.magnification_scale);
+        self.opacity = clamp_f32(self.opacity, &OPACITY_RANGE, d.opacity);
+        self.reveal_delay_ms = self.reveal_delay_ms.clamp(*REVEAL_DELAY_RANGE.start(), *REVEAL_DELAY_RANGE.end());
+        self.spacing = clamp_f32(self.spacing, &(0.0..=40.0), d.spacing);
+        self.margin = clamp_f32(self.margin, &(0.0..=80.0), d.margin);
+        self.padding = clamp_f32(self.padding, &(0.0..=40.0), d.padding);
+        self.corner_radius = clamp_f32(self.corner_radius, &(0.0..=60.0), d.corner_radius);
+        self.magnification_sigma = clamp_f32(self.magnification_sigma, &(0.5..=6.0), d.magnification_sigma);
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RenderConfig {
+    /// Moteur de rendu ; pris en compte au prochain démarrage.
     pub backend: RenderBackend,
 }
 
@@ -156,16 +223,14 @@ pub struct StackConfig {
     pub display: StackDisplay,
 }
 
+/// Fichier complet. L'ordre des champs compte pour TOML : valeurs simples, puis tables, puis tableaux de tables.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Identifiants de fichiers `.desktop` épinglés, dans l'ordre d'affichage.
     pub pinned: Vec<AppId>,
-    pub dock: DockConfig,
-    pub magnification: MagnificationConfig,
-    pub running: RunningConfig,
-    pub appearance: AppearanceConfig,
     pub render: RenderConfig,
+    pub dock: DockConfig,
     pub stacks: Vec<StackConfig>,
 }
 
@@ -174,11 +239,8 @@ impl Default for Config {
         Self {
             // Les entrées absentes du système sont ignorées à l'affichage.
             pinned: ["nemo.desktop", "firefox.desktop", "org.gnome.Terminal.desktop"].map(String::from).to_vec(),
-            dock: DockConfig::default(),
-            magnification: MagnificationConfig::default(),
-            running: RunningConfig::default(),
-            appearance: AppearanceConfig::default(),
             render: RenderConfig::default(),
+            dock: DockConfig::default(),
             stacks: vec![StackConfig { path: "~/Downloads".into(), label: None, display: StackDisplay::Fan }],
         }
     }
@@ -189,40 +251,56 @@ impl Config {
         dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("dockcraft").join("config.toml")
     }
 
-    /// Charge le fichier ; s'il n'existe pas, renvoie la configuration par défaut.
+    /// Analyse un texte TOML et borne les valeurs.
+    pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
+        let mut cfg: Config = toml::from_str(text)?;
+        cfg.sanitize();
+        Ok(cfg)
+    }
+
+    /// Charge le fichier ; absent → valeurs par défaut.
     pub fn load_or_default(path: &Path) -> Result<Self, ConfigError> {
         match fs::read_to_string(path) {
-            Ok(text) => {
-                let mut cfg: Config = toml::from_str(&text).map_err(|source| ConfigError::Parse { path: path.into(), source })?;
-                cfg.sanitize();
-                Ok(cfg)
-            }
+            Ok(text) => Self::parse(&text).map_err(|source| ConfigError::Parse { path: path.into(), source }),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(source) => Err(ConfigError::Io { path: path.into(), source }),
         }
     }
 
-    /// Écriture atomique (fichier temporaire + rename).
-    pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
-        let io_err = |source| ConfigError::Io { path: path.into(), source };
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir).map_err(io_err)?;
-        }
-        let tmp = path.with_extension("toml.tmp");
-        fs::write(&tmp, toml::to_string_pretty(self)?).map_err(io_err)?;
-        fs::rename(&tmp, path).map_err(io_err)
+    pub fn sanitize(&mut self) {
+        self.dock.sanitize();
     }
 
-    /// Borne les valeurs aberrantes plutôt que de refuser le fichier.
-    pub fn sanitize(&mut self) {
-        self.dock.icon_size = self.dock.icon_size.clamp(16.0, 160.0);
-        self.dock.spacing = self.dock.spacing.clamp(0.0, 40.0);
-        self.dock.margin = self.dock.margin.clamp(0.0, 80.0);
-        self.dock.padding = self.dock.padding.clamp(0.0, 40.0);
-        self.magnification.factor = self.magnification.factor.clamp(1.0, 4.0);
-        self.magnification.sigma_icons = self.magnification.sigma_icons.clamp(0.5, 6.0);
-        self.appearance.shelf_opacity = self.appearance.shelf_opacity.clamp(0.0, 1.0);
-        self.appearance.corner_radius = self.appearance.corner_radius.clamp(0.0, 60.0);
+    /// Réglages d'apparence/comportement par défaut, en conservant les apps épinglées et les piles.
+    pub fn reset_settings(&mut self) {
+        let keep = (std::mem::take(&mut self.pinned), std::mem::take(&mut self.stacks));
+        *self = Self::default();
+        (self.pinned, self.stacks) = keep;
+    }
+
+    pub fn to_toml(&self) -> Result<String, ConfigError> {
+        Ok(toml::to_string_pretty(self)?)
+    }
+
+    /// Écriture atomique : fichier temporaire voisin, `fsync`, puis `rename`.
+    pub fn save_atomic(&self, path: &Path) -> Result<(), ConfigError> {
+        use io::Write;
+        let io_err = |source| ConfigError::Io { path: path.into(), source };
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            fs::create_dir_all(dir).map_err(io_err)?;
+        }
+        let tmp = path.with_extension(format!("toml.tmp{}", std::process::id()));
+        let text = self.to_toml()?;
+        let write = || -> io::Result<()> {
+            let mut f = fs::File::create(&tmp)?;
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            fs::rename(&tmp, path)
+        };
+        write().map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            io_err(e)
+        })
     }
 }
 
@@ -235,33 +313,302 @@ pub fn expand_tilde(path: &str) -> PathBuf {
     }
 }
 
+// ───────────────────────────── synchronisation ─────────────────────────────
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConfigEvent {
+    /// Le fichier a été modifié ailleurs (éditeur, script, agent) : nouvelle configuration valide.
+    Reloaded(Config),
+    /// Le fichier est invalide : la configuration courante est conservée.
+    Invalid(String),
+    /// L'écriture automatique a échoué.
+    SaveFailed(String),
+}
+
+pub type Wake = Arc<dyn Fn() + Send + Sync>;
+
+enum SaveMsg {
+    Save(Config),
+    Flush(mpsc::Sender<()>),
+}
+
+pub struct ConfigStore {
+    path: PathBuf,
+    save_tx: Option<mpsc::Sender<SaveMsg>>,
+    saver: Option<thread::JoinHandle<()>>,
+    /// Le `Drop` du watcher arrête le thread de surveillance.
+    _watcher: notify::RecommendedWatcher,
+}
+
+impl ConfigStore {
+    pub const SAVE_DEBOUNCE: Duration = Duration::from_millis(200);
+    pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(150);
+
+    /// Démarre la surveillance et le thread de sauvegarde. `initial` est la configuration déjà en
+    /// mémoire (sert à ignorer l'écho de nos propres écritures) ; `wake` réveille la boucle UI.
+    pub fn start(path: PathBuf, initial: Config, events: mpsc::Sender<ConfigEvent>, wake: Wake) -> Result<Self, ConfigError> {
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+        fs::create_dir_all(&dir).map_err(|source| ConfigError::Io { path: dir.clone(), source })?;
+        let known = Arc::new(Mutex::new(initial));
+
+        // ── Surveillance du dossier ──
+        let (ping_tx, ping_rx) = mpsc::channel::<()>();
+        let file_name = path.file_name().map(ToOwned::to_owned);
+        let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                let ours = ev.paths.iter().any(|p| p.file_name() == file_name.as_deref());
+                if ours && !matches!(ev.kind, EventKind::Access(_)) {
+                    let _ = ping_tx.send(());
+                }
+            }
+        })
+        .map_err(|e| ConfigError::Watch(e.to_string()))?;
+        watcher.watch(&dir, RecursiveMode::NonRecursive).map_err(|e| ConfigError::Watch(e.to_string()))?;
+
+        {
+            let (path, known, events, wake) = (path.clone(), Arc::clone(&known), events.clone(), Arc::clone(&wake));
+            thread::Builder::new()
+                .name("dockcraft-config-watch".into())
+                .spawn(move || {
+                    let mut last_error: Option<String> = None;
+                    while ping_rx.recv().is_ok() {
+                        while ping_rx.recv_timeout(Self::WATCH_DEBOUNCE).is_ok() {} // rafale d'événements → un seul rechargement
+                        let outcome = match fs::read_to_string(&path) {
+                            Ok(text) => Config::parse(&text).map_err(|e| e.to_string()),
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => continue, // fichier supprimé : on garde la config
+                            Err(e) => Err(e.to_string()),
+                        };
+                        let event = match outcome {
+                            Ok(cfg) => {
+                                last_error = None;
+                                let mut k = known.lock().unwrap_or_else(|e| e.into_inner());
+                                if *k == cfg {
+                                    continue; // écho de notre propre écriture, ou modification sans effet
+                                }
+                                *k = cfg.clone();
+                                ConfigEvent::Reloaded(cfg)
+                            }
+                            Err(msg) if last_error.as_ref() == Some(&msg) => continue,
+                            Err(msg) => {
+                                last_error = Some(msg.clone());
+                                ConfigEvent::Invalid(msg)
+                            }
+                        };
+                        if events.send(event).is_err() {
+                            return;
+                        }
+                        wake();
+                    }
+                })
+                .map_err(|e| ConfigError::Watch(e.to_string()))?;
+        }
+
+        // ── Sauvegarde différée ──
+        let (save_tx, save_rx) = mpsc::channel::<SaveMsg>();
+        let saver = {
+            let path = path.clone();
+            thread::Builder::new()
+                .name("dockcraft-config-save".into())
+                .spawn(move || {
+                    let write = |cfg: Config| {
+                        // `known` est mis à jour *avant* l'écriture : l'événement du watcher qui suit sera reconnu comme un écho.
+                        *known.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
+                        if let Err(e) = cfg.save_atomic(&path) {
+                            let _ = events.send(ConfigEvent::SaveFailed(e.to_string()));
+                            wake();
+                        }
+                    };
+                    while let Ok(first) = save_rx.recv() {
+                        let (mut pending, mut acks) = (None, Vec::new());
+                        match first {
+                            SaveMsg::Save(c) => pending = Some(c),
+                            SaveMsg::Flush(ack) => acks.push(ack),
+                        }
+                        // Debounce « trailing » : on écrit 200 ms après le *dernier* changement.
+                        while acks.is_empty() {
+                            match save_rx.recv_timeout(Self::SAVE_DEBOUNCE) {
+                                Ok(SaveMsg::Save(c)) => pending = Some(c),
+                                Ok(SaveMsg::Flush(ack)) => acks.push(ack),
+                                Err(mpsc::RecvTimeoutError::Timeout) => break,
+                                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                                    pending.take().map(write);
+                                    return;
+                                }
+                            }
+                        }
+                        pending.take().map(&write);
+                        for ack in acks {
+                            let _ = ack.send(());
+                        }
+                    }
+                })
+                .map_err(|e| ConfigError::Watch(e.to_string()))?
+        };
+
+        Ok(Self { path, save_tx: Some(save_tx), saver: Some(saver), _watcher: watcher })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Planifie l'écriture (la dernière demande dans les 200 ms l'emporte).
+    pub fn save_debounced(&self, cfg: Config) {
+        if let Some(tx) = &self.save_tx {
+            let _ = tx.send(SaveMsg::Save(cfg));
+        }
+    }
+
+    /// Écrit immédiatement ce qui est en attente (à l'arrêt du Dock).
+    pub fn flush(&self) {
+        if let Some(tx) = &self.save_tx {
+            let (ack_tx, ack_rx) = mpsc::channel();
+            if tx.send(SaveMsg::Flush(ack_tx)).is_ok() {
+                let _ = ack_rx.recv_timeout(Duration::from_secs(2));
+            }
+        }
+    }
+}
+
+impl Drop for ConfigStore {
+    fn drop(&mut self) {
+        self.flush();
+        drop(self.save_tx.take());
+        if let Some(h) = self.saver.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("craftdock-cfg-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn start(dir: &Path, initial: Config) -> (ConfigStore, mpsc::Receiver<ConfigEvent>) {
+        let (tx, rx) = mpsc::channel();
+        let store = ConfigStore::start(dir.join("config.toml"), initial, tx, Arc::new(|| {})).unwrap();
+        thread::sleep(Duration::from_millis(100)); // laisse inotify s'armer
+        (store, rx)
+    }
+
+    #[test]
+    fn defaults_match_the_specification() {
+        let d = DockConfig::default();
+        assert_eq!((d.icon_size, d.magnification_enabled, d.magnification_scale, d.theme, d.opacity), (48.0, true, 1.6, ThemeMode::Auto, 0.85));
+        assert_eq!((d.show_active_dots, d.show_badges, d.position, d.monitor_index, d.hide_mode, d.reveal_delay_ms), (true, true, DockPosition::Bottom, 0, HideMode::AlwaysVisible, 150));
+        assert_eq!((d.show_recent_apps, d.minimize_to_app_icon, d.hover_window_preview, d.strict_zones), (true, false, false, true));
+    }
 
     #[test]
     fn default_roundtrips_through_toml() {
         let cfg = Config::default();
-        let text = toml::to_string_pretty(&cfg).expect("sérialisation");
-        let back: Config = toml::from_str(&text).expect("relecture");
+        let back: Config = toml::from_str(&cfg.to_toml().unwrap()).unwrap();
         assert_eq!(cfg, back);
     }
 
     #[test]
-    fn partial_file_uses_defaults() {
-        let cfg: Config = toml::from_str("[dock]\nposition = \"left\"\n").unwrap();
-        assert_eq!(cfg.dock.position, DockPosition::Left);
-        assert_eq!(cfg.dock.icon_size, 48.0);
-        assert!(cfg.magnification.enabled);
+    fn enums_use_readable_toml_names() {
+        let mut c = Config::default();
+        c.dock.hide_mode = HideMode::IntelligentDodge;
+        c.dock.position = DockPosition::Right;
+        let text = c.to_toml().unwrap();
+        assert!(text.contains("hide_mode = \"intelligent_dodge\"") && text.contains("position = \"right\"") && text.contains("theme = \"auto\""), "{text}");
     }
 
     #[test]
-    fn sanitize_clamps() {
-        let mut cfg = Config::default();
-        cfg.magnification.factor = 99.0;
-        cfg.dock.icon_size = 1.0;
-        cfg.sanitize();
-        assert_eq!(cfg.magnification.factor, 4.0);
-        assert_eq!(cfg.dock.icon_size, 16.0);
+    fn out_of_range_and_non_finite_values_are_clamped() {
+        let c = Config::parse("[dock]\nicon_size = 500.0\nmagnification_scale = 0.1\nopacity = nan\nreveal_delay_ms = 99999\n").unwrap();
+        assert_eq!((c.dock.icon_size, c.dock.magnification_scale, c.dock.opacity, c.dock.reveal_delay_ms), (96.0, 1.0, 0.85, 2000));
+    }
+
+    #[test]
+    fn files_from_the_previous_version_still_load() {
+        let old = "pinned = [\"firefox.desktop\"]\n[dock]\nposition = \"left\"\nicon_size = 40.0\nautohide = true\n[magnification]\nfactor = 2.0\n[appearance]\ntheme = \"system\"\n";
+        let c = Config::parse(old).unwrap();
+        assert_eq!((c.dock.position, c.dock.icon_size, c.pinned.len()), (DockPosition::Left, 40.0, 1));
+        assert_eq!(c.dock.hide_mode, HideMode::AlwaysVisible);
+    }
+
+    #[test]
+    fn reset_keeps_pins_and_stacks() {
+        let mut c = Config::default();
+        c.pinned = vec!["a.desktop".into()];
+        c.dock.icon_size = 90.0;
+        c.reset_settings();
+        assert_eq!((c.pinned.clone(), c.dock.icon_size), (vec!["a.desktop".to_string()], 48.0));
+    }
+
+    #[test]
+    fn atomic_save_leaves_no_temporary_file() {
+        let dir = tmp_dir("atomic");
+        let path = dir.join("sub").join("config.toml");
+        Config::default().save_atomic(&path).unwrap();
+        assert_eq!(Config::load_or_default(&path).unwrap(), Config::default());
+        let leftovers: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(leftovers.len(), 1, "{leftovers:?}");
+    }
+
+    #[test]
+    fn external_edit_is_reloaded_without_restart() {
+        let dir = tmp_dir("external");
+        let (_store, rx) = start(&dir, Config::default());
+        fs::write(dir.join("config.toml"), "[dock]\nicon_size = 72.0\nposition = \"left\"\n").unwrap();
+        match rx.recv_timeout(Duration::from_secs(3)).expect("rechargement attendu") {
+            ConfigEvent::Reloaded(c) => assert_eq!((c.dock.icon_size, c.dock.position), (72.0, DockPosition::Left)),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn invalid_file_is_reported_once_and_does_not_replace_the_config() {
+        let dir = tmp_dir("invalid");
+        let (_store, rx) = start(&dir, Config::default());
+        fs::write(dir.join("config.toml"), "[dock\nicon_size = ").unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(3)), Ok(ConfigEvent::Invalid(_))));
+        fs::write(dir.join("config.toml"), "[dock\nicon_size = ").unwrap(); // même erreur : pas de répétition
+        assert!(rx.recv_timeout(Duration::from_millis(600)).is_err());
+        fs::write(dir.join("config.toml"), "[dock]\nicon_size = 30.0\n").unwrap();
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(3)), Ok(ConfigEvent::Reloaded(c)) if c.dock.icon_size == 30.0));
+    }
+
+    #[test]
+    fn saves_are_debounced_atomic_and_not_echoed_back() {
+        let dir = tmp_dir("save");
+        let path = dir.join("config.toml");
+        let (store, rx) = start(&dir, Config::default());
+        let start_t = Instant::now();
+        for size in [30.0, 40.0, 50.0, 60.0, 70.0] {
+            let mut c = Config::default();
+            c.dock.icon_size = size;
+            store.save_debounced(c);
+            thread::sleep(Duration::from_millis(30));
+        }
+        assert!(!path.exists(), "rien n'est écrit pendant la rafale (debounce)");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !path.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(start_t.elapsed() >= Duration::from_millis(300), "écriture au plus tôt 200 ms après le dernier changement");
+        assert_eq!(Config::load_or_default(&path).unwrap().dock.icon_size, 70.0, "seule la dernière valeur est écrite");
+        assert!(rx.recv_timeout(Duration::from_millis(700)).is_err(), "pas d'écho de notre propre écriture");
+    }
+
+    #[test]
+    fn flush_writes_pending_changes_immediately() {
+        let dir = tmp_dir("flush");
+        let (store, _rx) = start(&dir, Config::default());
+        let mut c = Config::default();
+        c.dock.opacity = 0.5;
+        store.save_debounced(c);
+        store.flush();
+        assert_eq!(Config::load_or_default(&dir.join("config.toml")).unwrap().dock.opacity, 0.5);
     }
 }

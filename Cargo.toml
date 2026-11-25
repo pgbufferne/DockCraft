@@ -28,6 +28,7 @@ serde       = { version = "=1.0.229", features = ["derive"] }
 serde_json  = "=1.0.154"
 toml        = "=1.2.2"
 dirs        = "=7.0.0"
+notify      = "=8.2.0"          # watcher de config.toml (inotify)
 
 # --- rendu : egui + wgpu (sans WebView) ---
 egui   = { version = "=0.37.0", default-features = false }
@@ -36,21 +37,7 @@ eframe = { version = "=0.37.0", default-features = false, features = ["default_f
 # --- backends système ---
 x11rb                    = { version = "=0.14.0", features = ["randr", "shape"] }
 smithay-client-toolkit   = "=0.21.1"          # Phase 2 (Wayland)
-windows                  = { version = "=0.62.2", features = [   # Phase 3
-    "Win32_Foundation",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_UI_Shell",
-    "Win32_UI_Accessibility",        # SetWinEventHook (suivi des fenêtres)
-    "Win32_Graphics_Gdi",            # moniteurs, GetDIBits (icônes)
-    "Win32_Graphics_Dwm",            # DWMWA_CLOAKED (fenêtres fantômes)
-    "Win32_System_Threading",        # PID, nom du processus
-    "Win32_System_Com",              # IShellLink (raccourcis .lnk)
-    "Win32_System_Pipes",            # IPC : named pipe
-    "Win32_System_IO",
-    "Win32_Storage_FileSystem",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-] }
+windows                  = { version = "=0.62.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] } # Phase 3
 raw-window-handle        = "=0.6.2"
 
 # --- icônes ---

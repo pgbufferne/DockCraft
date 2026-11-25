@@ -6,6 +6,6 @@ pub mod ipc;
 pub mod magnify;
 pub mod model;
 
-pub use config::{Config, ConfigError, DockPosition};
+pub use config::{Config, ConfigError, ConfigEvent, ConfigStore, DockConfig, DockPosition, HideMode, ThemeMode};
 pub use geometry::PxRect;
 pub use model::{AppCatalog, AppId, DockItem, DockLayout, DockModel, IconRef, ItemKind, WindowId, WindowInfo};

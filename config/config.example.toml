@@ -1,37 +1,46 @@
-# ~/.config/dockcraft/config.toml — tous les champs sont optionnels (valeurs par défaut ci-dessous).
+# ~/.config/dockcraft/config.toml
+# Tous les champs sont optionnels (valeurs par défaut ci-dessous) et le fichier est rechargé à chaud :
+# enregistre-le dans ton éditeur, le Dock se met à jour sans redémarrer. Les réglages faits dans le menu
+# ou dans la fenêtre « Réglages du Dock » (dockcraft --prefs) y sont réécrits automatiquement.
+# Une valeur hors plage est ramenée dans la plage ; un fichier invalide est ignoré (la config courante est conservée).
 
-# Applications épinglées (identifiants .desktop), dans l'ordre d'affichage. Celles qui ne sont pas
-# installées sont ignorées. `dockcraft --pin <app>` / `--unpin <app>` modifient cette liste.
-pinned = ["nemo.desktop", "firefox-esr.desktop", "xfce4-Terminal.desktop"]
-
-[dock]
-position = "bottom"        # bottom | left | right
-icon_size = 48.0           # points logiques
-spacing = 6.0
-margin = 6.0               # distance au bord de l'écran
-padding = 8.0              # marge interne du socle
-monitor = ""               # nom RandR (xrandr), indice, ou vide = écran principal
-autohide = false           # true : plus de struts (les fenêtres maximisées passent dessous)
-launcher_command = ""      # vide = lanceur intégré (recherche + grille) ; sinon commande, ex. "rofi -show drun"
-
-[magnification]
-enabled = true
-factor = 1.9               # agrandissement maximal (1.0 = aucun)
-sigma_icons = 1.5          # largeur de la gaussienne, en « pas d'icône »
-
-[running]
-mode = "recent"            # recent | all
-recent_count = 3
-
-[appearance]
-theme = "system"           # system | light | dark
-corner_radius = 18.0
-shelf_opacity = 0.55
-show_labels = true
+# Applications épinglées (identifiants .desktop), dans l'ordre. Les absentes du système sont ignorées.
+pinned = ["nemo.desktop", "firefox.desktop", "org.gnome.Terminal.desktop"]
 
 [render]
-backend = "wgpu"           # wgpu | glow (glow : compiler avec --no-default-features --features glow)
+backend = "wgpu"                 # wgpu | glow — pris en compte au prochain démarrage
+
+[dock]
+# ── Apparence ──
+icon_size = 48.0                 # 24 – 96 (points)
+magnification_enabled = true
+magnification_scale = 1.6        # 1.0 – 2.5
+theme = "auto"                   # auto | light | dark
+opacity = 0.85                   # 0.2 – 1.0 (translucidité du socle)
+show_active_dots = true
+show_badges = true
+
+# ── Position & comportement ──
+position = "bottom"              # bottom | left | right
+monitor_index = 0                # 0 = écran principal ; puis de gauche à droite
+hide_mode = "always_visible"     # always_visible | auto_hide | intelligent_dodge
+reveal_delay_ms = 150            # 0 – 2000 : contact du bord avant réapparition
+
+# ── Fenêtres & zones ──
+show_recent_apps = true          # zone 2 : 3 apps ouvertes non épinglées au maximum
+minimize_to_app_icon = false     # true : pas de fenêtre réduite en zone 3
+hover_window_preview = false     # true : titres des fenêtres sous l'icône survolée
+strict_zones = true              # false : récentes fondues avec les épinglées
+
+# ── Réglages fins (fichier uniquement) ──
+spacing = 6.0
+margin = 6.0
+padding = 8.0
+corner_radius = 18.0
+magnification_sigma = 1.5
+show_labels = true
+launcher_command = ""            # vide = lanceur intégré ; sinon ex. "rofi -show drun"
 
 [[stacks]]
 path = "~/Downloads"
-display = "fan"            # fan | grid | list   (le rendu des piles arrive en V1.1)
+display = "fan"                  # fan | grid | list   (rendu des piles : à venir)

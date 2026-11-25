@@ -37,6 +37,9 @@ struct Cli {
     /// Ferme l'instance en cours.
     #[arg(long)]
     quit: bool,
+    /// Ouvre la fenêtre de préférences (onglet : appearance, position, windows, advanced).
+    #[arg(long, value_name = "ONGLET", num_args = 0..=1, default_missing_value = "")]
+    prefs: Option<String>,
     /// Chemin de config.toml (défaut : ~/.config/dockcraft/config.toml).
     #[arg(long, value_name = "FICHIER")]
     config: Option<PathBuf>,
@@ -68,10 +71,13 @@ impl Cli {
         if self.quit {
             cmds.push(Command::Quit);
         }
+        if let Some(tab) = &self.prefs {
+            cmds.push(Command::Prefs { tab: (!tab.is_empty()).then(|| tab.clone()) });
+        }
         match cmds.len() {
             0 => Ok(None),
             1 => Ok(cmds.pop()),
-            _ => bail!("une seule commande à la fois (--pin, --unpin, --badge, --bounce, --reload, --state, --quit)"),
+            _ => bail!("une seule commande à la fois (--pin, --unpin, --badge, --bounce, --reload, --state, --prefs, --quit)"),
         }
     }
 }

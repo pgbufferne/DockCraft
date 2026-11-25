@@ -115,8 +115,11 @@ impl Inner {
                 windows.push(info);
             }
         }
-        let active = self.active_window()?.map(|w| WindowId(u64::from(w)));
-        Ok(DesktopSnapshot { windows, active })
+        let active = self.active_window()?;
+        let active_geometry = active
+            .filter(|a| windows.iter().any(|w| w.id.0 == u64::from(*a) && !w.minimized))
+            .and_then(|a| self.window_geometry(a).ok());
+        Ok(DesktopSnapshot { windows, active: active.map(|w| WindowId(u64::from(w))), active_geometry })
     }
 
     /// `_NET_WM_ICON` : suite de blocs `[largeur, hauteur, largeur×hauteur pixels ARGB]`.

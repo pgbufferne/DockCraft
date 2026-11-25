@@ -1,4 +1,9 @@
-//! Application egui : barre transparente, magnification gaussienne, interactions de base.
+//! Application egui : barre transparente, magnification gaussienne, masquage, menus et préférences.
+//!
+//! Ordre d'une image (`eframe::App::logic` puis `ui`) :
+//!   logic : fenêtre native → géométrie mesurée → événements du bureau → événements de config.toml →
+//!           changements venus des préférences → icônes → placement/struts (si nécessaire) → layout ;
+//!   ui    : dessin du Dock, puis lanceur, menu contextuel, préférences.
 
 use std::{
     collections::HashMap,
@@ -8,16 +13,14 @@ use std::{
 };
 
 use dockcraft_core::{
-    AppCatalog, Config, DockItem, DockLayout, DockModel, DockPosition, ItemKind, PxRect,
+    AppCatalog, Config, ConfigEvent, ConfigStore, DockItem, DockLayout, DockModel, DockPosition, HideMode, ItemKind, PxRect, ThemeMode,
     config::RenderBackend,
     ipc::{Command, RpcError, transport},
     magnify::{self, MagnifyParams, StripItem},
     model::Slot,
 };
-use dockcraft_platform::{
-    BackendError, BackendEvent, DesktopBackend, DesktopIndex, MonitorInfo, ScreenInfo, StrutReservation, WakeFn, launch,
-};
-use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use dockcraft_platform::{BackendError, BackendEvent, DesktopBackend, DesktopIndex, MonitorInfo, ScreenInfo, StrutReservation, WakeFn, launch};
+use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 
@@ -25,6 +28,8 @@ use crate::{
     icons::IconLoader,
     launcher::{Launcher, Outcome},
     render::{Frame, bounce_offset, palette},
+    settings_ui::{ContextMenu, MenuAction, PrefsEnv, PrefsWindow, Tab},
+    visibility::{Inputs, Visibility, Zone},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -47,7 +52,7 @@ pub struct RunArgs {
 // ───────────────────────────── métriques ─────────────────────────────
 
 /// Toutes les longueurs sont en points logiques ; la conversion en pixels se fait au dernier moment.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Metrics {
     icon: f32,
     gap: f32,
@@ -57,17 +62,22 @@ struct Metrics {
     shelf: f32,
     /// Dépassement maximal des icônes agrandies au-delà du socle.
     grow: f32,
-    /// Hauteur réservée aux rebonds et à l'étiquette.
+    /// Hauteur réservée aux rebonds et à l'étiquette (liste de fenêtres comprise).
     extra: f32,
 }
 
+/// Lignes de titres de fenêtres affichables sous une icône (aperçu au survol).
+const PREVIEW_LINES: usize = 5;
+/// Épaisseur de la bande de contact avec le bord de l'écran quand le Dock est masqué.
+const EDGE_PX: f32 = 2.0;
+
 impl Metrics {
     fn new(cfg: &Config) -> Self {
-        let icon = cfg.dock.icon_size;
-        let shelf = icon + 2.0 * cfg.dock.padding;
-        let grow = if cfg.magnification.enabled { icon * (cfg.magnification.factor - 1.0) } else { 0.0 };
-        let label = if cfg.appearance.show_labels { 34.0 } else { 0.0 };
-        Self { icon, gap: cfg.dock.spacing, pad: cfg.dock.padding, margin: cfg.dock.margin, shelf, grow, extra: grow + icon * 0.5 + label }
+        let d = &cfg.dock;
+        let shelf = d.icon_size + 2.0 * d.padding;
+        let grow = if d.magnification_enabled { d.icon_size * (d.magnification_scale - 1.0) } else { 0.0 };
+        let label = if d.show_labels { 34.0 + if d.hover_window_preview { PREVIEW_LINES as f32 * 17.0 } else { 0.0 } } else { 0.0 };
+        Self { icon: d.icon_size, gap: d.spacing, pad: d.padding, margin: d.margin, shelf, grow, extra: grow + d.icon_size * 0.5 + label }
     }
     /// Épaisseur totale de la fenêtre (distance bord d'écran → bord intérieur).
     fn window_thickness(&self) -> f32 {
@@ -75,18 +85,22 @@ impl Metrics {
     }
 }
 
-/// `""` : moniteur principal (sinon le premier) ; sinon nom RandR exact, ou indice dans la liste.
-fn select_monitor<'a>(screen: &'a ScreenInfo, wanted: &str) -> &'a MonitorInfo {
-    let wanted = wanted.trim();
-    if !wanted.is_empty() {
-        let by_name = screen.monitors.iter().find(|m| m.name.eq_ignore_ascii_case(wanted));
-        let by_index = wanted.parse::<usize>().ok().and_then(|i| screen.monitors.get(i));
-        if let Some(m) = by_name.or(by_index) {
-            return m;
+/// Moniteurs dans l'ordre de `monitor_index` : le principal d'abord, puis de gauche à droite.
+fn ordered_monitors(screen: &ScreenInfo) -> Vec<&MonitorInfo> {
+    let mut v: Vec<&MonitorInfo> = screen.monitors.iter().collect();
+    v.sort_by_key(|m| (!m.primary, m.rect.x, m.rect.y));
+    v
+}
+
+fn select_monitor(screen: &ScreenInfo, index: usize) -> MonitorInfo {
+    let v = ordered_monitors(screen);
+    match v.get(index) {
+        Some(m) => (*m).clone(),
+        None => {
+            tracing::warn!("moniteur n°{index} absent ({} détecté(s)) : repli sur le principal", v.len());
+            v[0].clone()
         }
-        tracing::warn!("moniteur « {wanted} » introuvable (disponibles : {:?}), repli sur le principal", screen.monitors.iter().map(|m| m.name.as_str()).collect::<Vec<_>>());
     }
-    screen.primary()
 }
 
 /// Rectangle de la fenêtre du Dock en pixels, sur le moniteur donné.
@@ -128,6 +142,7 @@ impl transport::Handler for IpcHandler {
         match &cmd {
             Command::State => return Ok(self.state()),
             Command::Pin { app } if !self.index.is_installed(app) => return Err(RpcError::invalid_params(format!("application introuvable: {app}"))),
+            Command::Prefs { tab: Some(t) } if Tab::from_name(t).is_none() => return Err(RpcError::invalid_params("onglet inconnu (appearance, position, windows, advanced)")),
             _ => {}
         }
         self.tx.lock().map_err(|_| RpcError::internal("verrou empoisonné"))?.send(cmd).map_err(|_| RpcError::internal("le Dock se ferme"))?;
@@ -141,6 +156,12 @@ impl transport::Handler for IpcHandler {
 struct DockApp {
     cfg: Config,
     cfg_path: PathBuf,
+    /// `None` si la surveillance de config.toml n'a pas pu démarrer : on sauvegarde alors directement.
+    store: Option<ConfigStore>,
+    cfg_rx: mpsc::Receiver<ConfigEvent>,
+    config_error: Option<String>,
+    socket_path: Option<PathBuf>,
+
     backend: Arc<dyn DesktopBackend>,
     index: Arc<DesktopIndex>,
     model: Arc<Mutex<DockModel>>,
@@ -153,6 +174,9 @@ struct DockApp {
     metrics: Metrics,
 
     launcher: Option<Launcher>,
+    menu: Option<ContextMenu>,
+    prefs: Option<PrefsWindow>,
+
     monitor: PxRect,
     screen: Option<ScreenInfo>,
     /// Rectangle demandé au WM, et géométrie réellement mesurée (position absolue + taille).
@@ -161,7 +185,7 @@ struct DockApp {
     geom_polls: u32,
     last_geom_poll: Instant,
     reasserts: u8,
-    content: egui::Vec2,
+    content: Vec2,
     diag: Arc<Mutex<Value>>,
 
     native: Option<u64>,
@@ -169,7 +193,13 @@ struct DockApp {
     placed_ppp: f32,
     last_region: Option<Vec<PxRect>>,
 
+    visibility: Visibility,
+    /// Géométrie de la fenêtre active (px absolus) et étendue de la bande non agrandie (points) : masquage intelligent.
+    active_rect: Option<PxRect>,
+    strip_extent: (f32, f32),
+
     intensity: f32,
+    last_pointer_seen: bool,
     last_cursor_main: f32,
     last_tick: Instant,
     hovered: Option<DockItem>,
@@ -186,21 +216,31 @@ impl DockApp {
         let RunArgs { config_path, config, backend, index, socket_path } = args;
         let ctx = cc.egui_ctx.clone();
         let model = Arc::new(Mutex::new(DockModel::new(&config)));
-
-        // Événements du bureau (fenêtres ouvertes, fenêtre active, écrans).
-        let (btx, backend_rx) = mpsc::channel();
         let wake: WakeFn = {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
         };
-        backend.start_event_stream(btx, wake)?;
+
+        // Événements du bureau (fenêtres ouvertes, fenêtre active, écrans).
+        let (btx, backend_rx) = mpsc::channel();
+        backend.start_event_stream(btx, Arc::clone(&wake))?;
+
+        // Synchronisation bidirectionnelle de config.toml : sauvegarde différée + surveillance du fichier.
+        let (cfg_tx, cfg_rx) = mpsc::channel();
+        let store = match ConfigStore::start(config_path.clone(), config.clone(), cfg_tx, Arc::clone(&wake)) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                tracing::warn!("rechargement à chaud de config.toml désactivé: {e}");
+                None
+            }
+        };
 
         // Commandes IPC (CLI / agents MCP).
         let diag = Arc::new(Mutex::new(Value::Null));
         let (ctx_tx, cmd_rx) = mpsc::channel();
-        if let Some(path) = socket_path {
+        if let Some(path) = &socket_path {
             let handler = Arc::new(IpcHandler { model: Arc::clone(&model), index: Arc::clone(&index), tx: Mutex::new(ctx_tx), ctx: ctx.clone(), diag: Arc::clone(&diag) });
-            transport::serve(&path, handler)?;
+            transport::serve(path, handler)?;
             tracing::info!("IPC à l'écoute sur {}", path.display());
         }
 
@@ -209,6 +249,10 @@ impl DockApp {
             metrics: Metrics::new(&config),
             cfg: config,
             cfg_path: config_path,
+            store,
+            cfg_rx,
+            config_error: None,
+            socket_path,
             backend,
             index,
             model,
@@ -218,6 +262,8 @@ impl DockApp {
             layout: DockLayout::default(),
             layout_dirty: true,
             launcher: None,
+            menu: None,
+            prefs: None,
             monitor: PxRect::default(),
             screen: None,
             wanted_rect: None,
@@ -225,13 +271,17 @@ impl DockApp {
             geom_polls: 0,
             last_geom_poll: Instant::now(),
             reasserts: 0,
-            content: egui::Vec2::ZERO,
+            content: Vec2::ZERO,
             diag,
             native: None,
             need_place: true,
             placed_ppp: 0.0,
             last_region: None,
+            visibility: Visibility::default(),
+            active_rect: None,
+            strip_extent: (0.0, 0.0),
             intensity: 0.0,
+            last_pointer_seen: false,
             last_cursor_main: 0.0,
             last_tick: Instant::now(),
             hovered: None,
@@ -241,6 +291,95 @@ impl DockApp {
 
     fn model(&self) -> std::sync::MutexGuard<'_, DockModel> {
         self.model.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // ── configuration : application immédiate, sauvegarde différée ──────────
+
+    /// Applique une nouvelle configuration. `save` : vient de l'UI (menu, préférences, CLI) et doit être
+    /// écrite dans config.toml ; sinon elle vient du fichier lui-même (rechargement) et on ne le réécrit pas.
+    ///
+    /// C'est ici que se décide ce qui doit être recalculé :
+    ///  * métriques, position, mode de masquage, moniteur → `need_place` : `apply_geometry` replace la fenêtre
+    ///    et **réécrit `_NET_WM_STRUT_PARTIAL`** (réservé en `AlwaysVisible`, libéré sinon) ;
+    ///  * épinglées, zones → reconstruction du layout ; thème, opacité, indicateurs → simple repaint.
+    fn set_config(&mut self, ctx: &egui::Context, mut new: Config, save: bool) {
+        new.sanitize();
+        if new == self.cfg {
+            return;
+        }
+        let old = std::mem::replace(&mut self.cfg, new);
+        let metrics = Metrics::new(&self.cfg);
+        if metrics != self.metrics || old.dock.position != self.cfg.dock.position || old.dock.hide_mode != self.cfg.dock.hide_mode || old.dock.monitor_index != self.cfg.dock.monitor_index {
+            self.need_place = true;
+        }
+        self.metrics = metrics;
+        if old.render != self.cfg.render {
+            tracing::info!("le moteur de rendu ne change qu'au prochain démarrage");
+        }
+        let cfg = self.cfg.clone();
+        self.model().apply_config(&cfg);
+        self.layout_dirty = true;
+        if let Some(p) = &self.prefs {
+            p.push_config(&self.cfg);
+        }
+        self.refresh_prefs_env(ctx);
+        if save {
+            self.save_config();
+        }
+        ctx.request_repaint();
+    }
+
+    fn save_config(&self) {
+        match &self.store {
+            Some(store) => store.save_debounced(self.cfg.clone()),
+            None => {
+                if let Err(e) = self.cfg.save_atomic(&self.cfg_path) {
+                    tracing::warn!("enregistrement de la configuration: {e}");
+                }
+            }
+        }
+    }
+
+    fn persist_pins(&mut self, ctx: &egui::Context) {
+        let mut cfg = self.cfg.clone();
+        cfg.pinned = self.model().pinned.clone();
+        self.set_config(ctx, cfg, true);
+    }
+
+    fn reload_config(&mut self, ctx: &egui::Context) {
+        match Config::load_or_default(&self.cfg_path) {
+            Ok(cfg) => {
+                self.config_error = None;
+                self.index.reload();
+                self.set_config(ctx, cfg, false);
+            }
+            Err(e) => {
+                tracing::warn!("rechargement refusé, configuration conservée: {e}");
+                self.config_error = Some(e.to_string());
+            }
+        }
+        self.refresh_prefs_env(ctx);
+    }
+
+    fn drain_config_events(&mut self, ctx: &egui::Context) {
+        while let Ok(ev) = self.cfg_rx.try_recv() {
+            match ev {
+                ConfigEvent::Reloaded(cfg) => {
+                    tracing::info!("config.toml modifié : rechargement à chaud");
+                    self.config_error = None;
+                    self.set_config(ctx, cfg, false);
+                }
+                ConfigEvent::Invalid(msg) => {
+                    tracing::warn!("config.toml invalide, configuration conservée: {msg}");
+                    self.config_error = Some(msg);
+                }
+                ConfigEvent::SaveFailed(msg) => {
+                    tracing::warn!("enregistrement de config.toml: {msg}");
+                    self.config_error = Some(format!("enregistrement impossible : {msg}"));
+                }
+            }
+            self.refresh_prefs_env(ctx);
+        }
     }
 
     // ── fenêtre native ──────────────────────────────────────────────────────
@@ -265,16 +404,20 @@ impl DockApp {
         }
     }
 
-    /// Place la fenêtre sur le moniteur principal, réserve (ou libère) l'espace avec les struts.
-    fn apply_geometry(&mut self, ppp: f32) {
+    /// Place la fenêtre sur le moniteur choisi et réécrit les struts.
+    ///
+    /// Déclenché par `need_place` : au démarrage, changement d'écran (RandR), d'échelle, ou de réglage
+    /// (taille d'icône, position, moniteur, **mode de masquage**…). Les struts sont réservés seulement en
+    /// `AlwaysVisible` ; `StrutReservation::for_edge` remet à zéro les autres bords, donc un changement de
+    /// position ne laisse jamais d'ancienne réservation derrière lui.
+    fn apply_geometry(&mut self, ctx: &egui::Context, ppp: f32) {
         let Some(win) = self.native else { return };
         let screen = match self.backend.screen_info() {
             Ok(s) => s,
             Err(e) => return tracing::warn!("écrans: {e}"),
         };
-        let mon = select_monitor(&screen, &self.cfg.dock.monitor).clone();
-        self.monitor = mon.rect;
-        let mon = mon.rect;
+        let mon = select_monitor(&screen, self.cfg.dock.monitor_index).rect;
+        self.monitor = mon;
         let pos = self.cfg.dock.position;
         let rect = window_rect(pos, &self.metrics, mon, ppp);
         if let Err(e) = self.backend.place_window(win, rect) {
@@ -284,8 +427,7 @@ impl DockApp {
         self.wanted_rect = Some(rect);
         self.geom_polls = 40;
         self.reasserts = 0;
-        // Réservation : socle + marge, mesurés depuis le bord du moniteur. Désactivée en auto-hide.
-        let strut = (!self.cfg.dock.autohide).then(|| {
+        let strut = (self.cfg.dock.hide_mode == HideMode::AlwaysVisible).then(|| {
             let thickness = ((self.metrics.margin + self.metrics.shelf) * ppp).ceil() as u32;
             StrutReservation::for_edge(pos, thickness, mon, screen.size)
         });
@@ -296,6 +438,7 @@ impl DockApp {
         self.need_place = false;
         self.last_region = None;
         self.screen = Some(screen);
+        self.refresh_prefs_env(ctx);
     }
 
     /// Mesure la fenêtre réellement obtenue pendant ~4 s après chaque placement (le gestionnaire de
@@ -340,7 +483,7 @@ impl DockApp {
         let info = json!({
             "backend": self.backend.name(),
             "ppp": ppp,
-            "monitors": self.screen.as_ref().map(|s| s.monitors.iter().map(|m| json!({"name": m.name, "x": m.rect.x, "y": m.rect.y, "w": m.rect.w, "h": m.rect.h, "primary": m.primary})).collect::<Vec<_>>()),
+            "monitors": self.screen.as_ref().map(|s| ordered_monitors(s).iter().enumerate().map(|(i, m)| json!({"index": i, "name": m.name, "x": m.rect.x, "y": m.rect.y, "w": m.rect.w, "h": m.rect.h, "primary": m.primary})).collect::<Vec<_>>()),
             "virtual_screen": self.screen.as_ref().map(|s| json!([s.size.0, s.size.1])),
             "chosen_monitor": [self.monitor.x, self.monitor.y, self.monitor.w, self.monitor.h],
             "window_wanted": self.wanted_rect.map(|r| [r.x, r.y, r.w as i32, r.h as i32]),
@@ -371,8 +514,13 @@ impl DockApp {
         while let Ok(ev) = self.backend_rx.try_recv() {
             match ev {
                 BackendEvent::Snapshot(s) => {
+                    self.active_rect = s.active_geometry;
                     self.model().apply_snapshot(s.windows, s.active);
                     self.layout_dirty = true;
+                }
+                BackendEvent::ActiveGeometry(g) => {
+                    self.active_rect = g;
+                    ctx.request_repaint(); // le masquage intelligent réévalue le chevauchement
                 }
                 BackendEvent::ScreenChanged => self.need_place = true,
             }
@@ -386,44 +534,123 @@ impl DockApp {
         match cmd {
             Command::Pin { app } => {
                 if self.model().pin(&app) {
-                    self.persist_pins();
+                    self.persist_pins(ctx);
                 }
             }
             Command::Unpin { app } => {
                 if self.model().unpin(&app) {
-                    self.persist_pins();
+                    self.persist_pins(ctx);
                 }
             }
             Command::Badge { app, count } => self.model().set_badge(&app, count),
             Command::Bounce { app } => {
                 self.bounce.insert(app, (Instant::now(), false));
             }
-            Command::Reload => self.reload_config(),
+            Command::Reload => self.reload_config(ctx),
+            Command::Prefs { tab } => self.open_prefs(ctx, tab.as_deref().and_then(Tab::from_name)),
             Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Command::State => {} // traité côté IPC
         }
         self.layout_dirty = true;
     }
 
-    fn persist_pins(&mut self) {
-        let pinned = self.model().pinned.clone();
-        self.cfg.pinned = pinned;
-        if let Err(e) = self.cfg.save(&self.cfg_path) {
-            tracing::warn!("enregistrement de la configuration: {e}");
+    // ── menus et préférences ────────────────────────────────────────────────
+
+    fn prefs_env(&self, ctx: &egui::Context) -> PrefsEnv {
+        let ppp = ctx.pixels_per_point();
+        let monitors = self
+            .screen
+            .as_ref()
+            .map(|s| ordered_monitors(s).iter().enumerate().map(|(i, m)| format!("{i} — {} ({}×{}){}", if m.name.is_empty() { "écran" } else { &m.name }, m.rect.w, m.rect.h, if m.primary { " · principal" } else { "" })).collect())
+            .unwrap_or_default();
+        let m = self.monitor;
+        PrefsEnv {
+            config_path: self.cfg_path.clone(),
+            socket_path: self.socket_path.clone(),
+            monitors,
+            dark: self.dark_mode(ctx),
+            backend: self.backend.name(),
+            config_error: self.config_error.clone(),
+            center: pos2((m.x as f32 + m.w as f32 / 2.0) / ppp, (m.y as f32 + m.h as f32 / 2.0) / ppp - 20.0),
         }
     }
 
-    fn reload_config(&mut self) {
-        match Config::load_or_default(&self.cfg_path) {
-            Ok(cfg) => {
-                self.index.reload();
-                self.model().apply_config(&cfg);
-                self.metrics = Metrics::new(&cfg);
-                self.cfg = cfg;
-                self.need_place = true;
-                self.layout_dirty = true;
+    fn refresh_prefs_env(&self, ctx: &egui::Context) {
+        if let Some(p) = &self.prefs {
+            p.update_env(self.prefs_env(ctx));
+        }
+    }
+
+    fn open_prefs(&mut self, ctx: &egui::Context, tab: Option<Tab>) {
+        let env = self.prefs_env(ctx);
+        match &self.prefs {
+            Some(p) => {
+                p.update_env(env);
+                if let Some(t) = tab {
+                    p.set_tab(t);
+                }
+                ctx.send_viewport_cmd_to(p.id(), egui::ViewportCommand::Focus);
             }
-            Err(e) => tracing::warn!("rechargement refusé, configuration conservée: {e}"),
+            None => self.prefs = Some(PrefsWindow::new(&self.cfg, env, tab.unwrap_or(Tab::Appearance))),
+        }
+    }
+
+    /// Ouvre le menu contextuel à la position `local` (points, repère de la fenêtre du Dock).
+    fn open_menu(&mut self, ppp: f32, local: egui::Pos2) {
+        // Le menu s'ancre au bord extérieur du socle (pas sur le curseur) : il ne recouvre jamais le Dock.
+        let m = self.metrics;
+        let inner = m.margin + m.shelf;
+        let local = match self.cfg.dock.position {
+            DockPosition::Bottom => pos2(local.x, local.y.min(self.content.y - inner)),
+            DockPosition::Left => pos2(local.x.max(inner), local.y),
+            DockPosition::Right => pos2(local.x.min(self.content.x - inner), local.y),
+        };
+        let origin = self.win_geom.or(self.wanted_rect).map_or(Vec2::ZERO, |g| vec2(g.x as f32, g.y as f32) / ppp);
+        let mon = self.monitor;
+        let monitor = Rect::from_min_size(pos2(mon.x as f32 / ppp, mon.y as f32 / ppp), vec2(mon.w as f32 / ppp, mon.h as f32 / ppp));
+        self.menu = Some(ContextMenu::new(local + origin, self.cfg.dock.position, monitor));
+    }
+
+    fn show_menu(&mut self, ctx: &egui::Context) {
+        let Some(mut menu) = self.menu.take() else { return };
+        let dark = self.dark_mode(ctx);
+        let mut cfg = self.cfg.clone();
+        let out = menu.show(ctx, &mut cfg, dark);
+        if cfg != self.cfg {
+            self.set_config(ctx, cfg, true);
+        }
+        match out.action {
+            Some(MenuAction::OpenPrefs) => self.open_prefs(ctx, None),
+            Some(MenuAction::Reload) => self.reload_config(ctx),
+            Some(MenuAction::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            None => {}
+        }
+        if !out.close {
+            self.menu = Some(menu);
+        }
+    }
+
+    fn show_prefs(&mut self, ctx: &egui::Context) {
+        if self.prefs.as_ref().is_some_and(PrefsWindow::closed) {
+            self.prefs = None;
+        }
+        if let Some(p) = &self.prefs {
+            p.show(ctx); // sans cet appel, la fenêtre se ferme : aucune ressource tant qu'elle est fermée
+        }
+    }
+
+    fn show_launcher(&mut self, ctx: &egui::Context) {
+        let Some(mut launcher) = self.launcher.take() else { return };
+        let dark = self.dark_mode(ctx);
+        match launcher.show(ctx, &mut self.icons, dark, self.monitor, ctx.pixels_per_point()) {
+            Outcome::Keep => self.launcher = Some(launcher),
+            Outcome::Close => {}
+            Outcome::Launch(entry) => match launch::launch_entry(&entry, None, &[]) {
+                Ok(()) => {
+                    self.bounce.insert(entry.id.clone(), (Instant::now(), true));
+                }
+                Err(e) => tracing::warn!("lancement de « {} »: {e}", entry.name),
+            },
         }
     }
 
@@ -461,14 +688,38 @@ impl DockApp {
         Ok(())
     }
 
+    // ── masquage intelligent ────────────────────────────────────────────────
+
+    /// La fenêtre active chevauche-t-elle la bande du Dock (px absolus) ?
+    fn active_overlaps_dock(&self, ppp: f32) -> bool {
+        let (Some(a), Some(g)) = (self.active_rect, self.win_geom) else { return false };
+        let m = &self.metrics;
+        let t = ((m.margin + m.shelf) * ppp).ceil() as i32;
+        let (s0, s1) = ((self.strip_extent.0 * ppp) as i32, (self.strip_extent.1 * ppp) as i32);
+        let len = (s1 - s0).max(0) as u32;
+        let band = match self.cfg.dock.position {
+            DockPosition::Bottom => PxRect::new(g.x + s0, g.y + g.h as i32 - t, len, t as u32),
+            DockPosition::Left => PxRect::new(g.x, g.y + s0, t as u32, len),
+            DockPosition::Right => PxRect::new(g.x + g.w as i32 - t, g.y + s0, t as u32, len),
+        };
+        a.intersects(&band)
+    }
+
+    fn schedule_wakes(&self, ctx: &egui::Context, now: Instant) {
+        if self.visibility.animating() {
+            ctx.request_repaint_after(Duration::from_millis(8));
+        } else if let Some(d) = self.visibility.next_wake(now, Duration::from_millis(self.cfg.dock.reveal_delay_ms)) {
+            ctx.request_repaint_after(d);
+        }
+    }
+
     // ── dessin ──────────────────────────────────────────────────────────────
 
     fn dark_mode(&self, ctx: &egui::Context) -> bool {
-        use dockcraft_core::config::ThemeMode;
-        match self.cfg.appearance.theme {
+        match self.cfg.dock.theme {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
-            ThemeMode::System => ctx.theme() == egui::Theme::Dark,
+            ThemeMode::Auto => ctx.theme() == egui::Theme::Dark,
         }
     }
 
@@ -477,14 +728,14 @@ impl DockApp {
         let ppp = ctx.pixels_per_point();
         let m = self.metrics;
         let pos = self.cfg.dock.position;
-        let fr = Frame { win: ui.max_rect(), edge: pos };
-        let pal = palette(self.dark_mode(&ctx), self.cfg.appearance.shelf_opacity);
+        let base = Frame { win: ui.max_rect(), edge: pos, offset: 0.0 };
+        let pal = palette(self.dark_mode(&ctx), self.cfg.dock.opacity);
         let stroke_w = 1.0 / ppp.max(1.0);
 
         let layout = std::mem::take(&mut self.layout);
-        let slots = layout.slots();
+        let slots = layout.slots(self.cfg.dock.strict_zones);
 
-        // 1. Bande non agrandie, centrée sur l'axe principal.
+        // 1. Bande non agrandie, centrée sur le moniteur.
         let strip: Vec<StripItem> = slots
             .iter()
             .map(|s| match s {
@@ -492,65 +743,106 @@ impl DockApp {
                 Slot::Separator => StripItem { size: 1.0, gap_after: m.gap },
             })
             .collect();
-        let origin = self.strip_center(ppp, &fr) - magnify::unmagnified_length(&strip) / 2.0;
+        let length = magnify::unmagnified_length(&strip);
+        let origin = self.strip_center(ppp, &base) - length / 2.0;
+        self.strip_extent = (origin - m.pad, origin + length + m.pad);
         // Taille du contenu modifiée (changement d'écran, d'échelle…) : on re-mesure la fenêtre.
         if (ui.max_rect().size() - self.content).length() > 0.5 {
             self.content = ui.max_rect().size();
             self.geom_polls = self.geom_polls.max(15);
         }
 
-        // 2. Intensité animée : montée rapide à l'entrée, descente douce à la sortie.
+        // 2. Horloge et zone du curseur.
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.1);
         self.last_tick = now;
         let pointer = ctx.input(|i| i.pointer.hover_pos());
         let reach = m.margin + m.shelf + m.grow;
-        let inside = pointer.filter(|p| fr.cross_of(*p) <= reach);
+        let hide_mode = self.cfg.dock.hide_mode;
+        let dock_open = hide_mode == HideMode::AlwaysVisible || self.visibility.is_revealed() || self.visibility.value() > 0.02;
+        let zone = match pointer {
+            Some(p) if dock_open => {
+                if base.cross_of(p) <= reach { Zone::Dock } else { Zone::Away }
+            }
+            Some(p) if base.cross_of(p) <= EDGE_PX / ppp => Zone::Edge,
+            _ => Zone::Away,
+        };
+
+        if tracing::enabled!(tracing::Level::DEBUG) && pointer.is_some() != self.last_pointer_seen {
+            self.last_pointer_seen = pointer.is_some();
+            tracing::debug!("curseur {} la fenêtre du Dock (zone {zone:?}, visibilité {:.2})", if pointer.is_some() { "entre dans" } else { "quitte" }, self.visibility.value());
+        }
+
+        // 3. Masquage : machine à états (délai de réapparition, esquive de la fenêtre active…).
+        let overlaps = hide_mode == HideMode::IntelligentDodge && self.active_overlaps_dock(ppp);
+        let force = self.launcher.is_some() || self.menu.is_some();
+        self.visibility.update(now, dt, &Inputs { mode: hide_mode, reveal_delay: Duration::from_millis(self.cfg.dock.reveal_delay_ms), overlaps_active_window: overlaps, zone, force_visible: force });
+        if self.visibility.value() <= 0.001 {
+            // Entièrement masqué : rien à dessiner ; seule la bande de contact (2 px) reçoit le curseur.
+            let strip_rect = base.rect((0.0, base.main_len()), (0.0, EDGE_PX / ppp));
+            self.update_input_region(strip_rect, ppp);
+            self.layout = layout;
+            self.schedule_wakes(&ctx, now);
+            return;
+        }
+        let v = self.visibility.value();
+        let eased = v * v * (3.0 - 2.0 * v);
+        let fr = Frame { offset: (1.0 - eased) * (m.margin + m.shelf + m.grow + 12.0), ..base };
+
+        // 4. Intensité animée : montée rapide à l'entrée, descente douce à la sortie.
+        let inside = pointer.filter(|_| zone == Zone::Dock && v > 0.6);
+        if let Some(p) = inside {
+            self.last_cursor_main = fr.main_of(p);
+        }
         if inside.is_some() && self.intensity == 0.0 {
             // Entrée du curseur : re-mesure la fenêtre (le WM a pu la déplacer depuis le placement).
             self.geom_polls = self.geom_polls.max(3);
         }
-        if let Some(p) = inside {
-            self.last_cursor_main = fr.main_of(p);
-        }
-        let target = if inside.is_some() && self.cfg.magnification.enabled { 1.0 } else { 0.0 };
+        let target = if inside.is_some() && self.cfg.dock.magnification_enabled { 1.0 } else { 0.0 };
         let tau = if target > self.intensity { MAGNIFY_ENTER_MS } else { MAGNIFY_LEAVE_MS } / 1000.0;
         self.intensity += (target - self.intensity) * (1.0 - (-dt / tau).exp());
         if (target - self.intensity).abs() < 0.004 {
             self.intensity = target;
         }
 
-        // 3. Magnification gaussienne.
+        // 5. Magnification gaussienne.
         let params = MagnifyParams {
-            max_scale: if self.cfg.magnification.enabled { self.cfg.magnification.factor } else { 1.0 },
-            sigma: self.cfg.magnification.sigma_icons * (m.icon + m.gap),
+            max_scale: if self.cfg.dock.magnification_enabled { self.cfg.dock.magnification_scale } else { 1.0 },
+            sigma: self.cfg.dock.magnification_sigma * (m.icon + m.gap),
             intensity: self.intensity,
         };
         let cursor = (self.intensity > 0.0).then_some(self.last_cursor_main);
         let strip_layout = magnify::layout_strip(&strip, origin, cursor, &params);
 
-        // 4. Socle « verre ».
+        // 6. Socle « verre ».
         let shelf = fr.rect((strip_layout.start - m.pad, strip_layout.end + m.pad), (m.margin, m.margin + m.shelf));
         let painter = ui.painter();
-        let radius = CornerRadius::from(self.cfg.appearance.corner_radius);
+        let radius = CornerRadius::from(self.cfg.dock.corner_radius);
         painter.rect(shelf, radius, pal.shelf_fill, Stroke::new(stroke_w, pal.shelf_border), StrokeKind::Inside);
-        // Liseré lumineux le long du bord extérieur (haut du socle quand le Dock est en bas).
-        let inner = shelf.shrink(stroke_w * 2.0);
-        painter.rect_stroke(inner, radius, Stroke::new(stroke_w, pal.shelf_highlight), StrokeKind::Inside);
+        painter.rect_stroke(shelf.shrink(stroke_w * 2.0), radius, Stroke::new(stroke_w, pal.shelf_highlight), StrokeKind::Inside);
 
-        // 5. Icônes, séparateurs, indicateurs.
+        // 7. Fond du Dock : reçoit le clic droit (marges, socle). Créé *avant* les icônes : celles-ci,
+        //    ajoutées ensuite, sont au-dessus et captent leurs propres clics.
+        let bg_rect = fr.rect((strip_layout.start - m.pad - m.gap, strip_layout.end + m.pad + m.gap), (0.0, m.margin + m.shelf));
+        let bg = ui.interact(bg_rect, ui.scope_id().with("dock-bg"), Sense::click());
+        let mut open_menu_at = bg.secondary_clicked().then(|| bg.interact_pointer_pos()).flatten();
+
+        // 8. Icônes, séparateurs, indicateurs.
         let icon_cross = m.margin + m.pad;
         let tex_px = (m.icon * params.max_scale * ppp).ceil() as u32;
         let mut hovered: Option<DockItem> = None;
         let mut clicked: Option<DockItem> = None;
         let mut label: Option<(String, Rect)> = None;
+        let mut hovered_windows: Vec<dockcraft_core::WindowId> = Vec::new();
+        let mut separators: Vec<(usize, Rect)> = Vec::new();
         let mut first_bounce_done: Vec<String> = Vec::new();
 
-        for (slot, span) in slots.iter().zip(&strip_layout.spans) {
+        for (si, (slot, span)) in slots.iter().zip(&strip_layout.spans).enumerate() {
             match slot {
                 Slot::Separator => {
                     let c = span.center();
                     painter.line_segment([fr.pos(c, icon_cross), fr.pos(c, icon_cross + m.icon)], Stroke::new(stroke_w, pal.separator));
+                    separators.push((si, fr.rect((c - 7.0, c + 7.0), (0.0, m.margin + m.shelf))));
                 }
                 Slot::Item(item) => {
                     // Rebond (lancement ou `--bounce`).
@@ -577,12 +869,12 @@ impl DockApp {
                     }
 
                     // Point lumineux sous l'icône (plus marqué pour l'application active).
-                    if item.running {
+                    if item.running && self.cfg.dock.show_active_dots {
                         let (color, r) = if item.active { (pal.dot_active, 2.6) } else { (pal.dot, 2.0) };
                         painter.circle_filled(fr.pos(span.center(), m.margin + m.pad * 0.5), r, color);
                     }
                     // Pastille de notification.
-                    if item.badge > 0 {
+                    if item.badge > 0 && self.cfg.dock.show_badges {
                         let r = (span.size * 0.2).max(8.0);
                         let c = rect.right_top() + vec2(-r * 0.35, r * 0.35);
                         painter.circle_filled(c, r, pal.badge_bg);
@@ -595,18 +887,44 @@ impl DockApp {
                     if resp.hovered() {
                         hovered = Some((*item).clone());
                         label = Some((item.label.clone(), rect));
+                        hovered_windows = item.windows.clone();
                     }
                     if resp.clicked() {
                         clicked = Some((*item).clone());
                     }
+                    if resp.secondary_clicked() {
+                        open_menu_at = resp.interact_pointer_pos().or(open_menu_at);
+}
                 }
             }
         }
 
-        // 6. Étiquette au-dessus (ou à côté) de l'icône survolée.
-        if let (true, Some((text, rect))) = (self.cfg.appearance.show_labels, label) {
-            let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), pal.label_fg);
-            let size = galley.size() + vec2(16.0, 8.0);
+        // Séparateurs : ajoutés *après* les icônes pour l'emporter sur leurs zones voisines.
+        for (si, rect) in separators {
+            let resp = ui.interact(rect, ui.scope_id().with(("sep", si)), Sense::click());
+            if resp.secondary_clicked() {
+                open_menu_at = resp.interact_pointer_pos().or(open_menu_at);
+            }
+        }
+
+        // 9. Étiquette au-dessus (ou à côté) de l'icône survolée, avec la liste des fenêtres si demandé.
+        if let (true, Some((text, rect))) = (self.cfg.dock.show_labels, label) {
+            let titles: Vec<String> = if self.cfg.dock.hover_window_preview && !hovered_windows.is_empty() {
+                let model = self.model();
+                hovered_windows
+                    .iter()
+                    .filter_map(|id| model.windows.iter().find(|w| w.id == *id))
+                    .take(PREVIEW_LINES)
+                    .map(|w| if w.title.chars().count() > 42 { w.title.chars().take(41).collect::<String>() + "…" } else { w.title.clone() })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut galleys = vec![painter.layout_no_wrap(text, FontId::proportional(13.0), pal.label_fg)];
+            galleys.extend(titles.into_iter().map(|t| painter.layout_no_wrap(format!("• {t}"), FontId::proportional(11.5), pal.label_fg.gamma_multiply(0.72))));
+            let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
+            let height: f32 = galleys.iter().map(|g| g.size().y).sum::<f32>() + 2.0 * (galleys.len() as f32 - 1.0);
+            let size = vec2(width + 16.0, height + 8.0);
             let anchor = match pos {
                 DockPosition::Bottom => pos2(rect.center().x, rect.top() - 6.0 - size.y / 2.0),
                 DockPosition::Left => pos2(rect.right() + 8.0 + size.x / 2.0, rect.center().y),
@@ -614,15 +932,20 @@ impl DockApp {
             };
             let bubble = Rect::from_center_size(anchor, size).translate(vec2((fr.win.left() - (anchor.x - size.x / 2.0)).max(0.0), 0.0));
             painter.rect(bubble, CornerRadius::from(7.0), pal.label_bg, Stroke::new(stroke_w, pal.shelf_border), StrokeKind::Inside);
-            painter.galley(bubble.center() - galley.size() / 2.0, galley, pal.label_fg);
+            let mut y = bubble.top() + 4.0;
+            for g in galleys {
+                let h = g.size().y;
+                painter.galley(pos2(bubble.left() + 8.0, y), g, pal.label_fg);
+                y += h + 2.0;
+            }
         }
 
-        // 7. Région cliquable : le reste de la fenêtre (transparent) laisse passer les clics.
+        // 10. Région cliquable : le reste de la fenêtre (transparent) laisse passer les clics.
         let reach_out = if self.intensity > 0.01 || inside.is_some() { m.margin + m.shelf + m.grow + m.icon * 0.5 } else { m.margin + m.shelf };
-        let region = fr.rect((strip_layout.start - m.pad - 4.0, strip_layout.end + m.pad + 4.0), (0.0, reach_out));
+        let region = fr.rect((strip_layout.start - m.pad - 4.0, strip_layout.end + m.pad + 4.0), (0.0, reach_out + fr.offset));
         self.update_input_region(region, ppp);
 
-        // 8. Fichiers déposés sur une icône → ouverts avec cette application.
+        // 11. Fichiers déposés sur une icône → ouverts avec cette application.
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
 
         // Rendre l'état (le layout a été « emprunté » pendant le dessin).
@@ -642,29 +965,16 @@ impl DockApp {
         if let Some(item) = clicked {
             self.click(&item);
         }
+        if let Some(p) = open_menu_at {
+            self.open_menu(ppp, p);
+        }
         self.hovered = hovered;
 
         // Animations : repeindre tant que quelque chose bouge.
         if self.intensity > 0.0 && self.intensity < 1.0 || !self.bounce.is_empty() || self.hovered.is_some() {
             ctx.request_repaint_after(Duration::from_millis(8));
         }
-    }
-
-    fn show_launcher(&mut self, ctx: &egui::Context) {
-        let Some(mut launcher) = self.launcher.take() else { return };
-        let dark = self.dark_mode(ctx);
-        match launcher.show(ctx, &mut self.icons, dark, self.monitor, ctx.pixels_per_point()) {
-            Outcome::Keep => self.launcher = Some(launcher),
-            Outcome::Close => {}
-            Outcome::Launch(entry) => {
-                match launch::launch_entry(&entry, None, &[]) {
-                    Ok(()) => {
-                        self.bounce.insert(entry.id.clone(), (Instant::now(), true));
-                    }
-                    Err(e) => tracing::warn!("lancement de « {} »: {e}", entry.name),
-                }
-            }
-        }
+        self.schedule_wakes(&ctx, now);
     }
 
     fn update_input_region(&mut self, region: Rect, ppp: f32) {
@@ -681,15 +991,20 @@ impl DockApp {
 }
 
 impl eframe::App for DockApp {
-    /// Logique hors dessin : fenêtre native, événements du bureau, commandes IPC, géométrie, layout.
+    /// Logique hors dessin : fenêtre native, événements du bureau, de config.toml et des préférences,
+    /// géométrie (placement + struts), layout.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.bind_native_window(frame);
         self.poll_geometry(ctx);
         self.drain_events(ctx);
+        self.drain_config_events(ctx);
+        if let Some(changed) = self.prefs.as_ref().and_then(PrefsWindow::take_changed) {
+            self.set_config(ctx, changed, true); // changement fait dans les préférences : appliqué puis sauvegardé
+        }
         self.icons.poll(ctx);
         let ppp = ctx.pixels_per_point();
         if self.need_place || (ppp - self.placed_ppp).abs() > f32::EPSILON {
-            self.apply_geometry(ppp);
+            self.apply_geometry(ctx, ppp);
         }
         if self.layout_dirty {
             self.layout_dirty = false;
@@ -700,7 +1015,10 @@ impl eframe::App for DockApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.paint(ui);
-        self.show_launcher(ui.ctx());
+        let ctx = ui.ctx().clone();
+        self.show_launcher(&ctx);
+        self.show_menu(&ctx);
+        self.show_prefs(&ctx);
     }
 
     /// Fond totalement transparent : seul ce que `paint` dessine est visible.
@@ -725,14 +1043,17 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
     let m = Metrics::new(&args.config);
     let screen = args.backend.screen_info()?;
     // Taille et position initiales (ppp supposé = 1) : corrigées dès la première image par `apply_geometry`.
-    let r = window_rect(args.config.dock.position, &m, screen.primary().rect, 1.0);
+    let mon = select_monitor(&screen, args.config.dock.monitor_index).rect;
+    let r = window_rect(args.config.dock.position, &m, mon, 1.0);
 
     let viewport = egui::ViewportBuilder::default()
         .with_title("DockCraft")
         .with_app_id("dockcraft")
         .with_decorations(false)
         .with_transparent(true)
-        .with_resizable(false)
+        // Redimensionnable : `false` ferait poser des indications de taille min = max au WM, qui refuserait
+        // ensuite tout changement (taille d'icône, bascule bas → gauche…) demandé par `place_window`.
+        .with_resizable(true)
         .with_taskbar(false)
         .with_always_on_top()
         .with_window_type(egui::X11WindowType::Dock)

@@ -19,7 +19,24 @@ impl PxRect {
     pub const fn bottom(&self) -> i32 {
         self.y + self.h as i32
     }
+    /// Intersection non vide (les bords qui se touchent seulement ne comptent pas).
+    pub const fn intersects(&self, o: &Self) -> bool {
+        self.x < o.right() && o.x < self.right() && self.y < o.bottom() && o.y < self.bottom()
+    }
     pub const fn contains(&self, px: i32, py: i32) -> bool {
         px >= self.x && px < self.right() && py >= self.y && py < self.bottom()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intersection_ignores_touching_edges() {
+        let a = PxRect::new(0, 0, 100, 100);
+        assert!(a.intersects(&PxRect::new(99, 99, 10, 10)));
+        assert!(!a.intersects(&PxRect::new(100, 0, 10, 10)));
+        assert!(!a.intersects(&PxRect::new(-10, 100, 10, 10)));
     }
 }
