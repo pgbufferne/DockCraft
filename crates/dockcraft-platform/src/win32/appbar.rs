@@ -53,6 +53,9 @@ fn edge_and_thickness(s: &StrutReservation, mon: &RECT, size: (u32, u32)) -> Opt
 impl Inner {
     /// `Some` : (ré)enregistre la fenêtre comme AppBar et réserve la bande ; `None` : libère.
     pub(super) fn reserve_space(&self, window: u64, strut: Option<StrutReservation>) -> Result<()> {
+        if super::disabled("appbar") {
+            return Ok(());
+        }
         let h = hwnd(window);
         let mut registered = lock(&self.appbar);
 

@@ -1,24 +1,25 @@
-//! Zone cliquable. Windows n'a pas de « région d'entrée » séparée de la forme visible :
-//! `SetWindowRgn` rognerait aussi le dessin (étiquettes, rebonds), or la fenêtre du Dock est plus
-//! grande que sa partie cliquable.
+//! Zone cliquable. Windows n'a pas de « région d'entrée » séparée de la forme visible. Deux modes,
+//! choisis par `DOCKCRAFT_WIN32_PASSTHROUGH` :
 //!
-//! On rend donc la fenêtre « transparente aux clics » (`WS_EX_LAYERED | WS_EX_TRANSPARENT`, comme le
-//! fait winit pour `set_cursor_hittest(false)`) tant que le curseur est hors de la zone, et on la
-//! rétablit dès qu'il y entre. Un petit thread interroge la position du curseur (~60 Hz) : une fenêtre
-//! transparente aux clics ne reçoit plus aucun événement souris, il ne peut donc pas s'agir d'un rappel.
+//! * `region` (défaut) : `SetWindowRgn`. Robuste avec tout moteur de rendu, mais rogne aussi le
+//!   dessin hors de la zone (les étiquettes des icônes, dessinées au-dessus de la zone cliquable, sont coupées) ;
+//! * `layered` : `WS_EX_LAYERED | WS_EX_TRANSPARENT` (comme `set_cursor_hittest(false)` de winit) tant que
+//!   le curseur est hors de la zone ; un thread lit la position du curseur (~60 Hz), car une fenêtre
+//!   transparente aux clics ne reçoit plus aucun événement souris. Ne rogne rien, mais dépend de la
+//!   façon dont wgpu compose la fenêtre ;
+//! * `off` : toute la fenêtre reste cliquable.
 
 use std::{
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{Arc, Mutex, OnceLock, atomic::Ordering},
     thread,
     time::Duration,
 };
 
 use dockcraft_core::PxRect;
 use windows::Win32::{
-    Foundation::{COLORREF, POINT, RECT},
-    UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindow, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT,
-    },
+    Foundation::{POINT, RECT},
+    Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, HGDIOBJ, RGN_OR, SetWindowRgn},
+    UI::WindowsAndMessaging::{GWL_EXSTYLE, GetCursorPos, GetWindowLongPtrW, GetWindowRect, IsWindow, SetWindowLongPtrW, WS_EX_LAYERED, WS_EX_TRANSPARENT},
 };
 
 use super::{Inner, hwnd, lock};
@@ -29,18 +30,58 @@ pub(super) type Shared = Arc<Mutex<Option<(u64, Vec<PxRect>)>>>;
 
 const POLL: Duration = Duration::from_millis(16);
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    Region,
+    Layered,
+    Off,
+}
+
+fn mode() -> Mode {
+    static MODE: OnceLock<Mode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let m = match std::env::var("DOCKCRAFT_WIN32_PASSTHROUGH").unwrap_or_default().trim().to_lowercase().as_str() {
+            "layered" => Mode::Layered,
+            "off" => Mode::Off,
+            _ => Mode::Region,
+        };
+        tracing::info!("zone cliquable (Windows) : {m:?}");
+        m
+    })
+}
+
+/// `SetWindowRgn` : seule l'union des rectangles (relatifs à la fenêtre) existe pour le système ; `None` rend la fenêtre entière.
+fn set_region(window: u64, rects: Option<&[PxRect]>) {
+    let h = hwnd(window);
+    // SAFETY : les régions créées ici sont soit données au système (qui les possède alors), soit supprimées.
+    unsafe {
+        let rgn = rects.map(|rects| {
+            let mut acc = CreateRectRgn(0, 0, 0, 0);
+            for r in rects {
+                let one = CreateRectRgn(r.x, r.y, r.right(), r.bottom());
+                CombineRgn(Some(acc), Some(acc), Some(one), RGN_OR);
+                let _ = DeleteObject(HGDIOBJ(one.0));
+            }
+            acc
+        });
+        if SetWindowRgn(h, rgn, true) == 0 {
+            if let Some(r) = rgn {
+                let _ = DeleteObject(HGDIOBJ(r.0));
+            }
+            tracing::debug!("SetWindowRgn refusé");
+        }
+    }
+}
+
 fn set_passthrough(window: u64, on: bool) {
     let h = hwnd(window);
     // SAFETY : fenêtre du Dock, créée dans ce processus.
     unsafe {
         let ex = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-        if on {
-            if ex & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) != WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 {
-                SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize);
-                // Une fenêtre « layered » n'est affichée qu'après avoir reçu ses attributs.
-                let _ = SetLayeredWindowAttributes(h, COLORREF(0), 255, LWA_ALPHA);
-            }
-        } else if ex & WS_EX_TRANSPARENT.0 != 0 {
+        let layered_transparent = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
+        if on && ex & layered_transparent != layered_transparent {
+            SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | layered_transparent) as isize);
+        } else if !on && ex & WS_EX_TRANSPARENT.0 != 0 {
             // WS_EX_LAYERED reste : le retirer ferait clignoter la fenêtre.
             SetWindowLongPtrW(h, GWL_EXSTYLE, (ex & !WS_EX_TRANSPARENT.0) as isize);
         }
@@ -90,13 +131,22 @@ fn run(shared: Shared) {
 impl Inner {
     /// `Some` : seuls ces rectangles (relatifs à la fenêtre) reçoivent les clics ; `None` : toute la fenêtre.
     pub(super) fn set_input_region(&self, window: u64, region: Option<&[PxRect]>) -> Result<()> {
-        *lock(&self.input) = region.map(|r| (window, r.to_vec()));
-        if region.is_none() {
-            set_passthrough(window, false);
+        if super::disabled("passthrough") {
+            return Ok(());
         }
-        if !self.input_thread_started.swap(true, Ordering::AcqRel) {
-            let shared = Arc::clone(&self.input);
-            thread::Builder::new().name("dockcraft-win32-input".into()).spawn(move || run(shared))?;
+        match mode() {
+            Mode::Off => {}
+            Mode::Region => set_region(window, region),
+            Mode::Layered => {
+                *lock(&self.input) = region.map(|r| (window, r.to_vec()));
+                if region.is_none() {
+                    set_passthrough(window, false);
+                }
+                if !self.input_thread_started.swap(true, Ordering::AcqRel) {
+                    let shared = Arc::clone(&self.input);
+                    thread::Builder::new().name("dockcraft-win32-input".into()).spawn(move || run(shared))?;
+                }
+            }
         }
         Ok(())
     }

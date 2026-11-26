@@ -36,8 +36,9 @@ pub use catalog::{APP_ID_SUFFIX, AppAction, AppEntry, WindowsCatalog};
 
 use std::{
     ffi::c_void,
+    mem::size_of,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard, OnceLock,
         atomic::AtomicBool,
         mpsc::Sender,
     },
@@ -46,9 +47,10 @@ use std::{
 use dockcraft_core::{DockPosition, PxRect, WindowId};
 use windows::Win32::{
     Foundation::{HWND, RECT},
+    Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute},
     UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindow, PostMessageW, SW_MINIMIZE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindow, PostMessageW, SW_MINIMIZE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
     },
 };
 use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -61,6 +63,27 @@ impl From<windows::core::Error> for BackendError {
     fn from(e: windows::core::Error) -> Self {
         BackendError::Protocol(e.to_string())
     }
+}
+
+const DWMWA_NCRENDERING_POLICY: i32 = 2;
+const DWMWA_WINDOW_CORNER_PREFERENCE: i32 = 33;
+const DWMWA_BORDER_COLOR: i32 = 34;
+const DWMNCRP_DISABLED: u32 = 1;
+const DWMWCP_DONOTROUND: u32 = 1;
+const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+
+/// Diagnostic : `DOCKCRAFT_WIN32_DISABLE=style,passthrough,appbar` désactive ces parties du backend
+/// (styles de fenêtre / transparence aux clics / réservation d'espace) pour isoler un problème d'affichage.
+pub(super) fn disabled(feature: &str) -> bool {
+    static LIST: OnceLock<Vec<String>> = OnceLock::new();
+    let list = LIST.get_or_init(|| {
+        let v: Vec<String> = std::env::var("DOCKCRAFT_WIN32_DISABLE").unwrap_or_default().split(',').map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty()).collect();
+        if !v.is_empty() {
+            tracing::warn!("parties du backend Windows désactivées : {v:?}");
+        }
+        v
+    });
+    list.iter().any(|f| f == feature)
 }
 
 /// Verrou tolérant à l'empoisonnement : un thread paniqué ne doit pas figer le Dock.
@@ -140,11 +163,28 @@ impl DesktopBackend for WindowsBackend {
     /// Fenêtre « outil » (absente de la barre des tâches et d'Alt-Tab), qui ne vole pas le focus,
     /// toujours au-dessus.
     fn setup_dock_window(&self, window: NativeWindowId, _edge: DockPosition) -> Result<()> {
+        if disabled("style") {
+            return Ok(());
+        }
         let h = hwnd(window);
         // SAFETY : `h` est la fenêtre du Dock, créée par winit dans ce processus.
         unsafe {
             let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
             SetWindowLongPtrW(h, GWL_EXSTYLE, ex | (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize);
+
+            // Plus aucun élément de cadre : winit laisse `WS_THICKFRAME` aux fenêtres redimensionnables, et
+            // Windows 11 y dessine alors une bordure grise fine, des coins arrondis et une ombre.
+            let frame = WS_THICKFRAME.0 | WS_CAPTION.0 | WS_BORDER.0 | WS_DLGFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
+            let style = GetWindowLongPtrW(h, GWL_STYLE);
+            SetWindowLongPtrW(h, GWL_STYLE, style & !(frame as isize));
+            let dwm = |attribute: i32, value: u32| {
+                // Windows 10 ignore les attributs qu'il ne connaît pas (coins, bordure) : l'échec est sans conséquence.
+                let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(attribute), &value as *const u32 as *const c_void, size_of::<u32>() as u32);
+            };
+            dwm(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
+            dwm(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+            dwm(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED);
+
             SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
         }
         Ok(())

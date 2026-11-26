@@ -110,17 +110,33 @@ struct State {
 }
 
 impl State {
+    /// Plusieurs raccourcis peuvent viser le même exécutable (`firefox.exe` : « Mozilla Firefox », mais aussi
+    /// des applications web ou des profils avec arguments). Pour rattacher une fenêtre, on préfère le raccourci
+    /// sans argument dont le nom contient celui de l'exécutable ; à égalité, le premier rencontré.
+    fn rank(e: &AppEntry, stem: &str) -> u8 {
+        u8::from(e.arguments.trim().is_empty()) * 2 + u8::from(e.name.to_lowercase().contains(stem))
+    }
+
     fn insert(&mut self, e: AppEntry) {
         let i = self.entries.len();
         self.by_key.entry(key(&e.id)).or_insert(i);
-        if let Some(t) = &e.target {
-            let stem = stem_key(t).unwrap_or_default();
+        self.by_name.entry(e.name.to_lowercase()).or_insert(i);
+        if let Some(t) = e.target.clone() {
+            let stem = stem_key(&t).unwrap_or_default();
             if !is_host(&stem) {
-                self.by_exe.entry(path_key(t)).or_insert(i);
-                self.by_stem.entry(stem).or_insert(i);
+                let better = |map: &HashMap<String, usize>, k: &str, entries: &[Arc<AppEntry>]| match map.get(k) {
+                    None => true,
+                    Some(&j) => Self::rank(&e, &stem) > Self::rank(&entries[j], &stem),
+                };
+                let (exe, st) = (path_key(&t), stem.clone());
+                if better(&self.by_exe, &exe, &self.entries) {
+                    self.by_exe.insert(exe, i);
+                }
+                if better(&self.by_stem, &st, &self.entries) {
+                    self.by_stem.insert(st, i);
+                }
             }
         }
-        self.by_name.entry(e.name.to_lowercase()).or_insert(i);
         self.entries.push(Arc::new(e));
     }
 }
@@ -201,9 +217,13 @@ impl WindowsCatalog {
     }
 
     /// Par identifiant : `Mozilla Firefox.lnk`, `mozilla firefox`, ou `mozilla firefox.desktop`.
+    /// À défaut, par nom d'exécutable (`firefox` → le raccourci de Firefox), pour que `firefox.lnk`
+    /// d'un `config.toml` ou de la CLI désigne bien l'application.
     pub fn get(&self, id: &str) -> Option<Arc<AppEntry>> {
         let s = self.state.read().ok()?;
-        s.by_key.get(&key(id)).map(|&i| Arc::clone(&s.entries[i]))
+        let k = key(id);
+        let hit = s.by_key.get(&k).or_else(|| s.by_stem.get(&k))?;
+        Some(Arc::clone(&s.entries[*hit]))
     }
 
     /// Application à laquelle appartient un processus, d'après le chemin de son exécutable.
@@ -253,6 +273,19 @@ mod tests {
         assert_eq!(cat.resolve_exe(Path::new(r"C:\x\Firefox.exe")).unwrap().name, "Firefox");
         assert!(cat.resolve_exe(Path::new(r"C:\Windows\explorer.exe")).is_none(), "hôte : jamais rattaché par l'exécutable");
         assert!(cat.get("firefox.desktop").is_some());
+        assert_eq!(cat.get("firefox.lnk").unwrap().id, "Firefox.lnk");
+    }
+
+    #[test]
+    fn plain_shortcut_wins_over_web_app_shortcuts() {
+        let mut s = State::default();
+        let mut web = entry("Google Gemini", r"C:\Program Files\Mozilla Firefox\firefox.exe");
+        web.arguments = "--new-window https://gemini.google.com".into();
+        s.insert(web);
+        s.insert(entry("Mozilla Firefox", r"C:\Program Files\Mozilla Firefox\firefox.exe"));
+        let cat = WindowsCatalog { dirs: vec![], state: RwLock::new(s) };
+        assert_eq!(cat.resolve_exe(Path::new(r"C:\Program Files\Mozilla Firefox\firefox.exe")).unwrap().name, "Mozilla Firefox");
+        assert_eq!(cat.get("firefox").unwrap().name, "Mozilla Firefox");
     }
 
     #[test]
