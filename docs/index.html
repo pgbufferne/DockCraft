@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DockCraft — A pure Rust desktop dock</title>
+<meta name="description" content="DockCraft: a lightweight, GPU-accelerated desktop dock written in 100% pure Rust (egui/wgpu) for Linux and Windows.">
+<meta name="theme-color" content="#09090B">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2309090B'/%3E%3Crect x='5' y='19' width='22' height='7' rx='3.5' fill='%2322d3ee'/%3E%3Crect x='9' y='7' width='6' height='9' rx='2' fill='%2360a5fa'/%3E%3Crect x='17' y='9' width='6' height='7' rx='2' fill='%2360a5fa' opacity='.6'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+:root{--bg:#09090B;--cy:#22d3ee;--bl:#60a5fa;--line:rgba(255,255,255,.08);--mut:#a1a1aa}
+html{scroll-behavior:smooth;scroll-padding-top:76px}
+body{background:var(--bg);color:#e4e4e7;font-family:'Manrope',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+.mono{font-family:'JetBrains Mono',ui-monospace,monospace}
+.glass{background:rgba(255,255,255,.035);border:1px solid var(--line);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);border-radius:20px}
+.glass.hov{transition:border-color .25s,background .25s}
+.glass.hov:hover{border-color:rgba(34,211,238,.35);background:rgba(34,211,238,.04)}
+.grad{background:linear-gradient(100deg,#fff 20%,var(--cy) 60%,var(--bl));-webkit-background-clip:text;background-clip:text;color:transparent}
+.glow{position:absolute;inset:0;pointer-events:none;background:radial-gradient(600px 320px at 50% 0,rgba(34,211,238,.16),transparent 70%),radial-gradient(500px 300px at 85% 30%,rgba(96,165,250,.10),transparent 70%)}
+.btn{display:inline-flex;align-items:center;gap:.5rem;border-radius:12px;padding:.7rem 1.15rem;font-weight:600;font-size:.92rem;transition:transform .15s,background .2s,border-color .2s}
+.btn:active{transform:scale(.97)}
+.btn-p{background:linear-gradient(180deg,#67e8f9,#22d3ee);color:#042f3a}
+.btn-p:hover{background:linear-gradient(180deg,#a5f3fc,#22d3ee)}
+.btn-g{border:1px solid var(--line);background:rgba(255,255,255,.04)}
+.btn-g:hover{border-color:rgba(255,255,255,.22)}
+:focus-visible{outline:2px solid var(--cy);outline-offset:3px;border-radius:8px}
+/* dock demo */
+#stage{position:relative;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+#bar{position:absolute;bottom:8px;border-radius:20px;background:rgba(24,26,32,.72);border:1px solid rgba(255,255,255,.12);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);box-shadow:0 20px 60px -10px rgba(0,0,0,.7),0 0 0 1px rgba(0,0,0,.4) inset}
+.di{position:absolute;cursor:pointer}
+.di>span{display:block;width:100%;height:100%;will-change:transform}
+.di svg{width:100%;height:100%;display:block;filter:drop-shadow(0 3px 5px rgba(0,0,0,.45))}
+.dot{position:absolute;left:50%;top:calc(100% + 3px);width:4px;height:4px;margin-left:-2px;border-radius:50%;background:var(--cy);box-shadow:0 0 8px var(--cy)}
+.badge{position:absolute;top:-4px;right:-4px;min-width:1.5em;height:1.5em;border-radius:99px;background:#3b82f6;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;border:1.5px solid #0b1220}
+.sep{position:absolute;width:1px;background:rgba(255,255,255,.14)}
+#tip{position:absolute;transform:translateX(-50%);pointer-events:none;white-space:nowrap;padding:.3rem .65rem;font-size:.78rem;font-weight:600;border-radius:8px;background:rgba(10,12,16,.92);border:1px solid rgba(255,255,255,.14);opacity:0;transition:opacity .12s}
+/* code */
+pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color:#d4d4d8}
+.c{color:#6b7280}.k{color:var(--cy)}.s{color:#a5b4fc}
+.tl{position:relative}
+.tl::before{content:"";position:absolute;left:11px;top:6px;bottom:6px;width:2px;background:linear-gradient(var(--cy),rgba(255,255,255,.08))}
+.node{position:absolute;left:5px;top:6px;width:14px;height:14px;border-radius:50%;background:var(--bg);border:2px solid #52525b}
+.node.done{background:var(--cy);border-color:var(--cy);box-shadow:0 0 12px var(--cy)}
+.node.now{border-color:var(--cy);box-shadow:0 0 12px rgba(34,211,238,.6)}
+.lang button{padding:.3rem .55rem;font-size:.78rem;font-weight:700;color:var(--mut);border-radius:8px}
+.lang button[aria-pressed=true]{color:#042f3a;background:var(--cy)}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<!-- NAV -->
+<header class="sticky top-0 z-50" style="background:rgba(9,9,11,.7);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+    <a href="#top" class="flex items-center gap-2.5 font-extrabold text-lg tracking-tight" aria-label="DockCraft">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#67e8f9"/><stop offset="1" stop-color="#3b82f6"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="#12141a" stroke="rgba(255,255,255,.14)"/><rect x="8" y="6.5" width="6.5" height="10" rx="2.2" fill="url(#lg)"/><rect x="17.5" y="9" width="6.5" height="7.5" rx="2.2" fill="url(#lg)" opacity=".55"/><rect x="4.5" y="20" width="23" height="6" rx="3" fill="url(#lg)"/></svg>
+      DockCraft
+    </a>
+    <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-zinc-400">
+      <a class="hover:text-white transition" href="#features" data-i18n="nav_features">Features</a>
+      <a class="hover:text-white transition" href="#architecture" data-i18n="nav_arch">Architecture</a>
+      <a class="hover:text-white transition" href="#install" data-i18n="nav_install">Installation</a>
+      <a class="hover:text-white transition" href="#roadmap" data-i18n="nav_roadmap">Roadmap</a>
+    </nav>
+    <div class="flex items-center gap-2 sm:gap-3">
+      <div class="lang flex items-center rounded-[10px] p-0.5" style="border:1px solid var(--line);background:rgba(255,255,255,.03)" role="group" aria-label="Language">
+        <button type="button" data-lang="en" aria-pressed="true">EN</button>
+        <button type="button" data-lang="fr" aria-pressed="false">FR</button>
+      </div>
+      <a class="btn btn-g !py-2 !px-3 text-sm" data-gh="" target="_blank" rel="noopener">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5A11.5 11.5 0 0 0 .5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.37-3.87-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.11 3.06.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5z"/></svg>
+        <span class="hidden sm:inline" data-i18n="nav_gh">View on GitHub</span>
+      </a>
+    </div>
+  </div>
+</header>
+
+<main id="top">
+<!-- HERO -->
+<section class="relative overflow-hidden">
+  <div class="glow"></div>
+  <div class="relative max-w-6xl mx-auto px-4 sm:px-6 pt-16 sm:pt-24 pb-10 text-center">
+    <div class="inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-xs sm:text-sm font-medium text-cyan-200" style="border:1px solid rgba(34,211,238,.3);background:rgba(34,211,238,.07)">
+      <span class="w-1.5 h-1.5 rounded-full bg-cyan-300" style="box-shadow:0 0 8px #22d3ee"></span>
+      <span data-i18n="badge">100% Pure Rust • Zero Electron • GPU Accelerated</span>
+    </div>
+    <h1 class="mt-7 mx-auto max-w-4xl text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-tight leading-[1.05] grad" data-i18n="h1">The elegance of the macOS Dock, the raw speed of Rust.</h1>
+    <p class="mt-6 mx-auto max-w-2xl text-base sm:text-lg text-zinc-400 leading-relaxed" data-i18n="sub">A lightweight, fluid, and fully configurable desktop dock for Linux (X11 / Wayland) and Windows. Powered by egui and wgpu.</p>
+    <div class="mt-9 flex flex-wrap justify-center gap-3">
+      <a href="#install" class="btn btn-p" data-i18n="cta1">Get Started</a>
+      <a class="btn btn-g" data-gh="" target="_blank" rel="noopener" data-i18n="cta2">GitHub Repository</a>
+    </div>
+
+    <!-- LIVE DOCK DEMO -->
+    <div class="mt-14 sm:mt-20">
+      <div id="stage" class="mx-auto w-full max-w-4xl" aria-label="Interactive DockCraft demo" role="img">
+        <div id="bar"></div>
+        <div id="tip"></div>
+      </div>
+      <div class="mt-5 flex flex-wrap justify-center gap-x-6 gap-y-2 text-xs sm:text-sm text-zinc-500">
+        <span><i class="inline-block w-2 h-2 rounded-full bg-cyan-300 mr-2"></i><span data-i18n="z1">Launcher + pinned apps</span></span>
+        <span><i class="inline-block w-2 h-2 rounded-full bg-blue-400 mr-2"></i><span data-i18n="z2">Running apps</span></span>
+        <span><i class="inline-block w-2 h-2 rounded-full bg-zinc-400 mr-2"></i><span data-i18n="z3">Minimized windows + Trash</span></span>
+      </div>
+      <p class="mt-2 text-xs text-zinc-600" data-i18n="demo_hint">Hover or touch the dock. Click an icon to make it bounce.</p>
+    </div>
+  </div>
+</section>
+
+<!-- METRICS -->
+<section class="max-w-6xl mx-auto px-4 sm:px-6 py-10">
+  <div class="glass grid grid-cols-2 lg:grid-cols-4 overflow-hidden">
+    <div class="p-6 sm:p-8 border-b lg:border-b-0 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">&lt; 50 MB</div><div class="mt-1 font-semibold text-cyan-300 text-sm">RAM</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m1">Zero WebView, zero Electron</p></div>
+    <div class="p-6 sm:p-8 border-b lg:border-b-0 lg:border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">60 / 120</div><div class="mt-1 font-semibold text-cyan-300 text-sm">FPS</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m2">Native GPU rendering via <code class="mono">wgpu</code></p></div>
+    <div class="p-6 sm:p-8 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">Cross-Platform</div><p class="mt-3 text-sm text-zinc-400" data-i18n="m3">Linux X11, Wayland &amp; Windows</p></div>
+    <div class="p-6 sm:p-8"><div class="text-3xl sm:text-4xl font-extrabold">TOML &amp; CLI</div><p class="mt-3 text-sm text-zinc-400" data-i18n="m4">Hot-reloadable &amp; scriptable</p></div>
+  </div>
+</section>
+
+<!-- FEATURES -->
+<section id="features" class="max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-24">
+  <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight max-w-2xl" data-i18n="f_title">Everything a dock should do. Nothing it shouldn’t.</h2>
+  <div class="mt-10 grid grid-cols-1 md:grid-cols-3 gap-4">
+    <article class="glass hov p-6 md:col-span-2">
+      <h3 class="text-xl font-bold" data-i18n="f1t">Three-Zone Architecture</h3>
+      <p class="mt-2 text-zinc-400 max-w-lg" data-i18n="f1d">Launcher and pinned apps, running apps, then minimized windows and the Trash — each in its own zone, separated by a clean divider.</p>
+      <div class="mt-6 flex items-end gap-2 h-14" aria-hidden="true">
+        <div class="flex-[6] h-full rounded-xl" style="background:rgba(34,211,238,.18);border:1px solid rgba(34,211,238,.4)"></div><div class="w-px h-full bg-white/20"></div>
+        <div class="flex-[3] h-full rounded-xl" style="background:rgba(96,165,250,.18);border:1px solid rgba(96,165,250,.4)"></div><div class="w-px h-full bg-white/20"></div>
+        <div class="flex-[3] h-full rounded-xl" style="background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.15)"></div>
+      </div>
+    </article>
+    <article class="glass hov p-6">
+      <h3 class="text-xl font-bold" data-i18n="f2t">Smooth Gaussian Magnification</h3>
+      <p class="mt-2 text-zinc-400" data-i18n="f2d">Icons swell along a continuous bell curve under the cursor, rendered at full refresh rate.</p>
+    </article>
+    <article class="glass hov p-6">
+      <h3 class="text-xl font-bold" data-i18n="f3t">Built-in App Launcher</h3>
+      <p class="mt-2 text-zinc-400" data-i18n="f3d">One click on the grid icon opens a searchable launcher for every installed application.</p>
+    </article>
+    <article class="glass hov p-6 md:col-span-2">
+      <h3 class="text-xl font-bold" data-i18n="f4t">Smart Context Menus</h3>
+      <p class="mt-2 text-zinc-400 max-w-lg" data-i18n="f4d">Right-click any icon to pin, unpin, close windows or jump to app actions. The menu adapts to the app’s state.</p>
+    </article>
+    <article class="glass hov p-6 md:col-span-2">
+      <h3 class="text-xl font-bold" data-i18n="f5t">Hot-Reload TOML Config</h3>
+      <p class="mt-2 text-zinc-400" data-i18n="f5d">Edit your config file and watch the dock update instantly. No restart.</p>
+      <pre class="mono mt-4 rounded-xl bg-black/40 !p-3 text-xs"><span class="c"># ~/.config/dockcraft/config.toml</span>
+<span class="k">icon_size</span> = <span class="s">48</span>
+<span class="k">magnification</span> = <span class="s">1.8</span>
+<span class="k">position</span> = <span class="s">"bottom"</span></pre>
+    </article>
+    <article class="glass hov p-6">
+      <h3 class="text-xl font-bold" data-i18n="f6t">CLI &amp; IPC Controllable</h3>
+      <p class="mt-2 text-zinc-400" data-i18n="f6d">Script the running dock from your shell or any tool that can send a command.</p>
+    </article>
+  </div>
+</section>
+
+<!-- ARCHITECTURE -->
+<section id="architecture" class="max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-20">
+  <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight" data-i18n="a_title">Four crates, one clear boundary.</h2>
+  <p class="mt-3 text-zinc-400 max-w-2xl" data-i18n="a_sub">Platform code stays out of the UI and the core logic, so each backend can evolve on its own.</p>
+  <div class="mt-10 grid lg:grid-cols-2 gap-6">
+    <div class="glass p-6 sm:p-8">
+      <div class="mono text-sm">
+        <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(34,211,238,.45);background:rgba(34,211,238,.08)"><b>dockcraft</b><div class="text-xs text-zinc-400 mt-1" data-i18n="a_bin">binary · wires everything together</div></div>
+        <div class="text-center text-zinc-600 py-1.5">│</div>
+        <div class="grid grid-cols-2 gap-3">
+          <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(96,165,250,.4);background:rgba(96,165,250,.07)"><b>dockcraft-ui</b><div class="text-xs text-zinc-400 mt-1">egui · wgpu</div></div>
+          <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(96,165,250,.4);background:rgba(96,165,250,.07)"><b>dockcraft-platform</b><div class="text-xs text-zinc-400 mt-1">X11 · Wayland · Win32</div></div>
+        </div>
+        <div class="text-center text-zinc-600 py-1.5">│</div>
+        <div class="rounded-xl p-4 text-center" style="border:1px solid var(--line);background:rgba(255,255,255,.04)"><b>dockcraft-core</b><div class="text-xs text-zinc-400 mt-1" data-i18n="a_core">config · model · IPC · no OS code</div></div>
+      </div>
+    </div>
+    <div class="glass p-2 sm:p-4 overflow-x-auto">
+      <table class="w-full text-left text-sm">
+        <thead class="text-zinc-500"><tr><th class="p-3 font-semibold" data-i18n="t_plat">Platform</th><th class="p-3 font-semibold" data-i18n="t_stat">Status</th></tr></thead>
+        <tbody>
+          <tr class="border-t" style="border-color:var(--line)"><td class="p-3 font-semibold">Linux X11 / Cinnamon</td><td class="p-3"><span aria-hidden="true">✅</span> <span data-i18n="t_ok">Fully working</span></td></tr>
+          <tr class="border-t" style="border-color:var(--line)"><td class="p-3 font-semibold">Linux Wayland</td><td class="p-3"><span aria-hidden="true">🚧</span> <span data-i18n="t_wip">In progress</span></td></tr>
+          <tr class="border-t" style="border-color:var(--line)"><td class="p-3 font-semibold">Windows 10 / 11</td><td class="p-3"><span aria-hidden="true">🧪</span> <span data-i18n="t_exp">Experimental</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- INSTALL -->
+<section id="install" class="max-w-4xl mx-auto px-4 sm:px-6 py-16 sm:py-24">
+  <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight" data-i18n="i_title">Build it in a few minutes.</h2>
+  <p class="mt-3 text-zinc-400" data-i18n="i_sub">You need a recent stable Rust toolchain. X11 is the supported target today.</p>
+  <div class="mt-10 space-y-5">
+    <div class="glass overflow-hidden">
+      <div class="flex items-center justify-between px-5 py-3 border-b" style="border-color:var(--line)"><h3 class="font-semibold text-sm" data-i18n="i1">System dependencies (Debian / Ubuntu)</h3><button class="copy btn btn-g !py-1.5 !px-3 text-xs" data-copy="c1" type="button" data-i18n="copy">Copy</button></div>
+<pre class="mono" id="c1">sudo apt install build-essential pkg-config \
+  libx11-dev libxcb1-dev libxkbcommon-dev \
+  libgl1-mesa-dev libvulkan-dev</pre>
+    </div>
+    <div class="glass overflow-hidden">
+      <div class="flex items-center justify-between px-5 py-3 border-b" style="border-color:var(--line)"><h3 class="font-semibold text-sm" data-i18n="i2">Build with Cargo</h3><button class="copy btn btn-g !py-1.5 !px-3 text-xs" data-copy="c2" type="button" data-i18n="copy">Copy</button></div>
+<pre class="mono" id="c2">git clone https://github.com/pgbufferne/DockCraft.git
+cd dockcraft
+cargo build --release
+./target/release/dockcraft</pre>
+    </div>
+    <div class="glass overflow-hidden">
+      <div class="flex items-center justify-between px-5 py-3 border-b" style="border-color:var(--line)"><h3 class="font-semibold text-sm" data-i18n="i3">Control the running dock</h3><button class="copy btn btn-g !py-1.5 !px-3 text-xs" data-copy="c3" type="button" data-i18n="copy">Copy</button></div>
+<pre class="mono" id="c3">dockcraft --pin firefox
+dockcraft --badge firefox 3
+dockcraft --bounce firefox
+dockcraft --state</pre>
+    </div>
+  </div>
+</section>
+
+<!-- ROADMAP -->
+<section id="roadmap" class="max-w-3xl mx-auto px-4 sm:px-6 py-16 sm:py-20">
+  <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight" data-i18n="r_title">Roadmap</h2>
+  <div class="tl mt-10 space-y-8 pl-12">
+    <div class="relative"><span class="node done" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.1</div><h3 class="font-bold text-lg">X11 Foundations</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r1">Three-zone dock, magnification, launcher, hot-reload config.</p></div>
+    <div class="relative"><span class="node now" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.2</div><h3 class="font-bold text-lg">Context Menus &amp; Systray</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r2">Right-click menus and system tray integration.</p></div>
+    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v0.3</div><h3 class="font-bold text-lg">Stacks &amp; Previews</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r3">Folder stacks and live window previews.</p></div>
+    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v0.4</div><h3 class="font-bold text-lg">Wayland</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r4">First-class Wayland support.</p></div>
+    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v0.5</div><h3 class="font-bold text-lg">Windows</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r5">Stable Windows 10/11 backend.</p></div>
+  </div>
+</section>
+</main>
+
+<footer class="border-t mt-10" style="border-color:var(--line)">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6 py-10 flex flex-col sm:flex-row gap-6 sm:items-center justify-between text-sm text-zinc-400">
+    <div><div class="font-extrabold text-white">DockCraft</div><div class="mt-1" data-i18n="foot_lic">Open source · MIT / Apache-2.0</div></div>
+    <div class="flex gap-6">
+      <a class="hover:text-white" data-gh="" target="_blank" rel="noopener">GitHub</a>
+      <a class="hover:text-white" data-gh="/issues" target="_blank" rel="noopener">Issues</a>
+      <a class="hover:text-white" data-gh="/releases" target="_blank" rel="noopener">Releases</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+const GH = 'https://github.com/pgbufferne/DockCraft'; 
+document.querySelectorAll('[data-gh]').forEach(a => a.href = GH + a.dataset.gh);
+
+/* ---------- i18n ---------- */
+const I18N = {
+ en:{nav_features:'Features',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'View on GitHub',
+  badge:'100% Pure Rust • Zero Electron • GPU Accelerated',h1:'The elegance of the macOS Dock, the raw speed of Rust.',
+  sub:'A lightweight, fluid, and fully configurable desktop dock for Linux (X11 / Wayland) and Windows. Powered by egui and wgpu.',
+  cta1:'Get Started',cta2:'GitHub Repository',z1:'Launcher + pinned apps',z2:'Running apps',z3:'Minimized windows + Trash',
+  demo_hint:'Hover or touch the dock. Click an icon to make it bounce.',
+  m1:'Zero WebView, zero Electron',m2:'Native GPU rendering via wgpu',m3:'Linux X11, Wayland & Windows',m4:'Hot-reloadable & scriptable',
+  f_title:'Everything a dock should do. Nothing it shouldn’t.',
+  f1t:'Three-Zone Architecture',f1d:'Launcher and pinned apps, running apps, then minimized windows and the Trash — each in its own zone, separated by a clean divider.',
+  f2t:'Smooth Gaussian Magnification',f2d:'Icons swell along a continuous bell curve under the cursor, rendered at full refresh rate.',
+  f3t:'Built-in App Launcher',f3d:'One click on the grid icon opens a searchable launcher for every installed application.',
+  f4t:'Smart Context Menus',f4d:'Right-click any icon to pin, unpin, close windows or jump to app actions. The menu adapts to the app’s state.',
+  f5t:'Hot-Reload TOML Config',f5d:'Edit your config file and watch the dock update instantly. No restart.',
+  f6t:'CLI & IPC Controllable',f6d:'Script the running dock from your shell or any tool that can send a command.',
+  a_title:'Four crates, one clear boundary.',a_sub:'Platform code stays out of the UI and the core logic, so each backend can evolve on its own.',
+  a_bin:'binary · wires everything together',a_core:'config · model · IPC · no OS code',
+  t_plat:'Platform',t_stat:'Status',t_ok:'Fully working',t_wip:'In progress',t_exp:'Experimental',
+  i_title:'Build it in a few minutes.',i_sub:'You need a recent stable Rust toolchain. X11 is the supported target today.',
+  i1:'System dependencies (Debian / Ubuntu)',i2:'Build with Cargo',i3:'Control the running dock',copy:'Copy',copied:'Copied!',
+  r_title:'Roadmap',r1:'Three-zone dock, magnification, launcher, hot-reload config.',r2:'Right-click menus and system tray integration.',
+  r3:'Folder stacks and live window previews.',r4:'First-class Wayland support.',r5:'Stable Windows 10/11 backend.',
+  foot_lic:'Open source · MIT / Apache-2.0',
+  tp_launcher:'Show applications',tp_files:'Files',tp_browser:'Firefox',tp_mail:'Mail',tp_code:'Visual Studio Code',tp_term:'Terminal',tp_chromium:'Chromium',tp_trash:'Trash',tp_term2:'Terminal — DockCraft Cargo Workspace',tp_min:'Minimized: Visual Studio Code'},
+ fr:{nav_features:'Fonctionnalités',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'Voir sur GitHub',
+  badge:'100 % Rust pur • Zéro Electron • Accéléré par GPU',h1:'L’élégance du Dock macOS, la vitesse brute de Rust.',
+  sub:'Un dock de bureau léger, fluide et entièrement configurable pour Linux (X11 / Wayland) et Windows. Propulsé par egui et wgpu.',
+  cta1:'Compiler',cta2:'Dépôt GitHub',z1:'Lanceur + apps épinglées',z2:'Apps actives',z3:'Fenêtres réduites + Corbeille',
+  demo_hint:'Survolez ou touchez le dock. Cliquez sur une icône pour la faire rebondir.',
+  m1:'Zéro WebView, zéro Electron',m2:'Rendu GPU natif via wgpu',m3:'Linux X11, Wayland & Windows',m4:'Rechargement à chaud & scriptable',
+  f_title:'Tout ce qu’un dock doit faire. Rien de plus.',
+  f1t:'Architecture en 3 zones',f1d:'Lanceur et apps épinglées, apps actives, puis fenêtres réduites et Corbeille — chacun dans sa zone, séparés par un trait net.',
+  f2t:'Magnification gaussienne fluide',f2d:'Les icônes grossissent selon une courbe en cloche continue sous le curseur, à la fréquence maximale de l’écran.',
+  f3t:'Lanceur d’applications intégré',f3d:'Un clic sur l’icône en grille ouvre un lanceur avec recherche pour toutes les applications installées.',
+  f4t:'Menus contextuels intelligents',f4d:'Clic droit sur une icône pour épingler, désépingler, fermer des fenêtres ou lancer une action de l’app. Le menu s’adapte à son état.',
+  f5t:'Configuration TOML à chaud',f5d:'Modifiez votre fichier de config et le dock se met à jour instantanément. Sans redémarrage.',
+  f6t:'Pilotable par CLI & IPC',f6d:'Pilotez le dock en cours d’exécution depuis votre shell ou tout outil capable d’envoyer une commande.',
+  a_title:'Quatre crates, une frontière claire.',a_sub:'Le code spécifique à la plateforme reste à l’écart de l’interface et de la logique, pour que chaque backend évolue seul.',
+  a_bin:'binaire · assemble le tout',a_core:'config · modèle · IPC · aucun code OS',
+  t_plat:'Plateforme',t_stat:'Statut',t_ok:'Pleinement fonctionnel',t_wip:'En cours',t_exp:'Expérimental',
+  i_title:'Compilez-le en quelques minutes.',i_sub:'Il vous faut une toolchain Rust stable récente. X11 est la cible prise en charge aujourd’hui.',
+  i1:'Dépendances système (Debian / Ubuntu)',i2:'Compiler avec Cargo',i3:'Piloter le dock en cours d’exécution',copy:'Copier',copied:'Copié !',
+  r_title:'Roadmap',r1:'Dock en trois zones, magnification, lanceur, config à chaud.',r2:'Menus clic droit et intégration de la zone de notification.',
+  r3:'Piles de dossiers et aperçus de fenêtres en direct.',r4:'Prise en charge complète de Wayland.',r5:'Backend Windows 10/11 stable.',
+  foot_lic:'Open source · MIT / Apache-2.0',
+  tp_launcher:'Afficher les applications',tp_files:'Fichiers',tp_browser:'Firefox',tp_mail:'Courriel',tp_code:'Visual Studio Code',tp_term:'Terminal',tp_chromium:'Chromium',tp_trash:'Corbeille',tp_term2:'Terminal — DockCraft Cargo Workspace',tp_min:'Réduite : Visual Studio Code'}
+};
+let lang = 'en';
+try { const s = localStorage.getItem('dc-lang'); if (s === 'en' || s === 'fr') lang = s; else if (navigator.language && navigator.language.startsWith('fr')) lang = 'fr'; } catch (e) { if (navigator.language && navigator.language.startsWith('fr')) lang = 'fr'; }
+const t = k => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
+function applyLang(l, save) {
+  lang = l; document.documentElement.lang = l;
+  document.querySelectorAll('[data-i18n]').forEach(el => { if (!el.dataset.keep) el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll('[data-lang]').forEach(b => b.setAttribute('aria-pressed', b.dataset.lang === l));
+  if (save) { try { localStorage.setItem('dc-lang', l); } catch (e) {} }
+}
+document.querySelectorAll('[data-lang]').forEach(b => b.addEventListener('click', () => applyLang(b.dataset.lang, true)));
+applyLang(lang, false);
+
+/* ---------- copy buttons ---------- */
+document.querySelectorAll('.copy').forEach(btn => btn.addEventListener('click', async () => {
+  const txt = document.getElementById(btn.dataset.copy).innerText;
+  try { await navigator.clipboard.writeText(txt); } catch (e) {
+    const ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (_) {} ta.remove();
+  }
+  btn.textContent = t('copied'); btn.style.borderColor = '#22d3ee'; btn.style.color = '#67e8f9';
+  clearTimeout(btn._t); btn._t = setTimeout(() => { btn.textContent = t('copy'); btn.style.borderColor = ''; btn.style.color = ''; }, 1500);
+}));
+
+/* ---------- dock demo ---------- */
+const ICONS = {
+ launcher:'<svg viewBox="0 0 48 48"><g fill="#f4f4f5">'+[0,1,2].flatMap(r=>[0,1,2].map(c=>`<rect x="${9+c*12}" y="${9+r*12}" width="6" height="6" rx="1.6"/>`)).join('')+'</g></svg>',
+ files:'<svg viewBox="0 0 48 48"><path d="M5 12a4 4 0 0 1 4-4h10l5 5h15a4 4 0 0 1 4 4v21a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z" fill="#5b8bd6"/><path d="M5 20h38v17a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z" fill="#8fb4ee"/></svg>',
+ browser:'<svg viewBox="0 0 48 48"><defs><linearGradient id="gb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6a35c"/><stop offset="1" stop-color="#c9575d"/></linearGradient></defs><rect x="3" y="3" width="42" height="42" rx="11" fill="#5c6a8f" opacity=".55"/><circle cx="24" cy="25" r="14" fill="url(#gb)"/><path d="M14 20c3-9 15-11 20-2-5-2-9 0-10 4-1 5-8 6-10-2z" fill="#ffd29a" opacity=".85"/></svg>',
+ mail:'<svg viewBox="0 0 48 48"><defs><linearGradient id="gm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4f9bff"/><stop offset="1" stop-color="#1d4fd8"/></linearGradient></defs><rect x="3" y="3" width="42" height="42" rx="11" fill="url(#gm)"/><rect x="10" y="14" width="28" height="21" rx="3" fill="#dbeafe"/><path d="M11 16l13 11 13-11" stroke="#3b82f6" stroke-width="2.4" fill="none"/></svg>',
+ code:'<svg viewBox="0 0 48 48"><rect x="3" y="3" width="42" height="42" rx="11" fill="#1f9bf0"/><path d="M33 10l-17 14 17 14zM15 17l-5 7 5 7" fill="none" stroke="#fff" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/></svg>',
+ term:'<svg viewBox="0 0 48 48"><rect x="3" y="7" width="42" height="34" rx="6" fill="#2b3a42" stroke="#9fb3bd" stroke-width="2"/><path d="M11 18l7 5-7 5" fill="none" stroke="#e5eef2" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 30h9" stroke="#e5eef2" stroke-width="2.8" stroke-linecap="round"/></svg>',
+ chromium:'<svg viewBox="0 0 48 48"><rect x="3" y="3" width="42" height="42" rx="11" fill="#c9d3e3"/><circle cx="24" cy="24" r="14" fill="#7189b3"/><circle cx="24" cy="24" r="6.5" fill="#e8eefb"/></svg>',
+ trash:'<svg viewBox="0 0 48 48"><path d="M16 8h16l1.5 4H40v4H8v-4h6.5z" fill="#6b86c4"/><path d="M11 18h26l-2 24a3 3 0 0 1-3 2.6H16a3 3 0 0 1-3-2.6z" fill="#5a76b5"/><path d="M19 23v15M24 23v15M29 23v15" stroke="#9db4e6" stroke-width="2.2" stroke-linecap="round"/></svg>'
+};
+// kind, tip key, optional: active dot, badge
+const ITEMS = [
+ {k:'launcher',tp:'tp_launcher'},{k:'files',tp:'tp_files'},{k:'browser',tp:'tp_browser',dot:1},{k:'mail',tp:'tp_mail'},{k:'code',tp:'tp_code'},{k:'term',tp:'tp_term'},
+ {sep:1},
+ {k:'term',tp:'tp_term2',dot:1},{k:'browser',tp:'tp_browser',dot:1},{k:'mail',tp:'tp_mail',dot:1,badge:3},
+ {sep:1},
+ {k:'code',tp:'tp_min'},{k:'chromium',tp:'tp_chromium'},{k:'trash',tp:'tp_trash'}
+];
+const stage = document.getElementById('stage'), bar = document.getElementById('bar'), tip = document.getElementById('tip');
+let base = 48, MAX = 1.85, gap = 6, sepW = 22, pad = 12, SIG = 70;
+const els = ITEMS.map(it => {
+  const d = document.createElement('div');
+  if (it.sep) { d.className = 'sep'; }
+  else {
+    d.className = 'di'; d.innerHTML = '<span>' + ICONS[it.k] + '</span>';
+    if (it.dot) d.insertAdjacentHTML('beforeend', '<i class="dot"></i>');
+    if (it.badge) d.insertAdjacentHTML('beforeend', '<b class="badge">' + it.badge + '</b>');
+    d.addEventListener('click', () => {
+      const s = d.firstElementChild, h = base * 0.9;
+      if (s.animate) s.animate([{transform:'translateY(0)'},{transform:`translateY(${-h}px)`,offset:.25},{transform:'translateY(0)',offset:.5},{transform:`translateY(${-h*.45}px)`,offset:.72},{transform:'translateY(0)'}], {duration:760, easing:'ease-out'});
+    });
+  }
+  bar.appendChild(d); return d;
+});
+const cur = ITEMS.map(() => 1), tgt = ITEMS.map(() => 1);
+let baseC = [], baseTotal = 0, mx = null, raf = 0;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function measure() {
+  const W = stage.clientWidth;
+  base = Math.max(20, Math.min(48, Math.floor((W - 24) / 17.2)));
+  gap = base * .125; sepW = base * .45; pad = base * .26; SIG = base * 1.45;
+  stage.style.height = Math.round(base * 3.5) + 'px';
+  bar.style.height = Math.round(base * 1.45) + 'px';
+  let x = pad; baseC = [];
+  ITEMS.forEach(it => { if (it.sep) { baseC.push(null); x += sepW; } else { baseC.push(x + base / 2); x += base + gap; } });
+  baseTotal = x - gap + pad;
+  layout();
+}
+function layout() {
+  let x = pad;
+  ITEMS.forEach((it, i) => {
+    const d = els[i];
+    if (it.sep) { d.style.left = (x + sepW / 2) + 'px'; d.style.bottom = base * .3 + 'px'; d.style.height = base * .95 + 'px'; x += sepW; return; }
+    const w = base * cur[i];
+    d.style.width = d.style.height = w + 'px'; d.style.left = x + 'px'; d.style.bottom = base * .22 + 'px';
+    const b = d.querySelector('.badge'); if (b) b.style.fontSize = Math.max(8, w * .21) + 'px';
+    x += w + gap;
+  });
+  const total = x - gap + pad;
+  bar.style.width = total + 'px'; bar.style.left = (stage.clientWidth - total) / 2 + 'px';
+}
+function showTip() {
+  if (mx === null) { tip.style.opacity = 0; return; }
+  const rel = mx - stage.clientWidth / 2 + baseTotal / 2; let bi = -1, bd = 1e9;
+  baseC.forEach((c, i) => { if (c !== null && Math.abs(c - rel) < bd) { bd = Math.abs(c - rel); bi = i; } });
+  if (bi < 0 || bd > base * .75) { tip.style.opacity = 0; return; }
+  const d = els[bi], w = base * cur[bi];
+  tip.textContent = t(ITEMS[bi].tp);
+  tip.style.left = (parseFloat(bar.style.left) + parseFloat(d.style.left) + w / 2) + 'px';
+  tip.style.bottom = (8 + base * .22 + w + 12) + 'px'; tip.style.opacity = 1;
+}
+function frame() {
+  let busy = false;
+  ITEMS.forEach((it, i) => {
+    if (it.sep) return;
+    let g = 1;
+    if (mx !== null) { const d = mx - (stage.clientWidth / 2 - baseTotal / 2 + baseC[i]); g = 1 + (MAX - 1) * Math.exp(-(d * d) / (2 * SIG * SIG)); }
+    tgt[i] = g;
+    const diff = g - cur[i];
+    if (reduce || Math.abs(diff) < .0015) cur[i] = g; else { cur[i] += diff * .24; busy = true; }
+  });
+  layout(); showTip();
+  raf = busy ? requestAnimationFrame(frame) : 0;
+}
+const kick = () => { if (!raf) raf = requestAnimationFrame(frame); };
+function setX(e) { mx = e.clientX - stage.getBoundingClientRect().left; kick(); }
+stage.addEventListener('pointermove', setX);
+stage.addEventListener('pointerdown', setX);
+stage.addEventListener('pointerleave', () => { mx = null; kick(); });
+stage.addEventListener('pointercancel', () => { mx = null; kick(); });
+new ResizeObserver(measure).observe(stage);
+measure();
+</script>
+</body>
+</html>

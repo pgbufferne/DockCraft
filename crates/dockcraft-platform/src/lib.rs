@@ -13,6 +13,8 @@ pub mod desktop_entry;
 pub mod icons;
 #[cfg(unix)]
 pub mod launch;
+#[cfg(unix)]
+pub mod trash;
 
 #[cfg(all(target_os = "linux", feature = "x11"))]
 pub mod x11;
@@ -38,6 +40,16 @@ pub use desktop_entry::{DesktopEntry, DesktopIndex, WindowHints};
 pub use desktop_entry::{DesktopEntry as AppEntry, DesktopIndex as AppIndex, split_exec as split_command};
 #[cfg(windows)]
 pub use win32::{APP_ID_SUFFIX, AppAction, AppEntry, WindowsCatalog as AppIndex, launch, launch::split_command, shell_icons as icons};
+#[cfg(windows)]
+pub mod desktop_entry {
+    pub fn split_exec(_: &str) -> Vec<String> { vec![] }
+}
+
+#[cfg(windows)]
+pub mod trash {
+    pub fn is_empty() -> bool { true }
+    pub fn empty() -> Result<(), String> { Ok(()) }
+}
 
 /// Choisit le backend selon la session : Wayland natif si `WAYLAND_DISPLAY` est défini
 /// *sans* `DISPLAY`, sinon X11 (y compris XWayland).

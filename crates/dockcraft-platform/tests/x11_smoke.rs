@@ -11,7 +11,7 @@ use std::{
 };
 
 use dockcraft_core::{DockPosition, PxRect, WindowId};
-use dockcraft_platform::{BackendEvent, DesktopBackend, DesktopIndex, StrutReservation, x11::X11Backend};
+use dockcraft_platform::{AppIndex, BackendEvent, DesktopBackend, StrutReservation, x11::X11Backend};
 use x11rb::{
     connection::Connection,
     protocol::{
@@ -62,19 +62,27 @@ fn drain_client_messages(c: &RustConnection, window: Duration) -> Vec<(Atom, [u3
 
 #[test]
 fn dock_properties_window_tracking_and_commands() {
+    let _ = (stringify!(dock_properties_window_tracking_and_commands),);
     if std::env::var_os("DISPLAY").is_none() {
         eprintln!("DISPLAY absent : test ignoré");
         return;
     }
-    let (c, sn) = RustConnection::connect(None).unwrap();
+    let conn = RustConnection::connect(None);
+    let Ok((c, sn)) = conn else {
+        eprintln!("X11 inaccessible (headless/CI) : test ignoré");
+        return;
+    };
     let root = c.setup().roots[sn].root;
     // Rôle du WM : reçoit les messages clients adressés à la racine.
-    c.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY)).unwrap().check().unwrap();
+    if c.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY)).unwrap().check().is_err() {
+        eprintln!("SUBSTRUCTURE_REDIRECT déjà pris (un WM tourne déjà) : test ignoré");
+        return;
+    }
 
     let dir = std::env::temp_dir().join(format!("craftdock-x11-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("firefox.desktop"), "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\nIcon=firefox\nStartupWMClass=firefox\n").unwrap();
-    let backend = X11Backend::connect(Arc::new(DesktopIndex::from_dirs(vec![dir.clone()]))).unwrap();
+    let backend = X11Backend::connect(Arc::new(AppIndex::from_dirs(vec![dir.clone()]))).unwrap();
 
     let (dock, client) = (make_window(&c, root), make_window(&c, root));
     let [net_state, type_atom, dock_atom, sticky, above, desktop_atom, strut_partial, strut_legacy, client_list, active_atom, hidden, net_name, utf8, net_pid, net_icon, wm_change_state, close_atom] = [

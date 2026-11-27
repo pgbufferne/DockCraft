@@ -234,17 +234,11 @@ pub struct Config {
     pub stacks: Vec<StackConfig>,
 }
 
-/// Applications épinglées au premier lancement (celles qui sont absentes du système sont ignorées).
-#[cfg(not(windows))]
-const DEFAULT_PINNED: &[&str] = &["nemo.desktop", "firefox.desktop", "org.gnome.Terminal.desktop"];
-#[cfg(windows)]
-const DEFAULT_PINNED: &[&str] = &["Microsoft Edge.lnk"];
-
 impl Default for Config {
     fn default() -> Self {
         Self {
             // Les entrées absentes du système sont ignorées à l'affichage.
-            pinned: DEFAULT_PINNED.iter().map(|s| (*s).to_owned()).collect(),
+            pinned: ["nemo.desktop", "firefox.desktop", "org.gnome.Terminal.desktop"].map(String::from).to_vec(),
             render: RenderConfig::default(),
             dock: DockConfig::default(),
             stacks: vec![StackConfig { path: "~/Downloads".into(), label: None, display: StackDisplay::Fan }],
@@ -492,7 +486,7 @@ mod tests {
     use std::time::Instant;
 
     fn tmp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("craftdock-cfg-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("dockcraft-cfg-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

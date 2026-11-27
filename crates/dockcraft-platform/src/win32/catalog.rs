@@ -190,6 +190,101 @@ pub struct WindowsCatalog {
     state: RwLock<State>,
 }
 
+// ───────────────────────── catégories ─────────────────────────
+
+/// Catégorie principale Windows, dans l'ordre d'affichage des menus (équivalent Freedesktop).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MainCategory {
+    Development,
+    Internet,
+    Multimedia,
+    Graphics,
+    Office,
+    Education,
+    Games,
+    Science,
+    System,
+    Settings,
+    Utilities,
+    /// Aucune catégorie principale reconnue.
+    Other,
+}
+
+impl MainCategory {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Development => "Développement",
+            Self::Internet => "Internet",
+            Self::Multimedia => "Multimédia",
+            Self::Graphics => "Graphisme",
+            Self::Office => "Bureautique",
+            Self::Education => "Éducation",
+            Self::Games => "Jeux",
+            Self::Science => "Science",
+            Self::System => "Système",
+            Self::Settings => "Paramètres",
+            Self::Utilities => "Utilitaires",
+            Self::Other => "Autres",
+        }
+    }
+
+    fn from_tag(tag: &str) -> Option<Self> {
+        Some(match tag {
+            "Development" => Self::Development,
+            "Network" => Self::Internet,
+            "AudioVideo" | "Audio" | "Video" => Self::Multimedia,
+            "Graphics" => Self::Graphics,
+            "Office" => Self::Office,
+            "Education" => Self::Education,
+            "Game" => Self::Games,
+            "Science" => Self::Science,
+            "System" => Self::System,
+            "Settings" => Self::Settings,
+            "Utility" => Self::Utilities,
+            _ => return None,
+        })
+    }
+}
+
+impl AppEntry {
+    /// Catégorie principale : déduite du nom ou de la cible (heuristique simple).
+    pub fn main_category(&self) -> MainCategory {
+        // Essayer de déduire la catégorie du nom de l'application
+        let name = self.name.to_lowercase();
+        let target = self.target.as_ref().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let combined = format!("{} {}", name, target);
+
+        if combined.contains("settings") || combined.contains("control panel") || combined.contains("paramètre") {
+            return MainCategory::Settings;
+        }
+        if combined.contains("terminal") || combined.contains("cmd") || combined.contains("powershell") || combined.contains("dev") || combined.contains("code") || combined.contains("studio") || combined.contains("git") {
+            return MainCategory::Development;
+        }
+        if combined.contains("browser") || combined.contains("firefox") || combined.contains("chrome") || combined.contains("edge") || combined.contains("internet") || combined.contains("mail") || combined.contains("outlook") || combined.contains("thunderbird") {
+            return MainCategory::Internet;
+        }
+        if combined.contains("media") || combined.contains("player") || combined.contains("video") || combined.contains("music") || combined.contains("spotify") || combined.contains("vlc") {
+            return MainCategory::Multimedia;
+        }
+        if combined.contains("photo") || combined.contains("paint") || combined.contains("gimp") || combined.contains("photoshop") || combined.contains("graphic") || combined.contains("image") {
+            return MainCategory::Graphics;
+        }
+        if combined.contains("office") || combined.contains("word") || combined.contains("excel") || combined.contains("powerpoint") || combined.contains("libreoffice") || combined.contains("writer") || combined.contains("calc") {
+            return MainCategory::Office;
+        }
+        if combined.contains("game") || combined.contains("steam") || combined.contains("epic") || combined.contains("xbox") {
+            return MainCategory::Games;
+        }
+        if combined.contains("system") || combined.contains("task manager") || combined.contains("gestionnaire") || combined.contains("regedit") {
+            return MainCategory::System;
+        }
+        if combined.contains("utility") || combined.contains("calculator") || combined.contains("calculatrice") || combined.contains("notepad") || combined.contains("bloc-notes") || combined.contains("tool") {
+            return MainCategory::Utilities;
+        }
+        MainCategory::Other
+    }
+}
+
 impl WindowsCatalog {
     /// Index du menu Démarrer de l'utilisateur et du dossier commun.
     pub fn load() -> Arc<Self> {
@@ -232,6 +327,18 @@ impl WindowsCatalog {
         let stem = stem_key(exe)?;
         let hit = s.by_exe.get(&path_key(exe)).or_else(|| s.by_stem.get(&stem)).or_else(|| s.by_name.get(&stem))?;
         Some(Arc::clone(&s.entries[*hit]))
+    }
+
+    /// Applications groupées par catégorie principale (équivalent de `DesktopIndex::apps_by_category`).
+    pub fn apps_by_category(&self) -> Vec<(MainCategory, Vec<Arc<AppEntry>>)> {
+        let mut groups: std::collections::BTreeMap<MainCategory, Vec<Arc<AppEntry>>> = std::collections::BTreeMap::new();
+        for e in self.entries().into_iter().filter(|e| !e.no_display) {
+            groups.entry(e.main_category()).or_default().push(e);
+        }
+        for apps in groups.values_mut() {
+            apps.sort_by_key(|e| e.name.to_lowercase());
+        }
+        groups.into_iter().collect()
     }
 }
 

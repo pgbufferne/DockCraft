@@ -31,6 +31,8 @@ pub struct DesktopEntry {
     pub no_display: bool,
     pub terminal: bool,
     pub mime_types: Vec<String>,
+    /// Catégories Freedesktop (`Categories=`), dans l'ordre du fichier.
+    pub categories: Vec<String>,
     /// Actions « Nouvelle fenêtre », « Navigation privée », etc.
     pub actions: Vec<DesktopAction>,
 }
@@ -141,8 +143,77 @@ impl DesktopEntry {
             no_display: flag(main, "NoDisplay"),
             terminal: flag(main, "Terminal"),
             mime_types: list(get(main, "MimeType")),
+            categories: list(get(main, "Categories")),
             actions,
         })
+    }
+}
+
+// ───────────────────────── catégories ─────────────────────────
+
+/// Catégorie principale Freedesktop, dans l'ordre d'affichage des menus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum MainCategory {
+    Development,
+    Internet,
+    Multimedia,
+    Graphics,
+    Office,
+    Education,
+    Games,
+    Science,
+    System,
+    Settings,
+    Utilities,
+    /// Aucune catégorie principale reconnue.
+    Other,
+}
+
+impl MainCategory {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Development => "Développement",
+            Self::Internet => "Internet",
+            Self::Multimedia => "Multimédia",
+            Self::Graphics => "Graphisme",
+            Self::Office => "Bureautique",
+            Self::Education => "Éducation",
+            Self::Games => "Jeux",
+            Self::Science => "Science",
+            Self::System => "Système",
+            Self::Settings => "Paramètres",
+            Self::Utilities => "Utilitaires",
+            Self::Other => "Autres",
+        }
+    }
+
+    /// Catégories principales de la *Desktop Menu Specification*.
+    fn from_tag(tag: &str) -> Option<Self> {
+        Some(match tag {
+            "Development" => Self::Development,
+            "Network" => Self::Internet,
+            "AudioVideo" | "Audio" | "Video" => Self::Multimedia,
+            "Graphics" => Self::Graphics,
+            "Office" => Self::Office,
+            "Education" => Self::Education,
+            "Game" => Self::Games,
+            "Science" => Self::Science,
+            "System" => Self::System,
+            "Settings" => Self::Settings,
+            "Utility" => Self::Utilities,
+            _ => return None,
+        })
+    }
+}
+
+impl DesktopEntry {
+    /// Catégorie principale : `Settings` l'emporte (les réglages se classent à part, même s'ils déclarent
+    /// aussi `System`) ; sinon la première catégorie principale listée ; sinon [`MainCategory::Other`].
+    pub fn main_category(&self) -> MainCategory {
+        if self.categories.iter().any(|c| c == "Settings") {
+            return MainCategory::Settings;
+        }
+        self.categories.iter().find_map(|c| MainCategory::from_tag(c)).unwrap_or(MainCategory::Other)
     }
 }
 
@@ -390,6 +461,19 @@ impl DesktopIndex {
         self.inner.read().map(|i| i.entries.clone()).unwrap_or_default()
     }
 
+    /// Applications affichables (hors `NoDisplay`) groupées par catégorie principale : groupes non vides,
+    /// dans l'ordre d'affichage, applications triées par nom.
+    pub fn apps_by_category(&self) -> Vec<(MainCategory, Vec<Arc<DesktopEntry>>)> {
+        let mut groups: std::collections::BTreeMap<MainCategory, Vec<Arc<DesktopEntry>>> = std::collections::BTreeMap::new();
+        for e in self.entries().into_iter().filter(|e| !e.no_display) {
+            groups.entry(e.main_category()).or_default().push(e);
+        }
+        for apps in groups.values_mut() {
+            apps.sort_by_key(|e| e.name.to_lowercase());
+        }
+        groups.into_iter().collect()
+    }
+
     /// Par identifiant (`firefox.desktop`, `firefox`) ou chemin absolu d'un fichier `.desktop`.
     pub fn get(&self, id: &str) -> Option<Arc<DesktopEntry>> {
         if id.starts_with('/') {
@@ -473,7 +557,7 @@ mod tests {
     const HIDDEN: &str = "[Desktop Entry]\nType=Application\nName=Masquée\nExec=x\nHidden=true\n";
 
     fn index(files: &[(&str, &str)]) -> (DesktopIndex, PathBuf) {
-        let dir = std::env::temp_dir().join(format!("craftdock-de-{}-{}", std::process::id(), files.len()));
+        let dir = std::env::temp_dir().join(format!("dockcraft-de-{}-{}", std::process::id(), files.len()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("sub")).unwrap();
         for (name, text) in files {
@@ -529,6 +613,38 @@ mod tests {
         assert_eq!(by(WindowHints { wm_class: Some("inconnu"), ..Default::default() }), None);
         assert!(idx.is_installed("firefox") && !idx.is_installed("old.desktop"));
         assert_eq!(idx.label("firefox.desktop").as_deref().map(|s| !s.is_empty()), Some(true));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn entry(categories: &str) -> DesktopEntry {
+        let text = format!("[Desktop Entry]\nType=Application\nName=X\nExec=x\nCategories={categories}\n");
+        DesktopEntry::parse("x.desktop", Path::new("x.desktop"), &text, &[]).unwrap()
+    }
+
+    #[test]
+    fn main_category_follows_the_menu_specification() {
+        assert_eq!(entry("Network;WebBrowser;").main_category(), MainCategory::Internet);
+        assert_eq!(entry("GTK;Utility;TextEditor;").main_category(), MainCategory::Utilities, "tags non principaux ignorés");
+        assert_eq!(entry("AudioVideo;Player;Video;").main_category(), MainCategory::Multimedia);
+        assert_eq!(entry("System;Settings;").main_category(), MainCategory::Settings, "Settings l'emporte sur System");
+        assert_eq!(entry("Development;IDE;Utility;").main_category(), MainCategory::Development, "première catégorie principale listée");
+        assert_eq!(entry("Qt;KDE;").main_category(), MainCategory::Other);
+        assert_eq!(entry("").main_category(), MainCategory::Other);
+    }
+
+    #[test]
+    fn apps_are_grouped_sorted_and_nodisplay_is_hidden() {
+        let mk = |name: &str, cats: &str, extra: &str| format!("[Desktop Entry]\nType=Application\nName={name}\nExec=x\nCategories={cats}\n{extra}");
+        let (idx, dir) = index(&[
+            ("b.desktop", &mk("Zèbre", "Graphics;", "")),
+            ("a.desktop", &mk("alpha", "Graphics;", "")),
+            ("c.desktop", &mk("Navigateur", "Network;", "")),
+            ("d.desktop", &mk("Caché", "Network;", "NoDisplay=true\n")),
+            ("e.desktop", &mk("Sans catégorie", "", "")),
+        ]);
+        let groups = idx.apps_by_category();
+        let summary: Vec<(&str, Vec<&str>)> = groups.iter().map(|(c, apps)| (c.label(), apps.iter().map(|a| a.name.as_str()).collect())).collect();
+        assert_eq!(summary, [("Internet", vec!["Navigateur"]), ("Graphisme", vec!["alpha", "Zèbre"]), ("Autres", vec!["Sans catégorie"])]);
         let _ = fs::remove_dir_all(dir);
     }
 }

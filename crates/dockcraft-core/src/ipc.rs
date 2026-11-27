@@ -8,11 +8,6 @@
 //! {"jsonrpc":"2.0","id":1,"method":"dock.badge","params":{"app":"firefox","count":3}}
 //! ```
 
-use std::{
-    io::{self, BufRead, Write},
-    path::PathBuf,
-};
-
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -164,9 +159,9 @@ pub trait Handler: Send + Sync + 'static {
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("DockCraft ne répond pas sur {path} (est-il lancé ?): {source}")]
-    Connect { path: PathBuf, #[source] source: io::Error },
+    Connect { path: std::path::PathBuf, #[source] source: std::io::Error },
     #[error("erreur d'entrée/sortie: {0}")]
-    Io(#[from] io::Error),
+    Io(#[from] std::io::Error),
     #[error("réponse invalide: {0}")]
     Protocol(String),
     #[error(transparent)]
@@ -175,7 +170,7 @@ pub enum ClientError {
 
 /// Boucle serveur d'une connexion : une requête JSON par ligne, une réponse par ligne.
 /// Indépendante du transport (socket Unix, named pipe…).
-pub fn serve_lines<R: BufRead, W: Write, H: Handler>(reader: R, mut writer: W, handler: &H) {
+pub fn serve_lines<R: std::io::BufRead, W: std::io::Write, H: Handler>(reader: R, mut writer: W, handler: &H) {
     for line in reader.lines() {
         let Ok(line) = line else { return };
         if line.trim().is_empty() {
@@ -212,8 +207,7 @@ pub mod transport {
 
     use serde_json::Value;
 
-    pub use super::{ClientError, Handler};
-    use super::{Command, parse_reply, serve_lines};
+    pub use super::{ClientError, Handler, Command, parse_reply, serve_lines};
 
     /// `$XDG_RUNTIME_DIR/dockcraft.sock`, sinon `/tmp/dockcraft-<uid>.sock`.
     pub fn default_socket_path() -> PathBuf {
@@ -248,7 +242,7 @@ pub mod transport {
     }
 
     fn serve_connection<H: Handler>(stream: UnixStream, handler: &H) {
-        let Ok(writer) = stream.try_clone() else { return };
+        let Ok(mut writer) = stream.try_clone() else { return };
         serve_lines(BufReader::new(stream), writer, handler);
     }
 
@@ -285,8 +279,7 @@ mod tests {
     #[test]
     fn app_names_are_normalised() {
         let c = Command::from_rpc("dock.pin", &json!({"app":"firefox"})).unwrap();
-        assert_eq!(c, Command::Pin { app: normalize_app_id("firefox") });
-        assert!(matches!(&c, Command::Pin { app } if app.starts_with("firefox.")));
+        assert_eq!(c, Command::Pin { app: "firefox.desktop".into() });
     }
 
     #[test]

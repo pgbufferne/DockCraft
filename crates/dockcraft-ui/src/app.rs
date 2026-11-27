@@ -8,7 +8,11 @@
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
@@ -19,7 +23,9 @@ use dockcraft_core::{
     magnify::{self, MagnifyParams, StripItem},
     model::Slot,
 };
-use dockcraft_platform::{AppIndex, BackendError, BackendEvent, DesktopBackend, MonitorInfo, ScreenInfo, StrutReservation, WakeFn, ipc_transport as transport, launch, split_command};
+#[cfg(unix)]
+use dockcraft_core::ipc::transport;
+use dockcraft_platform::{AppIndex, BackendError, BackendEvent, DesktopBackend, MonitorInfo, ScreenInfo, StrutReservation, WakeFn, launch};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
@@ -28,7 +34,9 @@ use crate::{
     icons::IconLoader,
     launcher::{Launcher, Outcome},
     render::{Frame, bounce_offset, palette},
-    settings_ui::{ContextMenu, MenuAction, PrefsEnv, PrefsWindow, Tab},
+    menu_builders::{self, AppEntryData, AppMenuData, CategoryData, WindowEntry},
+    menu_ui::{MenuCommand, MenuItem, MenuSession},
+    settings_ui::{PrefsEnv, PrefsWindow, Tab},
     visibility::{Inputs, Visibility, Zone},
 };
 
@@ -113,6 +121,14 @@ fn window_rect(pos: DockPosition, m: &Metrics, mon: PxRect, ppp: f32) -> PxRect 
     }
 }
 
+/// Ce qui est sous le curseur lors d'un clic droit : détermine le menu affiché.
+#[derive(Debug, Clone)]
+enum MenuTarget {
+    /// Séparateur ou marge vide du Dock : menu global direct.
+    Global,
+    Item(DockItem),
+}
+
 // ───────────────────────────── IPC ─────────────────────────────
 
 struct IpcHandler {
@@ -137,24 +153,9 @@ impl IpcHandler {
     }
 }
 
-impl IpcHandler {
-    /// Remplace l'identifiant d'application par celui du catalogue, casse comprise : sous Windows,
-    /// `firefox.lnk` et `Firefox.lnk` désignent la même application, mais les fenêtres portent la seconde forme.
-    fn canonical(&self, cmd: Command) -> Command {
-        let fix = |app: String| self.index.get(&app).map_or(app, |e| e.id.clone());
-        match cmd {
-            Command::Pin { app } => Command::Pin { app: fix(app) },
-            Command::Unpin { app } => Command::Unpin { app: fix(app) },
-            Command::Bounce { app } => Command::Bounce { app: fix(app) },
-            Command::Badge { app, count } => Command::Badge { app: fix(app), count },
-            other => other,
-        }
-    }
-}
-
+#[cfg(unix)]
 impl transport::Handler for IpcHandler {
     fn handle(&self, cmd: Command) -> Result<Value, RpcError> {
-        let cmd = self.canonical(cmd);
         match &cmd {
             Command::State => return Ok(self.state()),
             Command::Pin { app } if !self.index.is_installed(app) => return Err(RpcError::invalid_params(format!("application introuvable: {app}"))),
@@ -190,7 +191,9 @@ struct DockApp {
     metrics: Metrics,
 
     launcher: Option<Launcher>,
-    menu: Option<ContextMenu>,
+    menu: Option<MenuSession>,
+    /// Levé par le thread qui vide la corbeille : l'icône (pleine/vide) doit être réévaluée.
+    trash_refresh: Arc<AtomicBool>,
     prefs: Option<PrefsWindow>,
 
     monitor: PxRect,
@@ -256,6 +259,7 @@ impl DockApp {
         let (ctx_tx, cmd_rx) = mpsc::channel();
         if let Some(path) = &socket_path {
             let handler = Arc::new(IpcHandler { model: Arc::clone(&model), index: Arc::clone(&index), tx: Mutex::new(ctx_tx), ctx: ctx.clone(), diag: Arc::clone(&diag) });
+            #[cfg(unix)]
             transport::serve(path, handler)?;
             tracing::info!("IPC à l'écoute sur {}", path.display());
         }
@@ -279,6 +283,7 @@ impl DockApp {
             layout_dirty: true,
             launcher: None,
             menu: None,
+            trash_refresh: Arc::new(AtomicBool::new(false)),
             prefs: None,
             monitor: PxRect::default(),
             screen: None,
@@ -400,16 +405,14 @@ impl DockApp {
 
     // ── fenêtre native ──────────────────────────────────────────────────────
 
-    /// Récupère l'identifiant natif (XID sous X11, HWND sous Windows) de la fenêtre créée par winit, une seule fois.
+    /// Récupère l'identifiant X11 de la fenêtre créée par winit, une seule fois.
     fn bind_native_window(&mut self, frame: &eframe::Frame) {
         if self.native.is_some() {
             return;
         }
         let id = frame.window_handle().ok().and_then(|h| match h.as_raw() {
             RawWindowHandle::Xcb(h) => Some(u64::from(h.window.get())),
-            // `c_ulong` : 64 bits sous Linux, 32 bits sous Windows (d'où la conversion explicite).
             RawWindowHandle::Xlib(h) => Some(u64::from(h.window)),
-            RawWindowHandle::Win32(h) => Some(h.hwnd.get() as u64),
             _ => None,
         });
         if let Some(id) = id {
@@ -613,8 +616,13 @@ impl DockApp {
         }
     }
 
-    /// Ouvre le menu contextuel à la position `local` (points, repère de la fenêtre du Dock).
-    fn open_menu(&mut self, ppp: f32, local: egui::Pos2) {
+    /// Ouvre le menu contextuel adapté à `target`, ancré au bord extérieur du Dock sous le curseur
+    /// (`local` : points, repère de la fenêtre du Dock).
+    fn open_context_menu(&mut self, ppp: f32, local: egui::Pos2, target: MenuTarget) {
+        let items = match &target {
+            MenuTarget::Global => menu_builders::dock_global_menu_items(&self.cfg),
+            MenuTarget::Item(item) => self.item_menu_items(item),
+        };
         // Le menu s'ancre au bord extérieur du socle (pas sur le curseur) : il ne recouvre jamais le Dock.
         let m = self.metrics;
         let inner = m.margin + m.shelf;
@@ -626,26 +634,152 @@ impl DockApp {
         let origin = self.win_geom.or(self.wanted_rect).map_or(Vec2::ZERO, |g| vec2(g.x as f32, g.y as f32) / ppp);
         let mon = self.monitor;
         let monitor = Rect::from_min_size(pos2(mon.x as f32 / ppp, mon.y as f32 / ppp), vec2(mon.w as f32 / ppp, mon.h as f32 / ppp));
-        self.menu = Some(ContextMenu::new(local + origin, self.cfg.dock.position, monitor));
+        self.menu = Some(MenuSession::new(items, local + origin, self.cfg.dock.position, monitor));
+    }
+
+    /// Routage : le type de l'élément survolé décide du menu (cf. `menu_builders`).
+    fn item_menu_items(&self, item: &DockItem) -> Vec<MenuItem> {
+        match item.kind {
+            ItemKind::Launcher => menu_builders::launcher_menu_items(self.category_data(), &self.cfg),
+            ItemKind::App => {
+                let model = self.model();
+                let windows = item
+                    .windows
+                    .iter()
+                    .filter_map(|id| model.windows.iter().find(|w| w.id == *id))
+                    .map(|w| WindowEntry { id: w.id, title: w.title.clone(), minimized: w.minimized, active: model.active == Some(w.id) })
+                    .collect();
+                let actions = item.app_id.as_deref().and_then(|a| self.index.get(a)).map(|e| e.actions.iter().map(|a| (a.id.clone(), a.name.clone())).collect()).unwrap_or_default();
+                let pinned = item.app_id.as_ref().is_some_and(|a| model.pinned.contains(a));
+                menu_builders::app_menu_items(&AppMenuData { app_id: item.app_id.clone(), windows, actions, pinned }, &self.cfg)
+            }
+            ItemKind::Minimized => match item.windows.first() {
+                Some(w) => menu_builders::minimized_menu_items(*w, &self.cfg),
+                None => menu_builders::dock_global_menu_items(&self.cfg),
+            },
+            ItemKind::Stack => menu_builders::stack_menu_items(item.key.clone(), item.folder.clone(), &self.cfg),
+            ItemKind::Trash => menu_builders::trash_menu_items(dockcraft_platform::trash::is_empty(), &self.cfg),
+        }
+    }
+
+    fn category_data(&self) -> Vec<CategoryData> {
+        self.index
+            .apps_by_category()
+            .into_iter()
+            .map(|(cat, apps)| CategoryData { label: cat.label(), apps: apps.iter().map(|e| AppEntryData { id: e.id.clone(), name: e.name.clone(), icon: e.icon.clone() }).collect() })
+            .collect()
     }
 
     fn show_menu(&mut self, ctx: &egui::Context) {
-        let Some(mut menu) = self.menu.take() else { return };
+        let Some(mut session) = self.menu.take() else { return };
         let dark = self.dark_mode(ctx);
-        let mut cfg = self.cfg.clone();
-        let out = menu.show(ctx, &mut cfg, dark);
-        if cfg != self.cfg {
-            self.set_config(ctx, cfg, true);
-        }
-        match out.action {
-            Some(MenuAction::OpenPrefs) => self.open_prefs(ctx, None),
-            Some(MenuAction::Reload) => self.reload_config(ctx),
-            Some(MenuAction::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
-            None => {}
+        let out = session.show(ctx, &mut self.icons, dark);
+        if let Some(cmd) = out.command {
+            self.run_menu_command(ctx, cmd);
         }
         if !out.close {
-            self.menu = Some(menu);
+            self.menu = Some(session);
         }
+    }
+
+    /// Modifie la configuration (appliquée tout de suite, sauvegardée avec le debounce habituel).
+    fn edit_config(&mut self, ctx: &egui::Context, edit: impl FnOnce(&mut Config)) {
+        let mut cfg = self.cfg.clone();
+        edit(&mut cfg);
+        self.set_config(ctx, cfg, true);
+    }
+
+    /// Écrit tout de suite les changements en attente (épingles, piles : « sauvegarde immédiate »).
+    fn flush_config(&self) {
+        if let Some(store) = &self.store {
+            store.flush();
+        }
+    }
+
+    fn run_menu_command(&mut self, ctx: &egui::Context, cmd: MenuCommand) {
+        let warn = |what: &str, r: Result<(), String>| {
+            if let Err(e) = r {
+                tracing::warn!("{what}: {e}");
+            }
+        };
+        match cmd {
+            // ── menu global ──
+            MenuCommand::ToggleMagnification => self.edit_config(ctx, |c| c.dock.magnification_enabled = !c.dock.magnification_enabled),
+            MenuCommand::ToggleAutoHide => self.edit_config(ctx, |c| c.dock.hide_mode = if c.dock.hide_mode == HideMode::AlwaysVisible { HideMode::AutoHide } else { HideMode::AlwaysVisible }),
+            MenuCommand::SetPosition(p) => self.edit_config(ctx, |c| c.dock.position = p),
+            MenuCommand::ToggleMinimizeToApp => self.edit_config(ctx, |c| c.dock.minimize_to_app_icon = !c.dock.minimize_to_app_icon),
+            MenuCommand::OpenPrefs => self.open_prefs(ctx, None),
+            MenuCommand::ReloadConfig => self.reload_config(ctx),
+            MenuCommand::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            // ── bouton « Applications » ──
+            MenuCommand::OpenLauncher => self.launcher = Some(Launcher::new(&self.index)),
+            MenuCommand::RefreshApps => {
+                // Re-scan immédiat des répertoires .desktop (XDG, Flatpak, Snap), sans redémarrer.
+                self.index.reload();
+                self.layout_dirty = true;
+                if self.launcher.is_some() {
+                    self.launcher = Some(Launcher::new(&self.index));
+                }
+                tracing::info!("liste des applications rafraîchie ({} entrées)", self.index.entries().len());
+            }
+            MenuCommand::LaunchApp(id) => match self.index.get(&id) {
+                Some(entry) => match launch::launch_entry(&entry, None, &[]) {
+                    Ok(()) => {
+                        self.bounce.insert(entry.id.clone(), (Instant::now(), true));
+                    }
+                    Err(e) => tracing::warn!("lancement de « {} »: {e}", entry.name),
+                },
+                None => tracing::warn!("{id} introuvable"),
+            },
+            // ── icône d'application ──
+            MenuCommand::ActivateWindow(w) => warn("activation de la fenêtre", self.backend.activate_window(w).map_err(|e| e.to_string())),
+            MenuCommand::LaunchAction { app_id, action } => match self.index.get(&app_id) {
+                Some(entry) => match launch::launch_entry(&entry, Some(&action), &[]) {
+                    Ok(()) => {
+                        self.bounce.insert(app_id, (Instant::now(), true));
+                    }
+                    Err(e) => tracing::warn!("action « {action} » de {}: {e}", entry.name),
+                },
+                None => tracing::warn!("{app_id} introuvable"),
+            },
+            MenuCommand::SetPinned { app_id, pinned } => {
+                if !app_id.is_empty() {
+                    {
+                        let mut model = self.model();
+                        if pinned {
+                            model.pin(&app_id);
+                        } else {
+                            model.unpin(&app_id);
+                        }
+                    }
+                    self.persist_pins(ctx);
+                    self.flush_config();
+                }
+            }
+            MenuCommand::MinimizeWindows(ids) => ids.into_iter().for_each(|w| warn("réduction de la fenêtre", self.backend.minimize_window(w).map_err(|e| e.to_string()))),
+            // `_NET_CLOSE_WINDOW` : fermeture « polie » par le WM (l'appli peut demander confirmation).
+            MenuCommand::CloseWindows(ids) => ids.into_iter().for_each(|w| warn("fermeture de la fenêtre", self.backend.close_window(w).map_err(|e| e.to_string()))),
+            // ── zone 3 ──
+            MenuCommand::CloseWindow(w) => warn("fermeture de la fenêtre", self.backend.close_window(w).map_err(|e| e.to_string())),
+            MenuCommand::OpenFolder(path) => warn("ouverture du dossier", launch::open_path(&path).map_err(|e| e.to_string())),
+            MenuCommand::RemoveStack(key) => {
+                self.edit_config(ctx, |c| c.stacks.retain(|s| format!("stack:{}", s.path) != key));
+                self.flush_config();
+            }
+            MenuCommand::OpenTrash => warn("ouverture de la corbeille", launch::spawn_detached(&["xdg-open".into(), "trash:///".into()]).map_err(|e| e.to_string())),
+            MenuCommand::EmptyTrash => {
+                // Peut être long (gros fichiers) : hors du thread UI ; l'icône est réévaluée ensuite.
+                let (ctx, flag) = (ctx.clone(), Arc::clone(&self.trash_refresh));
+                std::thread::spawn(move || {
+                    if let Err(e) = dockcraft_platform::trash::empty() {
+                        tracing::warn!("vidage de la corbeille: {e}");
+                    }
+                    flag.store(true, Ordering::Release);
+                    ctx.request_repaint();
+                });
+            }
+        }
+        self.layout_dirty = true;
     }
 
     fn show_prefs(&mut self, ctx: &egui::Context) {
@@ -676,7 +810,7 @@ impl DockApp {
 
     fn click(&mut self, item: &DockItem) {
         let result: Result<(), String> = match item.kind {
-            ItemKind::Launcher => match split_command(&self.cfg.dock.launcher_command) {
+            ItemKind::Launcher => match dockcraft_platform::split_command(&self.cfg.dock.launcher_command) {
                 // Pas de commande configurée : lanceur intégré (bascule ouvert/fermé).
                 cmd if cmd.is_empty() => {
                     self.launcher = if self.launcher.is_some() { None } else { Some(Launcher::new(&self.index)) };
@@ -691,7 +825,7 @@ impl DockApp {
                 target.map_or(Ok(()), |w| self.backend.activate_window(w).map_err(|e| e.to_string()))
             }
             ItemKind::Stack => item.folder.as_deref().map_or(Ok(()), |p| launch::open_path(p).map_err(|e| e.to_string())),
-            ItemKind::Trash => open_trash().map_err(|e| e.to_string()),
+            ItemKind::Trash => launch::spawn_detached(&["xdg-open".into(), "trash:///".into()]).map_err(|e| e.to_string()),
         };
         if let Err(e) = result {
             tracing::warn!("action sur « {} »: {e}", item.label);
@@ -699,7 +833,7 @@ impl DockApp {
     }
 
     fn launch_app(&mut self, item: &DockItem, files: &[PathBuf]) -> Result<(), String> {
-        let id = item.app_id.as_deref().ok_or("application sans raccourci ni fichier .desktop")?;
+        let id = item.app_id.as_deref().ok_or("application sans fichier .desktop")?;
         let entry = self.index.get(id).ok_or_else(|| format!("{id} introuvable"))?;
         launch::launch_entry(&entry, None, files).map_err(|e| e.to_string())?;
         self.bounce.insert(id.to_owned(), (Instant::now(), true));
@@ -843,7 +977,7 @@ impl DockApp {
         //    ajoutées ensuite, sont au-dessus et captent leurs propres clics.
         let bg_rect = fr.rect((strip_layout.start - m.pad - m.gap, strip_layout.end + m.pad + m.gap), (0.0, m.margin + m.shelf));
         let bg = ui.interact(bg_rect, ui.scope_id().with("dock-bg"), Sense::click());
-        let mut open_menu_at = bg.secondary_clicked().then(|| bg.interact_pointer_pos()).flatten();
+        let mut menu_request: Option<(MenuTarget, egui::Pos2)> = bg.secondary_clicked().then(|| bg.interact_pointer_pos()).flatten().map(|p| (MenuTarget::Global, p));
 
         // 8. Icônes, séparateurs, indicateurs.
         let icon_cross = m.margin + m.pad;
@@ -910,9 +1044,12 @@ impl DockApp {
                     if resp.clicked() {
                         clicked = Some((*item).clone());
                     }
+                    // Clic droit : le menu dépend de l'élément survolé (icône d'app, lanceur, zone 3…).
                     if resp.secondary_clicked() {
-                        open_menu_at = resp.interact_pointer_pos().or(open_menu_at);
-}
+                        if let Some(p) = resp.interact_pointer_pos() {
+                            menu_request = Some((MenuTarget::Item((*item).clone()), p));
+                        }
+                    }
                 }
             }
         }
@@ -921,12 +1058,15 @@ impl DockApp {
         for (si, rect) in separators {
             let resp = ui.interact(rect, ui.scope_id().with(("sep", si)), Sense::click());
             if resp.secondary_clicked() {
-                open_menu_at = resp.interact_pointer_pos().or(open_menu_at);
+                if let Some(p) = resp.interact_pointer_pos() {
+                    menu_request = Some((MenuTarget::Global, p)); // trait séparateur : menu global direct
+                }
             }
         }
 
         // 9. Étiquette au-dessus (ou à côté) de l'icône survolée, avec la liste des fenêtres si demandé.
-        if let (true, Some((text, rect))) = (self.cfg.dock.show_labels, label) {
+        // Pas d'étiquette tant qu'un menu est ouvert : elle resterait affichée sous le menu.
+        if let (true, Some((text, rect))) = (self.cfg.dock.show_labels && self.menu.is_none(), label) {
             let titles: Vec<String> = if self.cfg.dock.hover_window_preview && !hovered_windows.is_empty() {
                 let model = self.model();
                 hovered_windows
@@ -983,8 +1123,8 @@ impl DockApp {
         if let Some(item) = clicked {
             self.click(&item);
         }
-        if let Some(p) = open_menu_at {
-            self.open_menu(ppp, p);
+        if let Some((target, p)) = menu_request {
+            self.open_context_menu(ppp, p, target);
         }
         self.hovered = hovered;
 
@@ -1024,8 +1164,12 @@ impl eframe::App for DockApp {
         if self.need_place || (ppp - self.placed_ppp).abs() > f32::EPSILON {
             self.apply_geometry(ctx, ppp);
         }
+        if self.trash_refresh.swap(false, Ordering::AcqRel) {
+            self.layout_dirty = true;
+        }
         if self.layout_dirty {
             self.layout_dirty = false;
+            self.model().trash_full = !dockcraft_platform::trash::is_empty();
             let layout = self.model().build_layout(&self.cfg, &*self.index);
             self.layout = layout;
         }
@@ -1043,17 +1187,6 @@ impl eframe::App for DockApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
     }
-}
-
-/// Ouvre la corbeille avec le gestionnaire de fichiers du système.
-#[cfg(unix)]
-fn open_trash() -> std::io::Result<()> {
-    launch::spawn_detached(&["xdg-open".into(), "trash:///".into()])
-}
-
-#[cfg(windows)]
-fn open_trash() -> std::io::Result<()> {
-    launch::open_trash()
 }
 
 fn renderer(cfg: &Config) -> eframe::Renderer {
@@ -1084,11 +1217,10 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
         // ensuite tout changement (taille d'icône, bascule bas → gauche…) demandé par `place_window`.
         .with_resizable(true)
         .with_taskbar(false)
-        .with_always_on_top();
-    // Type de fenêtre X11 « dock » : sans objet ailleurs (sous Windows, `setup_dock_window` fait le travail).
-    #[cfg(target_os = "linux")]
-    let viewport = viewport.with_window_type(egui::X11WindowType::Dock);
-    let viewport = viewport.with_inner_size([r.w as f32, r.h as f32]).with_position([r.x as f32, r.y as f32]);
+        .with_always_on_top()
+        .with_window_type(egui::X11WindowType::Dock)
+        .with_inner_size([r.w as f32, r.h as f32])
+        .with_position([r.x as f32, r.y as f32]);
     let options = eframe::NativeOptions { viewport, renderer: renderer(&args.config), ..Default::default() };
 
     eframe::run_native("DockCraft", options, Box::new(move |cc| Ok(Box::new(DockApp::new(cc, args)?)))).map_err(|e| UiError::Gui(e.to_string()))

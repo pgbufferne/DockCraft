@@ -586,6 +586,8 @@ name = "dockcraft-platform"
 version = "0.1.0"
 dependencies = [
  "dockcraft-core",
+ "eframe",
+ "egui",
  "freedesktop-icons",
  "image",
  "resvg",

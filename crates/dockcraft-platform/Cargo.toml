@@ -33,3 +33,7 @@ smithay-client-toolkit = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+egui = { workspace = true, features = ["default_fonts"] }
+eframe = { workspace = true, features = ["default_fonts", "x11"] }

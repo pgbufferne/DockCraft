@@ -8,8 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, MAX_RECENT_APPS, StackDisplay, expand_tilde};
 
-/// Identifiant d'application : fichier `.desktop` sous Linux (`org.gnome.Nautilus.desktop`),
-/// raccourci du menu Démarrer sous Windows (`Mozilla Firefox.lnk`).
+/// Identifiant de fichier `.desktop`, ex. `org.gnome.Nautilus.desktop`.
 pub type AppId = String;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default, Serialize, Deserialize)]
@@ -121,27 +120,10 @@ pub struct DockModel {
     pub trash_full: bool,
 }
 
-/// Suffixe des identifiants d'application de la plateforme.
-#[cfg(not(windows))]
-pub const APP_ID_SUFFIX: &str = ".desktop";
-#[cfg(windows)]
-pub const APP_ID_SUFFIX: &str = ".lnk";
-
-/// `firefox` → `firefox.desktop` (Linux) ou `firefox.lnk` (Windows) ; un identifiant complet est conservé.
-/// Sous Windows, un `.desktop` venu d'un `config.toml` écrit sous Linux est converti.
+/// `firefox` → `firefox.desktop` ; un chemin ou un identifiant complet est conservé.
 pub fn normalize_app_id(app: &str) -> AppId {
     let app = app.trim();
-    if app.ends_with(APP_ID_SUFFIX) {
-        return app.to_owned();
-    }
-    #[cfg(windows)]
-    let app = app.strip_suffix(".desktop").unwrap_or(app);
-    format!("{app}{APP_ID_SUFFIX}")
-}
-
-/// Identifiant sans suffixe : repli d'affichage quand le catalogue ne connaît pas l'application.
-pub fn app_id_stem(id: &str) -> &str {
-    id.trim_end_matches(".desktop").trim_end_matches(".lnk")
+    if app.ends_with(".desktop") { app.to_owned() } else { format!("{app}.desktop") }
 }
 
 fn group_key(w: &WindowInfo) -> String {
@@ -259,7 +241,7 @@ impl DockModel {
             layout.zone1.push(DockItem {
                 key: format!("app:{app}"),
                 kind: ItemKind::App,
-                label: catalog.label(app).unwrap_or_else(|| app_id_stem(app).to_owned()),
+                label: catalog.label(app).unwrap_or_else(|| app.trim_end_matches(".desktop").to_owned()),
                 app_id: Some(app.clone()),
                 icon: IconRef::Named(catalog.icon_name(app).unwrap_or_else(|| "application-x-executable".into())),
                 running: !wins.is_empty(),
@@ -374,23 +356,18 @@ mod tests {
     struct Cat;
     impl AppCatalog for Cat {
         fn label(&self, a: &str) -> Option<String> {
-            Some(app_id_stem(a).to_uppercase())
+            Some(a.trim_end_matches(".desktop").to_uppercase())
         }
         fn icon_name(&self, a: &str) -> Option<String> {
-            Some(app_id_stem(a).into())
+            Some(a.trim_end_matches(".desktop").into())
         }
         fn is_installed(&self, a: &str) -> bool {
-            a != id("ghost")
+            a != "ghost.desktop"
         }
     }
 
-    /// Identifiant complet d'une application, dans la forme de la plateforme.
-    fn id(name: &str) -> String {
-        normalize_app_id(name)
-    }
-
-    fn win(wid: u64, app: Option<&str>, minimized: bool) -> WindowInfo {
-        WindowInfo { id: WindowId(wid), app_id: app.map(String::from), wm_class: app.map(|a| app_id_stem(a).to_string()), minimized, ..Default::default() }
+    fn win(id: u64, app: Option<&str>, minimized: bool) -> WindowInfo {
+        WindowInfo { id: WindowId(id), app_id: app.map(String::from), wm_class: app.map(|a| a.trim_end_matches(".desktop").to_string()), minimized, ..Default::default() }
     }
 
     fn cfg() -> Config {
@@ -404,11 +381,10 @@ mod tests {
     fn zones_are_split_and_trash_is_last() {
         let c = cfg();
         let mut m = DockModel::new(&c);
-        m.apply_snapshot(vec![win(1, Some(&id("firefox")), false), win(2, Some(&id("gimp")), false), win(3, Some(&id("vlc")), true)], Some(WindowId(2)));
+        m.apply_snapshot(vec![win(1, Some("firefox.desktop"), false), win(2, Some("gimp.desktop"), false), win(3, Some("vlc.desktop"), true)], Some(WindowId(2)));
         let l = m.build_layout(&c, &Cat);
         let z1: Vec<_> = l.zone1.iter().map(|i| i.key.as_str()).collect();
-        let firefox_key = format!("app:{}", id("firefox"));
-        assert_eq!(z1, ["launcher", firefox_key.as_str()], "ghost non installée est ignorée");
+        assert_eq!(z1, ["launcher", "app:firefox.desktop"], "ghost.desktop non installée est ignorée");
         assert!(l.zone1[1].running);
         assert_eq!(l.zone2.iter().map(|i| i.label.as_str()).collect::<Vec<_>>(), ["GIMP", "VLC"]);
         assert!(l.zone2[0].active);
@@ -423,7 +399,7 @@ mod tests {
     fn recent_apps_are_capped_at_three_and_ordered_by_use() {
         let mut c = cfg();
         let mut m = DockModel::new(&c);
-        let wins: Vec<_> = (1..=5).map(|i| win(i, Some(&id(&format!("app{i}"))), false)).collect();
+        let wins: Vec<_> = (1..=5).map(|i| win(i, Some(&format!("app{i}.desktop")), false)).collect();
         m.apply_snapshot(wins.clone(), Some(WindowId(3)));
         m.apply_snapshot(wins, Some(WindowId(1)));
         let l = m.build_layout(&c, &Cat);
@@ -436,7 +412,7 @@ mod tests {
     fn minimize_to_app_icon_hides_minimised_windows_from_zone_3() {
         let mut c = cfg();
         let mut m = DockModel::new(&c);
-        m.apply_snapshot(vec![win(3, Some(&id("vlc")), true)], None);
+        m.apply_snapshot(vec![win(3, Some("vlc.desktop"), true)], None);
         assert_eq!(m.build_layout(&c, &Cat).zone3.iter().filter(|i| i.kind == ItemKind::Minimized).count(), 1);
         c.dock.minimize_to_app_icon = true;
         let l = m.build_layout(&c, &Cat);
@@ -448,12 +424,12 @@ mod tests {
     fn pin_unpin_move_and_badges() {
         let mut m = DockModel::new(&cfg());
         assert!(m.pin("gimp"));
-        assert!(!m.pin(&id("gimp")));
+        assert!(!m.pin("gimp.desktop"));
         m.move_pinned(2, 0);
-        assert_eq!(m.pinned[0], id("gimp"));
+        assert_eq!(m.pinned[0], "gimp.desktop");
         assert!(m.unpin("gimp"));
         m.set_badge("firefox", 3);
-        assert_eq!(m.badges[&id("firefox")], 3);
+        assert_eq!(m.badges["firefox.desktop"], 3);
         m.set_badge("firefox", 0);
         assert!(m.badges.is_empty());
     }

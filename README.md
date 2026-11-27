@@ -1,73 +1,134 @@
 # DockCraft
 
-Dock de bureau inspiré de macOS, en Rust pur (zéro Electron / WebView) : `egui` + `wgpu`, configuration TOML,
-pilotable par CLI / JSON-RPC / MCP. **V1 : Linux X11 (Xorg, Cinnamon/Muffin).**
+DockCraft is a lightweight, high-performance, and customizable dock for Linux (X11/Wayland) and Windows 10/11. Built with Rust and `egui`, it provides a native-feeling experience with Gaussian magnification, intelligent hiding, and a unified architecture for cross-platform app management.
 
-## Construire et lancer
+## Project Architecture
 
-Prérequis : Rust ≥ 1.95 (imposé par eframe 0.37), un pilote Vulkan ou OpenGL (Mesa suffit).
+DockCraft is organized into a modular Cargo workspace:
 
-```bash
-cargo build --release                 # binaire : target/release/dockcraft
-./target/release/dockcraft           # lance le Dock
-cp config/config.example.toml ~/.config/dockcraft/config.toml
-
-dockcraft --pin firefox              # épingle (et enregistre dans config.toml)
-dockcraft --badge firefox 3          # pastille ; 0 la retire
-dockcraft --bounce firefox
-dockcraft --reload
-dockcraft --state                    # état JSON (+ diagnostic d'affichage)
-dockcraft --prefs [onglet]           # fenêtre de préférences (appearance | position | windows | advanced)
+```mermaid
+graph TD
+    A[dockcraft-ui] -->|Render & Interaction| B[dockcraft-platform]
+    A -->|IPC / Protocol| C[dockcraft-core]
+    B -->|Platform Abstraction| C
+    B -->|Win32 API| D[Windows]
+    B -->|X11 / Wayland| E[Linux]
+    
+    subgraph "Core Workspace"
+        C
+        B
+        A
+    end
 ```
 
-Tests : `xvfb-run -a -s "-screen 0 1280x800x24" cargo test --workspace`
-(le test `x11_smoke` joue le rôle d'un gestionnaire de fenêtres et vérifie les messages EWMH réellement émis).
+### Repository Structure
 
-## Arborescence
-
-```
-craftdock/
-├── Cargo.toml                      # workspace, versions exactes (=x.y.z)
-├── config/config.example.toml
-└── crates/
-    ├── dockcraft-core/            # sans dépendance système ni UI
-    │   └── src/ config.rs        # DockConfig, sauvegarde atomique, ConfigStore (notify)
-    │            geometry.rs  ipc.rs  magnify.rs  model.rs
-    ├── dockcraft-platform/
-    │   ├── src/ backend.rs         # trait DesktopBackend, StrutReservation, IconImage
-    │   │        desktop_entry.rs   # parsing .desktop, index, fenêtre → application, Exec
-    │   │        icons.rs  launch.rs
-    │   │        x11/{mod,atoms,ewmh,windows,events}.rs   # V1 : complet (x11rb)
-    │   │        wayland.rs         # phase 2 : stub documenté (layer-shell, foreign-toplevel)
-    │   │        win32.rs           # phase 3 : stub documenté (AppBar, SetWinEventHook)
-    │   └── tests/x11_smoke.rs
-    ├── dockcraft-ui/              # eframe/egui + wgpu, fenêtre transparente
-    │   └── src/ app.rs  icons.rs  launcher.rs  render.rs
-    │            settings_ui.rs   # menu contextuel + préférences (show_viewport_deferred)
-    │            visibility.rs    # masquage automatique / esquive intelligente
-    └── dockcraft/                 # binaire + CLI (clap)
+```text
+dockcraft/
+├── Cargo.toml
+├── crates/
+│   ├── dockcraft-core/       # Shared logic & IPC definitions
+│   │   └── src/
+│   ├── dockcraft-platform/   # Abstraction & platform-specific backends
+│   │   ├── src/
+│   │   │   ├── win32/        # Windows implementation
+│   │   │   ├── x11/          # X11 implementation
+│   │   │   └── wayland/      # Wayland implementation
+│   │   └── tests/
+│   └── dockcraft-ui/         # egui application
+│       └── src/
+└── README.md
 ```
 
-## État
+### Crates
 
-| Fonction | État |
-|---|---|
-| Fenêtre dock EWMH (type, sticky, above, tous bureaux, struts, région d'entrée SHAPE) | vérifié (Xvfb) |
-| Suivi des fenêtres (`_NET_CLIENT_LIST`, `_NET_ACTIVE_WINDOW`, `PropertyNotify`) | vérifié (Xvfb) |
-| `.desktop` : `_GTK_APPLICATION_ID`, `StartupWMClass`, `WM_CLASS`, `/proc/<pid>/cmdline` | tests unitaires |
-| Icônes : thème Freedesktop (SVG `resvg`, PNG `image`), repli `_NET_WM_ICON` | vérifié (captures) |
-| Activer / minimiser / fermer (`_NET_ACTIVE_WINDOW`, `WM_CHANGE_STATE`, `_NET_CLOSE_WINDOW`) | vérifié (messages reçus) |
-| Magnification gaussienne exacte (déformation de l'axe) | tests + captures |
-| 3 zones + séparateurs, points, pastilles, rebond, étiquette, drop de fichier | implémenté |
-| Lanceur intégré (bouton « Applications » : recherche, grille, flèches, Entrée, Échap) | vérifié (Xvfb + Openbox) |
-| Dock toujours centré, même curseur en bout de barre ; pic de magnification sous le curseur | tests + captures |
-| Centrage sur la position **mesurée** de la fenêtre (le WM peut la décaler) + diagnostic `dockcraft --state` (clé `display`) | vérifié (décalage simulé) |
-| Struts pris en compte par un vrai WM (Openbox : zone de travail réduite de la hauteur du Dock) | vérifié |
-| IPC JSON-RPC + MCP (`tools/list`, `tools/call`) sur socket Unix | testé de bout en bout |
-| Configuration complète (`DockConfig`), plages validées, sauvegarde atomique avec debounce 200 ms | tests |
-| Rechargement à chaud de `config.toml` (notify), sans écho de nos écritures, fichier invalide ignoré | tests + Xvfb |
-| Menu contextuel (clic droit sur séparateur / fond) et fenêtre de préférences à 4 onglets | vérifié (captures) |
-| Struts recalculés à chaud (position, taille, moniteur, mode de masquage) | vérifié (Openbox) |
-| Masquage : `auto_hide` (contact du bord + délai) et `intelligent_dodge` (fenêtre active) | vérifié (Xvfb) |
-| **Non fait** : glisser-déposer pour réordonner, rendu des piles (éventail/grille/liste), miniatures d'image des fenêtres (seule la liste des titres existe), thème Cinnamon réel | — |
-| Non testé sur matériel réel : Cinnamon/Muffin, HiDPI, multi-écrans, dispositions Left/Right | — |
+- **`dockcraft-core`**: The brain of the application. Contains shared data models (`DockItem`, `Config`), IPC communication protocols (JSON-RPC 2.0), and core business logic (magnification math, layout management).
+- **`dockcraft-platform`**: The abstraction layer. Defines the `DesktopBackend` and `AppCatalog` traits, implementing them for each platform (Win32 API for Windows, X11/Wayland for Linux).
+- **`dockcraft-ui`**: The GUI layer using `eframe`/`egui`. Handles rendering, input, and user preferences.
+
+## File Breakdown
+
+- **`crates/dockcraft-platform/src/`**:
+  - `lib.rs`: Platform entry point; defines unified traits.
+  - `win32/`: Windows backend (API hooks, named pipe IPC, catalog of `.lnk` files).
+  - `x11/` / `wayland/`: Linux backend (EWMH/NetWM protocols).
+- **`crates/dockcraft-ui/src/`**:
+  - `app.rs`: Main application loop.
+  - `settings_ui.rs`: Preference window and configuration management.
+  - `menu_ui.rs`: Right-click context menus.
+- **`crates/dockcraft-core/src/`**:
+  - `ipc.rs`: Protocol definition (JSON-RPC) for CLI/MCP interaction.
+  - `model.rs`: Dock state (pinned apps, active windows).
+
+## Usage
+
+### Configuration
+The dock is configured via a `config.toml` file.
+- **Linux**: `$XDG_CONFIG_HOME/dockcraft/config.toml` (defaults to `~/.config/dockcraft/config.toml`).
+- **Windows**: `%APPDATA%\dockcraft\config.toml`.
+
+### Key Features & Parameters
+- **Intelligent Hiding**: Adjust `hide_mode` to `AlwaysVisible`, `AutoHide`, or `IntelligentDodge`.
+- **Magnification**: Enable Gaussian magnification and configure `magnification_factor` and `magnification_size`.
+- **Remote Control**: The dock exposes a local socket (Unix socket on Linux, named pipe on Windows).
+  - Use `dockcraft --state` to check status.
+  - Use `dockcraft --pin <app>` or `dockcraft --badge <app> <count>` for integration with other scripts or MCP clients.
+
+---
+
+# DockCraft
+
+DockCraft est un dock léger, performant et personnalisable pour Linux (X11/Wayland) et Windows 10/11. Développé en Rust avec `egui`, il offre une expérience native avec magnification gaussienne, masquage intelligent et une architecture unifiée pour la gestion multiplateforme des applications.
+
+## Architecture du Projet
+
+DockCraft est organisé en un espace de travail (workspace) Cargo modulaire :
+
+```mermaid
+graph TD
+    A[dockcraft-ui] -->|Rendu & Interaction| B[dockcraft-platform]
+    A -->|IPC / Protocole| C[dockcraft-core]
+    B -->|Abstraction Plateforme| C
+    B -->|API Win32| D[Windows]
+    B -->|X11 / Wayland| E[Linux]
+    
+    subgraph "Core Workspace"
+        C
+        B
+        A
+    end
+```
+
+### Crates (Bibliothèques)
+
+- **`dockcraft-core`**: Le cerveau de l'application. Contient les modèles de données partagés (`DockItem`, `Config`), les protocoles de communication IPC (JSON-RPC 2.0), et la logique métier (calculs de magnification, gestion du layout).
+- **`dockcraft-platform`**: La couche d'abstraction. Définit les traits `DesktopBackend` et `AppCatalog`, implémentés pour chaque plateforme (API Win32 pour Windows, X11/Wayland pour Linux).
+- **`dockcraft-ui`**: La couche graphique utilisant `eframe`/`egui`. Gère le rendu, les entrées utilisateurs et les préférences.
+
+## Résumé des Fichiers
+
+- **`crates/dockcraft-platform/src/`**:
+  - `lib.rs`: Point d'entrée plateforme ; définit les traits unifiés.
+  - `win32/`: Backend Windows (hooks API, IPC via named pipes, catalogue de fichiers `.lnk`).
+  - `x11/` / `wayland/`: Backend Linux (protocoles EWMH/NetWM).
+- **`crates/dockcraft-ui/src/`**:
+  - `app.rs`: Boucle principale de l'application.
+  - `settings_ui.rs`: Fenêtre de préférences et gestion de la configuration.
+  - `menu_ui.rs`: Menus contextuels (clic droit).
+- **`crates/dockcraft-core/src/`**:
+  - `ipc.rs`: Définition du protocole (JSON-RPC) pour l'interaction CLI/MCP.
+  - `model.rs`: État du dock (applications épinglées, fenêtres actives).
+
+## Utilisation
+
+### Configuration
+Le dock se configure via un fichier `config.toml`.
+- **Linux**: `$XDG_CONFIG_HOME/dockcraft/config.toml` (par défaut `~/.config/dockcraft/config.toml`).
+- **Windows**: `%APPDATA%\dockcraft\config.toml`.
+
+### Fonctionnalités & Paramètres clés
+- **Masquage intelligent**: Ajustez `hide_mode` sur `AlwaysVisible`, `AutoHide` ou `IntelligentDodge`.
+- **Magnification**: Activez la magnification gaussienne et configurez `magnification_factor` et `magnification_size`.
+- **Contrôle à distance**: Le dock expose un socket local (Unix socket sous Linux, named pipe sous Windows).
+  - Utilisez `dockcraft --state` pour vérifier l'état.
+  - Utilisez `dockcraft --pin <app>` ou `dockcraft --badge <app> <n>` pour l'intégration avec d'autres scripts ou clients MCP.

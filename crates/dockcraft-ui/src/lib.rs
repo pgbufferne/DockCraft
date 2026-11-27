@@ -4,6 +4,8 @@
 mod app;
 mod icons;
 mod launcher;
+mod menu_builders;
+mod menu_ui;
 mod render;
 mod settings_ui;
 mod visibility;

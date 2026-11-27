@@ -1,40 +1,40 @@
-//! Menu contextuel du Dock et fenêtre de préférences.
+//! Fenêtre de préférences (les menus contextuels sont dans `menu_ui` / `menu_builders`).
 //!
-//! * [`ContextMenu`] : petite fenêtre secondaire *immédiate* (la fenêtre du Dock est trop basse pour
-//!   héberger un menu egui, qui serait rogné). Ouverte au clic droit sur un séparateur ou le fond du Dock.
 //! * [`PrefsWindow`] : fenêtre *différée* (`show_viewport_deferred`) : elle se redessine seule, sans
 //!   dépendre de la boucle du Dock, et n'existe — donc ne coûte — rien tant qu'elle est fermée.
 //!   L'état partagé (`Arc<Mutex<…>>`) fait le lien : la fenêtre écrit la configuration modifiée et
 //!   réveille le Dock, qui l'applique immédiatement puis la sauvegarde.
 
 use std::{
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 
 use dockcraft_core::{
     Config, DockPosition, HideMode, ThemeMode,
     config::{ICON_SIZE_RANGE, MAGNIFICATION_RANGE, MAX_RECENT_APPS, OPACITY_RANGE, REVEAL_DELAY_RANGE},
 };
 use dockcraft_platform::launch;
-use egui::{Align, Color32, CornerRadius, FontId, Key, Layout, Margin, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2};
+use egui::{Align, Color32, CornerRadius, FontId, Layout, Margin, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 // ───────────────────────────── couleurs ─────────────────────────────
 
 #[derive(Clone, Copy)]
-struct Colors {
-    bg: Color32,
-    card: Color32,
-    text: Color32,
-    dim: Color32,
-    line: Color32,
-    accent: Color32,
-    hover: Color32,
-    danger: Color32,
+pub(crate) struct Colors {
+    pub(crate) bg: Color32,
+    pub(crate) card: Color32,
+    pub(crate) text: Color32,
+    pub(crate) dim: Color32,
+    pub(crate) line: Color32,
+    pub(crate) accent: Color32,
+    pub(crate) hover: Color32,
+    pub(crate) danger: Color32,
 }
 
-fn colors(dark: bool) -> Colors {
+pub(crate) fn colors(dark: bool) -> Colors {
     if dark {
         Colors {
             bg: Color32::from_rgb(30, 31, 37),
@@ -58,181 +58,6 @@ fn colors(dark: bool) -> Colors {
             danger: Color32::from_rgb(214, 48, 36),
         }
     }
-}
-
-// ═════════════════════════════ menu contextuel ═════════════════════════════
-
-const MENU_W: f32 = 276.0;
-const ROW_H: f32 = 28.0;
-const SEP_H: f32 = 11.0;
-const MENU_PAD: f32 = 6.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MenuAction {
-    OpenPrefs,
-    Reload,
-    Quit,
-}
-
-#[derive(Default)]
-pub struct MenuOutcome {
-    pub close: bool,
-    pub action: Option<MenuAction>,
-}
-
-pub struct ContextMenu {
-    /// Position du clic, en points, repère de l'écran virtuel.
-    anchor: Pos2,
-    edge: DockPosition,
-    monitor: Rect,
-    sub_open: bool,
-    had_focus: bool,
-    opened: Instant,
-}
-
-impl ContextMenu {
-    pub fn new(anchor: Pos2, edge: DockPosition, monitor: Rect) -> Self {
-        Self { anchor, edge, monitor, sub_open: false, had_focus: false, opened: Instant::now() }
-    }
-
-    fn size(&self) -> Vec2 {
-        let rows = 7.0 + if self.sub_open { 3.0 } else { 0.0 };
-        vec2(MENU_W, MENU_PAD * 2.0 + ROW_H * rows + SEP_H)
-    }
-
-    /// Le menu s'ouvre du côté de l'écran où il y a de la place : au-dessus d'un Dock en bas, à droite d'un Dock à gauche…
-    fn placement(&self) -> Pos2 {
-        let s = self.size();
-        let a = self.anchor;
-        let p = match self.edge {
-            DockPosition::Bottom => pos2(a.x - s.x / 2.0, a.y - s.y - 12.0),
-            DockPosition::Left => pos2(a.x + 12.0, a.y - s.y / 2.0),
-            DockPosition::Right => pos2(a.x - s.x - 12.0, a.y - s.y / 2.0),
-        };
-        let m = self.monitor.shrink(6.0);
-        pos2(p.x.clamp(m.left(), (m.right() - s.x).max(m.left())), p.y.clamp(m.top(), (m.bottom() - s.y).max(m.top())))
-    }
-
-    pub fn show(&mut self, ctx: &egui::Context, cfg: &mut Config, dark: bool) -> MenuOutcome {
-        let id = ViewportId::from_hash_of("dockcraft-menu");
-        let builder = ViewportBuilder::default()
-            .with_title("DockCraft")
-            .with_app_id("dockcraft-menu")
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_resizable(false)
-            .with_taskbar(false)
-            .with_always_on_top()
-            .with_inner_size(self.size())
-            .with_position(self.placement());
-
-        let mut out = MenuOutcome::default();
-        let mut toggle_sub = false;
-        ctx.show_viewport_immediate(id, builder, |ui, _class| {
-            let c = colors(dark);
-            let ctx = ui.ctx().clone();
-            let focused = ctx.input(|i| i.viewport().focused);
-            self.had_focus |= focused == Some(true);
-            if ctx.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested()) || (self.had_focus && focused == Some(false) && self.opened.elapsed().as_millis() > 300) {
-                out.close = true;
-            }
-
-            egui::Frame::NONE.fill(c.card).corner_radius(CornerRadius::from(10.0)).stroke(Stroke::new(1.0, c.line)).inner_margin(Margin::same(MENU_PAD as i8)).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                let done = |action: Option<MenuAction>, out: &mut MenuOutcome| {
-                    out.close = true;
-                    out.action = action;
-                };
-
-                if menu_row(ui, &c, "Agrandissement", Mark::Check(cfg.dock.magnification_enabled), false) {
-                    cfg.dock.magnification_enabled = !cfg.dock.magnification_enabled;
-                    done(None, &mut out);
-                }
-                let auto = cfg.dock.hide_mode != HideMode::AlwaysVisible;
-                if menu_row(ui, &c, "Masquage automatique", Mark::Check(auto), false) {
-                    cfg.dock.hide_mode = if auto { HideMode::AlwaysVisible } else { HideMode::AutoHide };
-                    done(None, &mut out);
-                }
-                if menu_row(ui, &c, "Position à l'écran", Mark::Submenu(self.sub_open), false) {
-                    toggle_sub = true;
-                }
-                if self.sub_open {
-                    for p in DockPosition::ALL {
-                        if menu_row(ui, &c, p.label(), Mark::Radio(cfg.dock.position == p), true) {
-                            cfg.dock.position = p;
-                            done(None, &mut out);
-                        }
-                    }
-                }
-                if menu_row(ui, &c, "Réduire dans l'icône de l'application", Mark::Check(cfg.dock.minimize_to_app_icon), false) {
-                    cfg.dock.minimize_to_app_icon = !cfg.dock.minimize_to_app_icon;
-                    done(None, &mut out);
-                }
-                menu_separator(ui, &c);
-                if menu_row(ui, &c, "Réglages du Dock…", Mark::None, false) {
-                    done(Some(MenuAction::OpenPrefs), &mut out);
-                }
-                if menu_row(ui, &c, "Recharger la configuration", Mark::None, false) {
-                    done(Some(MenuAction::Reload), &mut out);
-                }
-                if menu_row(ui, &c, "Quitter DockCraft", Mark::None, false) {
-                    done(Some(MenuAction::Quit), &mut out);
-                }
-            });
-        });
-
-        if toggle_sub {
-            // Le sous-menu change la hauteur : on redimensionne et on repositionne la fenêtre (l'ancre reste fixe).
-            self.sub_open = !self.sub_open;
-            ctx.send_viewport_cmd_to(id, ViewportCommand::InnerSize(self.size()));
-            ctx.send_viewport_cmd_to(id, ViewportCommand::OuterPosition(self.placement()));
-        }
-        out
-    }
-}
-
-enum Mark {
-    None,
-    Check(bool),
-    Radio(bool),
-    Submenu(bool),
-}
-
-/// Une ligne de menu façon macOS : survol bleu, coche à gauche, chevron à droite.
-fn menu_row(ui: &mut Ui, c: &Colors, label: &str, mark: Mark, indent: bool) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-    let hot = resp.hovered();
-    let p = ui.painter();
-    if hot {
-        p.rect_filled(rect, CornerRadius::from(6.0), c.accent);
-    }
-    let fg = if hot { Color32::WHITE } else { c.text };
-    let text_x = rect.left() + if indent { 44.0 } else { 28.0 };
-    let mid = rect.center().y;
-    match mark {
-        Mark::Check(true) => paint_check(p, pos2(rect.left() + 15.0, mid), fg),
-        Mark::Radio(true) => {
-            p.circle_filled(pos2(text_x - 15.0, mid), 3.2, fg);
-        }
-        Mark::Submenu(open) => {
-            let x = rect.right() - 14.0;
-            let (dx, dy) = if open { (4.0, 2.5) } else { (2.5, 4.0) };
-            let pts = if open { [pos2(x - dx, mid - dy + 1.0), pos2(x, mid + dy), pos2(x + dx, mid - dy + 1.0)] } else { [pos2(x - dx, mid - dy), pos2(x + dx, mid), pos2(x - dx, mid + dy)] };
-            p.add(Shape::line(pts.to_vec(), Stroke::new(1.6, fg)));
-        }
-        _ => {}
-    }
-    p.text(pos2(text_x, mid), egui::Align2::LEFT_CENTER, label, FontId::proportional(13.5), fg);
-    resp.clicked()
-}
-
-fn paint_check(p: &Painter, c: Pos2, color: Color32) {
-    p.add(Shape::line(vec![c + vec2(-4.5, 0.5), c + vec2(-1.5, 3.8), c + vec2(4.5, -3.8)], Stroke::new(1.8, color)));
-}
-
-fn menu_separator(ui: &mut Ui, c: &Colors) {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SEP_H), Sense::hover());
-    ui.painter().line_segment([pos2(rect.left() + 6.0, rect.center().y), pos2(rect.right() - 6.0, rect.center().y)], Stroke::new(1.0, c.line));
 }
 
 // ═════════════════════════════ préférences ═════════════════════════════
@@ -653,17 +478,6 @@ fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
     });
 }
 
-#[cfg(unix)]
-fn is_socket_alive(path: &Path) -> bool {
-    std::os::unix::net::UnixStream::connect(path).is_ok()
-}
-
-#[cfg(windows)]
-fn is_socket_alive(path: &Path) -> bool {
-    // À adapter selon le transport IPC Windows (ex. Named Pipe ou chemin accessible).
-    std::fs::OpenOptions::new().read(true).write(true).open(path).is_ok()
-}
-
 fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset_confirm: &mut bool, ipc_alive: &mut (Instant, bool)) {
     section_title(ui, c, "Fichier de configuration");
     card(ui, c, |ui| {
@@ -690,7 +504,16 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
     section_title(ui, c, "Contrôle à distance (CLI / MCP)");
     card(ui, c, |ui| {
         if ipc_alive.0.elapsed() > Duration::from_secs(1) {
-            *ipc_alive = (Instant::now(), env.socket_path.as_deref().is_some_and(is_socket_alive));
+            let alive = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::net::UnixStream;
+                    env.socket_path.as_ref().is_some_and(|p| UnixStream::connect(p).is_ok())
+                }
+                #[cfg(not(unix))]
+                false
+            };
+            *ipc_alive = (Instant::now(), alive);
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
         row(ui, c, "Socket JSON-RPC", None, |ui| {

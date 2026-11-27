@@ -39,7 +39,7 @@ impl Launcher {
             .into_iter()
             .filter(|e| !e.no_display)
             .map(|e| {
-                let hay = format!("{} {} {}", e.name, e.generic_name.as_deref().unwrap_or(""), e.id.trim_end_matches(".desktop").trim_end_matches(".lnk")).to_lowercase();
+                let hay = format!("{} {} {}", e.name, e.generic_name.as_deref().unwrap_or(""), e.id.trim_end_matches(".desktop")).to_lowercase();
                 (hay, e)
             })
             .collect();
