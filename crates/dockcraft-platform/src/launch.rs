@@ -31,6 +31,11 @@ pub fn open_path(path: &Path) -> io::Result<()> {
     spawn_detached(&["xdg-open".to_owned(), path.to_string_lossy().into_owned()])
 }
 
+/// Ouvre la corbeille dans le gestionnaire de fichiers (même fonction sous Windows : `win32::launch::open_trash`).
+pub fn open_trash() -> io::Result<()> {
+    spawn_detached(&["xdg-open".to_owned(), "trash:///".to_owned()])
+}
+
 pub fn spawn_detached(argv: &[String]) -> io::Result<()> {
     let (prog, args) = argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "commande vide"))?;
     let mut child = Command::new(prog)

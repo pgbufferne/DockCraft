@@ -279,7 +279,7 @@ impl MenuSession {
         if focused_any {
             self.had_focus = true;
             self.last_focus = now;
-        } else if self.had_focus && now.duration_since(self.last_focus) > Duration::from_millis(250) && self.opened.elapsed() > Duration::from_millis(300) {
+        } else if self.had_focus && now.duration_since(self.last_focus) > Duration::from_millis(50) && self.opened.elapsed() > Duration::from_millis(300) {
             outcome.close = true;
         }
         if outcome.close {

@@ -10,14 +10,13 @@ use std::{
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
 
 use dockcraft_core::{
     Config, DockPosition, HideMode, ThemeMode,
     config::{ICON_SIZE_RANGE, MAGNIFICATION_RANGE, MAX_RECENT_APPS, OPACITY_RANGE, REVEAL_DELAY_RANGE},
+    ipc::Command,
 };
-use dockcraft_platform::launch;
+use dockcraft_platform::{ipc_transport, launch};
 use egui::{Align, Color32, CornerRadius, FontId, Layout, Margin, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 // ───────────────────────────── couleurs ─────────────────────────────
@@ -504,15 +503,8 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
     section_title(ui, c, "Contrôle à distance (CLI / MCP)");
     card(ui, c, |ui| {
         if ipc_alive.0.elapsed() > Duration::from_secs(1) {
-            let alive = {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::net::UnixStream;
-                    env.socket_path.as_ref().is_some_and(|p| UnixStream::connect(p).is_ok())
-                }
-                #[cfg(not(unix))]
-                false
-            };
+            // Une vraie requête `dock.state` : fonctionne pareil avec un socket Unix ou un named pipe.
+            let alive = env.socket_path.as_ref().is_some_and(|p| ipc_transport::request(p, &Command::State, Duration::from_millis(300)).is_ok());
             *ipc_alive = (Instant::now(), alive);
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }

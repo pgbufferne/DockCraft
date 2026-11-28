@@ -242,7 +242,7 @@ pub mod transport {
     }
 
     fn serve_connection<H: Handler>(stream: UnixStream, handler: &H) {
-        let Ok(mut writer) = stream.try_clone() else { return };
+        let Ok(writer) = stream.try_clone() else { return };
         serve_lines(BufReader::new(stream), writer, handler);
     }
 

@@ -62,7 +62,6 @@ fn drain_client_messages(c: &RustConnection, window: Duration) -> Vec<(Atom, [u3
 
 #[test]
 fn dock_properties_window_tracking_and_commands() {
-    let _ = (stringify!(dock_properties_window_tracking_and_commands),);
     if std::env::var_os("DISPLAY").is_none() {
         eprintln!("DISPLAY absent : test ignoré");
         return;
@@ -79,7 +78,7 @@ fn dock_properties_window_tracking_and_commands() {
         return;
     }
 
-    let dir = std::env::temp_dir().join(format!("craftdock-x11-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("dockcraft-x11-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("firefox.desktop"), "[Desktop Entry]\nType=Application\nName=Firefox\nExec=firefox %u\nIcon=firefox\nStartupWMClass=firefox\n").unwrap();
     let backend = X11Backend::connect(Arc::new(AppIndex::from_dirs(vec![dir.clone()]))).unwrap();

@@ -19,13 +19,11 @@ use std::{
 use dockcraft_core::{
     AppCatalog, Config, ConfigEvent, ConfigStore, DockItem, DockLayout, DockModel, DockPosition, HideMode, ItemKind, PxRect, ThemeMode,
     config::RenderBackend,
-    ipc::{Command, RpcError},
+    ipc::{Command, Handler, RpcError},
     magnify::{self, MagnifyParams, StripItem},
     model::Slot,
 };
-#[cfg(unix)]
-use dockcraft_core::ipc::transport;
-use dockcraft_platform::{AppIndex, BackendError, BackendEvent, DesktopBackend, MonitorInfo, ScreenInfo, StrutReservation, WakeFn, launch};
+use dockcraft_platform::{AppIndex, BackendError, BackendEvent, DesktopBackend, MonitorInfo, ScreenInfo, StrutReservation, WakeFn, ipc_transport, launch};
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
@@ -153,8 +151,7 @@ impl IpcHandler {
     }
 }
 
-#[cfg(unix)]
-impl transport::Handler for IpcHandler {
+impl Handler for IpcHandler {
     fn handle(&self, cmd: Command) -> Result<Value, RpcError> {
         match &cmd {
             Command::State => return Ok(self.state()),
@@ -259,8 +256,8 @@ impl DockApp {
         let (ctx_tx, cmd_rx) = mpsc::channel();
         if let Some(path) = &socket_path {
             let handler = Arc::new(IpcHandler { model: Arc::clone(&model), index: Arc::clone(&index), tx: Mutex::new(ctx_tx), ctx: ctx.clone(), diag: Arc::clone(&diag) });
-            #[cfg(unix)]
-            transport::serve(path, handler)?;
+            // Socket Unix ou named pipe selon la plateforme : même appel (`dockcraft_platform::ipc_transport`).
+            ipc_transport::serve(path, handler)?;
             tracing::info!("IPC à l'écoute sur {}", path.display());
         }
 
@@ -405,7 +402,7 @@ impl DockApp {
 
     // ── fenêtre native ──────────────────────────────────────────────────────
 
-    /// Récupère l'identifiant X11 de la fenêtre créée par winit, une seule fois.
+    /// Récupère l'identifiant natif de la fenêtre créée par winit (XID sous X11, HWND sous Windows), une seule fois.
     fn bind_native_window(&mut self, frame: &eframe::Frame) {
         if self.native.is_some() {
             return;
@@ -413,6 +410,8 @@ impl DockApp {
         let id = frame.window_handle().ok().and_then(|h| match h.as_raw() {
             RawWindowHandle::Xcb(h) => Some(u64::from(h.window.get())),
             RawWindowHandle::Xlib(h) => Some(u64::from(h.window)),
+            // Le backend Windows reconstruit le HWND par `id as usize` (cf. `win32::hwnd_of`).
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get() as usize as u64),
             _ => None,
         });
         if let Some(id) = id {
@@ -766,7 +765,7 @@ impl DockApp {
                 self.edit_config(ctx, |c| c.stacks.retain(|s| format!("stack:{}", s.path) != key));
                 self.flush_config();
             }
-            MenuCommand::OpenTrash => warn("ouverture de la corbeille", launch::spawn_detached(&["xdg-open".into(), "trash:///".into()]).map_err(|e| e.to_string())),
+            MenuCommand::OpenTrash => warn("ouverture de la corbeille", launch::open_trash().map_err(|e| e.to_string())),
             MenuCommand::EmptyTrash => {
                 // Peut être long (gros fichiers) : hors du thread UI ; l'icône est réévaluée ensuite.
                 let (ctx, flag) = (ctx.clone(), Arc::clone(&self.trash_refresh));
@@ -825,7 +824,7 @@ impl DockApp {
                 target.map_or(Ok(()), |w| self.backend.activate_window(w).map_err(|e| e.to_string()))
             }
             ItemKind::Stack => item.folder.as_deref().map_or(Ok(()), |p| launch::open_path(p).map_err(|e| e.to_string())),
-            ItemKind::Trash => launch::spawn_detached(&["xdg-open".into(), "trash:///".into()]).map_err(|e| e.to_string()),
+            ItemKind::Trash => launch::open_trash().map_err(|e| e.to_string()),
         };
         if let Err(e) = result {
             tracing::warn!("action sur « {} »: {e}", item.label);
