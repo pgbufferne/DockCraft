@@ -1,6 +1,6 @@
 //! Fenêtres de premier niveau : `EnumWindows` + filtre « façon Alt-Tab ».
 
-use std::{ffi::c_void, mem::size_of, path::Path};
+use std::{ffi::c_void, mem::size_of, path::Path, sync::OnceLock};
 
 use dockcraft_core::{WindowId, WindowInfo};
 use windows::{
@@ -83,6 +83,13 @@ fn process_exe(pid: u32) -> Option<String> {
     }
 }
 
+/// Chemin de notre propre exécutable : toute fenêtre d'un processus `dockcraft` (même autre que le nôtre,
+/// ex. un panneau de menu lancé à part) est exclue du Dock.
+fn own_exe() -> Option<&'static str> {
+    static EXE: OnceLock<Option<String>> = OnceLock::new();
+    EXE.get_or_init(|| std::env::current_exe().ok().map(|p| p.to_string_lossy().into_owned())).as_deref()
+}
+
 /// `None` pour les fenêtres qui n'ont pas leur place dans un Dock : invisibles, « cloaked » (autre
 /// bureau virtuel, application UWP suspendue), fenêtres outil, fenêtres possédées, sans titre,
 /// ou appartenant à DockCraft lui-même.
@@ -113,6 +120,9 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
         // Application : par le chemin de l'exécutable (cible d'un raccourci du menu Démarrer). La « classe »
         // (nom de l'exécutable sans extension, ex. `firefox`) regroupe les fenêtres des programmes inconnus.
         let exe = process_exe(pid);
+        if exe.as_deref().zip(own_exe()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) {
+            return None;
+        }
         let app_id = exe.as_deref().and_then(|p| catalog.resolve_exe(Path::new(p))).map(|e| e.id.clone());
         let wm_class = exe.as_deref().and_then(|p| Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()));
         Some(WindowInfo {

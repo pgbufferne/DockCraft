@@ -46,10 +46,7 @@ pub mod desktop_entry {
 }
 
 #[cfg(windows)]
-pub mod trash {
-    pub fn is_empty() -> bool { true }
-    pub fn empty() -> Result<(), String> { Ok(()) }
-}
+pub use win32::trash;
 
 /// Choisit le backend selon la session : Wayland natif si `WAYLAND_DISPLAY` est défini
 /// *sans* `DISPLAY`, sinon X11 (y compris XWayland).

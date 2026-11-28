@@ -31,6 +31,7 @@ mod screen;
 pub mod shell_icons;
 mod shortcut;
 mod toplevel;
+pub mod trash;
 
 pub use catalog::{APP_ID_SUFFIX, AppAction, AppEntry, WindowsCatalog};
 
@@ -49,8 +50,10 @@ use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute},
     UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindow, PostMessageW, SW_MINIMIZE, SW_RESTORE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_SYSMENU, WS_THICKFRAME,
+        GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WS_BORDER, WS_CAPTION,
+        WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     },
 };
 use windows::Win32::Foundation::{LPARAM, WPARAM};
@@ -71,6 +74,13 @@ const DWMWA_BORDER_COLOR: i32 = 34;
 const DWMNCRP_DISABLED: u32 = 1;
 const DWMWCP_DONOTROUND: u32 = 1;
 const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+
+/// Éléments de cadre retirés : plus de titre, bordure, bouton système, réduire/agrandir.
+const FRAME_STYLES: u32 = WS_THICKFRAME.0 | WS_CAPTION.0 | WS_BORDER.0 | WS_DLGFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
+/// Styles étendus retirés : `WS_EX_APPWINDOW` (winit le pose, et il l'emporte sur `TOOLWINDOW`) et tous les bords.
+const EX_REMOVED: u32 = WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_DLGMODALFRAME.0 | WS_EX_STATICEDGE.0;
+/// Absent d'Alt-Tab et de la barre des tâches, ne prend jamais le focus.
+const EX_ADDED: u32 = WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
 
 /// Diagnostic : `DOCKCRAFT_WIN32_DISABLE=style,passthrough,appbar` désactive ces parties du backend
 /// (styles de fenêtre / transparence aux clics / réservation d'espace) pour isoler un problème d'affichage.
@@ -115,11 +125,13 @@ pub(crate) struct Inner {
     /// Zone cliquable courante (fenêtre, rectangles relatifs à la fenêtre).
     input: input::Shared,
     input_thread_started: AtomicBool,
+    /// Dernière région appliquée par `SetWindowRgn` (évite de la réappliquer à l'identique).
+    region: Mutex<Option<(u64, Option<Vec<PxRect>>)>>,
 }
 
 impl Inner {
     fn new(index: Arc<WindowsCatalog>) -> Self {
-        Self { index, seen: Mutex::default(), appbar: Mutex::default(), input: Shared::default(), input_thread_started: AtomicBool::new(false) }
+        Self { index, seen: Mutex::default(), appbar: Mutex::default(), input: Shared::default(), input_thread_started: AtomicBool::new(false), region: Mutex::default() }
     }
 }
 
@@ -169,14 +181,22 @@ impl DesktopBackend for WindowsBackend {
         let h = hwnd(window);
         // SAFETY : `h` est la fenêtre du Dock, créée par winit dans ce processus.
         unsafe {
-            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
-            SetWindowLongPtrW(h, GWL_EXSTYLE, ex | (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize);
+            let ex_old = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
+            let ex_new = (ex_old & !EX_REMOVED) | EX_ADDED;
 
-            // Plus aucun élément de cadre : winit laisse `WS_THICKFRAME` aux fenêtres redimensionnables, et
-            // Windows 11 y dessine alors une bordure grise fine, des coins arrondis et une ombre.
-            let frame = WS_THICKFRAME.0 | WS_CAPTION.0 | WS_BORDER.0 | WS_DLGFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
-            let style = GetWindowLongPtrW(h, GWL_STYLE);
-            SetWindowLongPtrW(h, GWL_STYLE, style & !(frame as isize));
+            // Le shell ne met à jour la barre des tâches / Alt-Tab qu'après un hide/show quand
+            // `WS_EX_TOOLWINDOW` / `WS_EX_APPWINDOW` changent sur une fenêtre déjà visible.
+            let hidden = IsWindowVisible(h).as_bool() && ex_new != ex_old;
+            if hidden {
+                let _ = ShowWindow(h, SW_HIDE);
+            }
+
+            // Lu après le hide : `WS_VISIBLE` ne doit pas être réécrit à la main.
+            let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            let style_new = (style & !FRAME_STYLES) | WS_POPUP.0;
+            SetWindowLongPtrW(h, GWL_STYLE, style_new as isize);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, ex_new as isize);
+
             let dwm = |attribute: i32, value: u32| {
                 // Windows 10 ignore les attributs qu'il ne connaît pas (coins, bordure) : l'échec est sans conséquence.
                 let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(attribute), &value as *const u32 as *const c_void, size_of::<u32>() as u32);
@@ -185,7 +205,11 @@ impl DesktopBackend for WindowsBackend {
             dwm(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
             dwm(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED);
 
-            SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED)?;
+            let pos = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            if hidden {
+                let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
+            }
+            pos?;
         }
         Ok(())
     }

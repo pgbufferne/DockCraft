@@ -51,25 +51,28 @@ fn mode() -> Mode {
 }
 
 /// `SetWindowRgn` : seule l'union des rectangles (relatifs à la fenêtre) existe pour le système ; `None` rend la fenêtre entière.
-fn set_region(window: u64, rects: Option<&[PxRect]>) {
+fn set_region(window: u64, rects: Option<&[PxRect]>) -> bool {
     let h = hwnd(window);
     // SAFETY : les régions créées ici sont soit données au système (qui les possède alors), soit supprimées.
     unsafe {
         let rgn = rects.map(|rects| {
             let mut acc = CreateRectRgn(0, 0, 0, 0);
-            for r in rects {
+            for r in rects.iter().filter(|r| r.w > 0 && r.h > 0) {
                 let one = CreateRectRgn(r.x, r.y, r.right(), r.bottom());
                 CombineRgn(Some(acc), Some(acc), Some(one), RGN_OR);
                 let _ = DeleteObject(HGDIOBJ(one.0));
             }
             acc
         });
-        if SetWindowRgn(h, rgn, true) == 0 {
+        // `None` = `SetWindowRgn(hwnd, None, true)` : la fenêtre entière redevient cliquable.
+        let ok = SetWindowRgn(h, rgn, true) != 0;
+        if !ok {
             if let Some(r) = rgn {
                 let _ = DeleteObject(HGDIOBJ(r.0));
             }
             tracing::debug!("SetWindowRgn refusé");
         }
+        ok
     }
 }
 
@@ -136,7 +139,13 @@ impl Inner {
         }
         match mode() {
             Mode::Off => {}
-            Mode::Region => set_region(window, region),
+            Mode::Region => {
+                let next = (window, region.map(<[PxRect]>::to_vec));
+                let mut last = lock(&self.region);
+                if last.as_ref() != Some(&next) && set_region(window, region) {
+                    *last = Some(next);
+                }
+            }
             Mode::Layered => {
                 *lock(&self.input) = region.map(|r| (window, r.to_vec()));
                 if region.is_none() {
