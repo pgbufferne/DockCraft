@@ -2,7 +2,7 @@
 //!
 //! | Besoin du Dock                | Implémentation                                              | Fichier       |
 //! |-------------------------------|-------------------------------------------------------------|---------------|
-//! | Fenêtre « outil », au-dessus  | `WS_EX_TOOLWINDOW \| WS_EX_NOACTIVATE`, `HWND_TOPMOST`       | `mod.rs`      |
+//! | Fenêtre « outil », au-dessus  | `WS_EX_TOOLWINDOW`, `HWND_TOPMOST`                           | `mod.rs`      |
 //! | Réserver l'espace (≈ struts)  | AppBar : `SHAppBarMessage(ABM_NEW / QUERYPOS / SETPOS)`      | `appbar.rs`   |
 //! | Zone cliquable                | passage « transparent aux clics » selon la position du curseur | `input.rs`  |
 //! | Liste des fenêtres            | `EnumWindows` + filtre type Alt-Tab (visible, non « cloaked »…) | `toplevel.rs` |
@@ -78,9 +78,10 @@ const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
 /// Éléments de cadre retirés : plus de titre, bordure, bouton système, réduire/agrandir.
 const FRAME_STYLES: u32 = WS_THICKFRAME.0 | WS_CAPTION.0 | WS_BORDER.0 | WS_DLGFRAME.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0;
 /// Styles étendus retirés : `WS_EX_APPWINDOW` (winit le pose, et il l'emporte sur `TOOLWINDOW`) et tous les bords.
-const EX_REMOVED: u32 = WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_DLGMODALFRAME.0 | WS_EX_STATICEDGE.0;
-/// Absent d'Alt-Tab et de la barre des tâches, ne prend jamais le focus.
-const EX_ADDED: u32 = WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0;
+const EX_REMOVED: u32 = WS_EX_APPWINDOW.0 | WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_DLGMODALFRAME.0 | WS_EX_STATICEDGE.0 | WS_EX_NOACTIVATE.0;
+/// Absent d'Alt-Tab et de la barre des tâches. Le Dock reste activable (pas de `WS_EX_NOACTIVATE`) : un clic sur
+/// lui retire le focus aux menus ouverts, qui se ferment alors (sinon un 2e clic les rouvrait).
+const EX_ADDED: u32 = WS_EX_TOOLWINDOW.0;
 
 /// Diagnostic : `DOCKCRAFT_WIN32_DISABLE=style,passthrough,appbar` désactive ces parties du backend
 /// (styles de fenêtre / transparence aux clics / réservation d'espace) pour isoler un problème d'affichage.
@@ -172,8 +173,7 @@ impl DesktopBackend for WindowsBackend {
         screen::screen_info()
     }
 
-    /// Fenêtre « outil » (absente de la barre des tâches et d'Alt-Tab), qui ne vole pas le focus,
-    /// toujours au-dessus.
+    /// Fenêtre « outil » (absente de la barre des tâches et d'Alt-Tab), toujours au-dessus.
     fn setup_dock_window(&self, window: NativeWindowId, _edge: DockPosition) -> Result<()> {
         if disabled("style") {
             return Ok(());

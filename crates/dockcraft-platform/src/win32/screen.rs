@@ -48,6 +48,16 @@ pub(super) fn screen_info() -> Result<ScreenInfo> {
     Ok(ScreenInfo { size, monitors })
 }
 
+/// Zone de travail (moniteur moins barre des tâches et AppBars) du moniteur qui porte la fenêtre.
+pub(super) fn work_rect_of(hwnd: windows::Win32::Foundation::HWND) -> Option<RECT> {
+    // SAFETY : appels Win32 sur des valeurs ; `mi` est valide pour l'écriture.
+    unsafe {
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(mon, &mut mi).as_bool().then_some(mi.rcWork)
+    }
+}
+
 /// Rectangle du moniteur qui porte (ou est le plus proche de) la fenêtre.
 pub(super) fn monitor_rect_of(hwnd: windows::Win32::Foundation::HWND) -> Option<RECT> {
     // SAFETY : appels Win32 sur des valeurs ; `mi` est valide pour l'écriture.

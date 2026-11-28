@@ -17,8 +17,10 @@ use dockcraft_core::AppCatalog;
 
 use super::shortcut::{self, ComGuard};
 
-/// Suffixe des identifiants d'application sous Windows.
-pub const APP_ID_SUFFIX: &str = ".lnk";
+/// Suffixe des identifiants d'application sous Windows. Il se termine par `.desktop` : le cœur de DockCraft
+/// ajoute ce suffixe à tout identifiant qui ne l'a pas (`Firefox.lnk` → `Firefox.lnk.desktop`) ; un identifiant
+/// qui l'a déjà reste identique, donc l'épinglage et le rattachement des fenêtres comparent la même chaîne.
+pub const APP_ID_SUFFIX: &str = ".lnk.desktop";
 
 /// Programmes « hôtes » : leur exécutable ne désigne pas une application précise.
 const HOSTS: [&str; 4] = ["explorer", "msiexec", "rundll32", "applicationframehost"];
@@ -55,13 +57,12 @@ pub fn start_menu_dirs() -> Vec<PathBuf> {
 
 /// Clé de recherche d'un identifiant : minuscules, sans suffixe `.lnk` / `.desktop` / `.exe`.
 pub(crate) fn key(id: &str) -> String {
-    let lc = id.trim().to_lowercase();
-    for suffix in [".lnk", ".desktop", ".exe"] {
-        if let Some(stem) = lc.strip_suffix(suffix) {
-            return stem.to_owned();
-        }
+    let mut k = id.trim().to_lowercase();
+    // Plusieurs suffixes peuvent se cumuler (`firefox.lnk.desktop`) : on les retire tous.
+    while let Some(stem) = [".desktop", ".lnk", ".exe"].iter().find_map(|s| k.strip_suffix(s)) {
+        k = stem.to_owned();
     }
-    lc
+    k
 }
 
 fn path_key(p: &Path) -> String {
@@ -367,6 +368,7 @@ mod tests {
         assert_eq!(key("Mozilla Firefox.lnk"), "mozilla firefox");
         assert_eq!(key("firefox.desktop"), "firefox");
         assert_eq!(key("Firefox"), "firefox");
+        assert_eq!(key("Firefox.lnk.desktop"), "firefox");
     }
 
     #[test]
@@ -380,7 +382,7 @@ mod tests {
         assert_eq!(cat.resolve_exe(Path::new(r"C:\x\Firefox.exe")).unwrap().name, "Firefox");
         assert!(cat.resolve_exe(Path::new(r"C:\Windows\explorer.exe")).is_none(), "hôte : jamais rattaché par l'exécutable");
         assert!(cat.get("firefox.desktop").is_some());
-        assert_eq!(cat.get("firefox.lnk").unwrap().id, "Firefox.lnk");
+        assert_eq!(cat.get("firefox.lnk").unwrap().id, "Firefox.lnk.desktop");
     }
 
     #[test]

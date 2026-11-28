@@ -140,6 +140,7 @@ impl Inner {
         match mode() {
             Mode::Off => {}
             Mode::Region => {
+                tracing::debug!("zone cliquable (SetWindowRgn) : fenêtre {window:#x}, rectangles {region:?}");
                 let next = (window, region.map(<[PxRect]>::to_vec));
                 let mut last = lock(&self.region);
                 if last.as_ref() != Some(&next) && set_region(window, region) {

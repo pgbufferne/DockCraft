@@ -73,6 +73,10 @@ impl Inner {
         };
 
         if *registered != Some(id_of(h)) {
+            // Fenêtre recréée par l'UI : l'ancienne AppBar garderait sa bande réservée si on ne la retirait pas.
+            if let Some(old) = registered.take() {
+                remove(hwnd(old));
+            }
             let mut d = data(h, edge, RECT::default());
             // SAFETY : `d` est valide pendant l'appel.
             if unsafe { SHAppBarMessage(ABM_NEW, &mut d) } == 0 {
@@ -80,6 +84,11 @@ impl Inner {
             }
             *registered = Some(id_of(h));
         }
+
+        tracing::debug!(
+            "AppBar : bord {edge}, épaisseur {thickness}px, moniteur ({},{})-({},{}), strut reçu {strut:?}",
+            mon.left, mon.top, mon.right, mon.bottom
+        );
 
         // Bande demandée le long du bord du moniteur…
         let mut rc = mon;
@@ -89,19 +98,33 @@ impl Inner {
             ABE_TOP => rc.bottom = rc.top + thickness,
             _ => rc.top = rc.bottom - thickness,
         }
-        let mut d = data(h, edge, rc);
-        // …ajustée par le shell (barre des tâches, autres AppBars)…
-        // SAFETY : `d` est valide pendant les deux appels.
-        unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut d) };
-        // … puis l'épaisseur est rétablie (QUERYPOS peut avoir déplacé le bord intérieur) et validée.
-        match edge {
-            ABE_LEFT => d.rc.right = d.rc.left + thickness,
-            ABE_RIGHT => d.rc.left = d.rc.right - thickness,
-            ABE_TOP => d.rc.bottom = d.rc.top + thickness,
-            _ => d.rc.top = d.rc.bottom - thickness,
+
+        // `ABM_QUERYPOS` décale la bande pour ne pas recouvrir la barre des tâches Windows (ou une autre
+        // AppBar) : le Dock serait alors réservé *au-dessus* de la barre des tâches alors que l'UI le
+        // dessine au ras du moniteur, d'où un grand vide sous les fenêtres maximisées. On ne s'en sert
+        // donc que pour le diagnostic et on valide la bande exacte (celle que l'UI dessine).
+        let mut probe = data(h, edge, rc);
+        // SAFETY : `probe` est valide pendant l'appel.
+        unsafe { SHAppBarMessage(ABM_QUERYPOS, &mut probe) };
+        if probe.rc != rc {
+            tracing::debug!(
+                "AppBar : le shell proposait ({},{})-({},{}) au lieu de ({},{})-({},{}) (barre des tâches ?) ; bande exacte conservée",
+                probe.rc.left, probe.rc.top, probe.rc.right, probe.rc.bottom, rc.left, rc.top, rc.right, rc.bottom
+            );
         }
-        // SAFETY : idem.
+
+        let mut d = data(h, edge, rc);
+        // SAFETY : `d` est valide pendant l'appel.
         unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+
+        // Ce que le shell réserve réellement (zone de travail) : à comparer à la hauteur visible du Dock.
+        if let Some(work) = screen::work_rect_of(h) {
+            tracing::debug!(
+                "AppBar : zone de travail ({},{})-({},{}) ; réservé par le shell : haut {}px, bas {}px, gauche {}px, droite {}px",
+                work.left, work.top, work.right, work.bottom,
+                work.top - mon.top, mon.bottom - work.bottom, work.left - mon.left, mon.right - work.right
+            );
+        }
         Ok(())
     }
 }
