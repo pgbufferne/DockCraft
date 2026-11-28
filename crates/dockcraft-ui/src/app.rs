@@ -217,6 +217,8 @@ struct DockApp {
     intensity: f32,
     last_pointer_seen: bool,
     last_cursor_main: f32,
+    scroll_offset: f32,
+    max_dock_items: Option<usize>,
     last_tick: Instant,
     hovered: Option<DockItem>,
     /// app_id → (début, arrêt dès que l'application a une fenêtre)
@@ -301,6 +303,8 @@ impl DockApp {
             intensity: 0.0,
             last_pointer_seen: false,
             last_cursor_main: 0.0,
+            scroll_offset: 0.0,
+            max_dock_items: None,
             last_tick: Instant::now(),
             hovered: None,
             bounce: HashMap::new(),
@@ -652,10 +656,23 @@ impl DockApp {
                 let pinned = item.app_id.as_ref().is_some_and(|a| model.pinned.contains(a));
                 menu_builders::app_menu_items(&AppMenuData { app_id: item.app_id.clone(), windows, actions, pinned }, &self.cfg)
             }
-            ItemKind::Minimized => match item.windows.first() {
-                Some(w) => menu_builders::minimized_menu_items(*w, &self.cfg),
-                None => menu_builders::dock_global_menu_items(&self.cfg),
-            },
+           ItemKind::Minimized => {
+                if item.windows.len() > 1 {
+                    let model = self.model();
+                    let windows = item
+                        .windows
+                        .iter()
+                        .filter_map(|id| model.windows.iter().find(|w| w.id == *id))
+                        .map(|w| WindowEntry { id: w.id, title: w.title.clone(), minimized: w.minimized, active: model.active == Some(w.id) })
+                        .collect();
+                    menu_builders::app_menu_items(&AppMenuData { app_id: None, windows, actions: vec![], pinned: false }, &self.cfg)
+                } else {
+                    match item.windows.first() {
+                        Some(w) => menu_builders::minimized_menu_items(*w, &self.cfg),
+                        None => menu_builders::dock_global_menu_items(&self.cfg),
+                    }
+                }
+            }
             ItemKind::Stack => menu_builders::stack_menu_items(item.key.clone(), item.folder.clone(), &self.cfg),
             ItemKind::Trash => menu_builders::trash_menu_items(dockcraft_platform::trash::is_empty(), &self.cfg),
         }
@@ -823,6 +840,8 @@ impl DockApp {
                 let target = self.model().next_window(&item.windows);
                 target.map_or(Ok(()), |w| self.backend.activate_window(w).map_err(|e| e.to_string()))
             }
+
+
             ItemKind::Stack => item.folder.as_deref().map_or(Ok(()), |p| launch::open_path(p).map_err(|e| e.to_string())),
             ItemKind::Trash => launch::open_trash().map_err(|e| e.to_string()),
         };
@@ -886,22 +905,49 @@ impl DockApp {
         let layout = std::mem::take(&mut self.layout);
         let slots = layout.slots(self.cfg.dock.strict_zones);
 
-        // 1. Bande non agrandie, centrée sur le moniteur.
-        let strip: Vec<StripItem> = slots
+         // 1. Calcul adaptatif de la taille (palier 1 : regroupement Zone 3 ; palier 2 : réduction jusqu'à 24 px ; palier 3 : défilement molette).
+        const MIN_ICON_SIZE: f32 = 24.0;
+        let avail_len = (base.main_len() - 2.0 * m.margin - m.grow).max(64.0);
+        let cap = ((avail_len - 2.0 * m.pad) / (m.icon + m.gap)).floor().max(4.0) as usize;
+        if self.max_dock_items != Some(cap) {
+            self.max_dock_items = Some(cap);
+            self.layout_dirty = true;
+        }
+
+        let raw_strip: Vec<StripItem> = slots
             .iter()
             .map(|s| match s {
                 Slot::Item(_) => StripItem { size: m.icon, gap_after: m.gap },
                 Slot::Separator => StripItem { size: 1.0, gap_after: m.gap },
             })
             .collect();
+        let raw_shelf_len = magnify::unmagnified_length(&raw_strip) + 2.0 * m.pad;
+        let min_scale = (MIN_ICON_SIZE / m.icon.max(MIN_ICON_SIZE)).min(1.0);
+        let fit_scale = if raw_shelf_len > avail_len { (avail_len / raw_shelf_len).clamp(min_scale, 1.0) } else { 1.0 };
+
+        let eff_icon = m.icon * fit_scale;
+        let eff_gap = m.gap * fit_scale;
+        let eff_pad = m.pad * fit_scale;
+        let eff_shelf = eff_icon + 2.0 * eff_pad;
+        let eff_grow = if self.cfg.dock.magnification_enabled { eff_icon * (self.cfg.dock.magnification_scale - 1.0) } else { 0.0 };
+
+        let strip: Vec<StripItem> = slots
+            .iter()
+            .map(|s| match s {
+                Slot::Item(_) => StripItem { size: eff_icon, gap_after: eff_gap },
+                Slot::Separator => StripItem { size: 1.0, gap_after: eff_gap },
+            })
+            .collect();
         let length = magnify::unmagnified_length(&strip);
-        let origin = self.strip_center(ppp, &base) - length / 2.0;
-        self.strip_extent = (origin - m.pad, origin + length + m.pad);
-        // Taille du contenu modifiée (changement d'écran, d'échelle…) : on re-mesure la fenêtre.
+        let max_scroll = ((length + 2.0 * eff_pad) - avail_len).max(0.0);
+        if max_scroll == 0.0 {
+            self.scroll_offset = 0.0;
+        }
         if (ui.max_rect().size() - self.content).length() > 0.5 {
             self.content = ui.max_rect().size();
             self.geom_polls = self.geom_polls.max(15);
         }
+
 
         // 2. Horloge et zone du curseur.
         let now = Instant::now();
@@ -956,25 +1002,39 @@ impl DockApp {
             self.intensity = target;
         }
 
+        // Défilement fluide à la molette si le plancher de 24 px est atteint et que la barre déborde encore.
+        if max_scroll > 0.0 && inside.is_some() {
+            let wheel = ctx.input(|i| i.smooth_scroll_delta.y + i.smooth_scroll_delta.x);
+            if wheel.abs() > 0.0 {
+                self.scroll_offset = (self.scroll_offset + wheel).clamp(-max_scroll / 2.0, max_scroll / 2.0);
+            }
+        }
+        let origin = self.strip_center(ppp, &base) - length / 2.0 + self.scroll_offset;
+        self.strip_extent = (origin - eff_pad, origin + length + eff_pad);
+
         // 5. Magnification gaussienne.
         let params = MagnifyParams {
             max_scale: if self.cfg.dock.magnification_enabled { self.cfg.dock.magnification_scale } else { 1.0 },
-            sigma: self.cfg.dock.magnification_sigma * (m.icon + m.gap),
+            sigma: self.cfg.dock.magnification_sigma * (eff_icon + eff_gap),
             intensity: self.intensity,
         };
         let cursor = (self.intensity > 0.0).then_some(self.last_cursor_main);
         let strip_layout = magnify::layout_strip(&strip, origin, cursor, &params);
 
-        // 6. Socle « verre ».
-        let shelf = fr.rect((strip_layout.start - m.pad, strip_layout.end + m.pad), (m.margin, m.margin + m.shelf));
+        // 6. Socle « verre » (borné à l'écran en cas de défilement).
+        let (vis_start, vis_end) = if max_scroll > 0.0 {
+            (m.margin, base.main_len() - m.margin)
+        } else {
+            (strip_layout.start - eff_pad, strip_layout.end + eff_pad)
+        };
+        let shelf = fr.rect((vis_start, vis_end), (m.margin, m.margin + eff_shelf));
         let painter = ui.painter();
-        let radius = CornerRadius::from(self.cfg.dock.corner_radius);
+        let radius = CornerRadius::from(self.cfg.dock.corner_radius * fit_scale.max(0.75));
         painter.rect(shelf, radius, pal.shelf_fill, Stroke::new(stroke_w, pal.shelf_border), StrokeKind::Inside);
         painter.rect_stroke(shelf.shrink(stroke_w * 2.0), radius, Stroke::new(stroke_w, pal.shelf_highlight), StrokeKind::Inside);
 
-        // 7. Fond du Dock : reçoit le clic droit (marges, socle). Créé *avant* les icônes : celles-ci,
-        //    ajoutées ensuite, sont au-dessus et captent leurs propres clics.
-        let bg_rect = fr.rect((strip_layout.start - m.pad - m.gap, strip_layout.end + m.pad + m.gap), (0.0, m.margin + m.shelf));
+        // 7. Fond du Dock : reçoit le clic droit (marges, socle).
+        let bg_rect = fr.rect(((vis_start - eff_gap).max(0.0), (vis_end + eff_gap).min(base.main_len())), (0.0, m.margin + eff_shelf));
         let bg = ui.interact(bg_rect, ui.scope_id().with("dock-bg"), Sense::click());
         let mut menu_request: Option<(MenuTarget, egui::Pos2)> = bg.secondary_clicked().then(|| bg.interact_pointer_pos()).flatten().map(|p| (MenuTarget::Global, p));
 
@@ -1098,8 +1158,8 @@ impl DockApp {
         }
 
         // 10. Région cliquable : le reste de la fenêtre (transparent) laisse passer les clics.
-        let reach_out = if self.intensity > 0.01 || inside.is_some() { m.margin + m.shelf + m.grow + m.icon * 0.5 } else { m.margin + m.shelf };
-        let region = fr.rect((strip_layout.start - m.pad - 4.0, strip_layout.end + m.pad + 4.0), (0.0, reach_out + fr.offset));
+        let reach_out = if self.intensity > 0.01 || inside.is_some() { m.margin + eff_shelf + eff_grow + eff_icon * 0.5 } else { m.margin + eff_shelf };
+        let region = fr.rect(((vis_start - 4.0).max(0.0), (vis_end + 4.0).min(base.main_len())), (0.0, reach_out + fr.offset));
         self.update_input_region(region, ppp);
 
         // 11. Fichiers déposés sur une icône → ouverts avec cette application.
@@ -1169,7 +1229,7 @@ impl eframe::App for DockApp {
         if self.layout_dirty {
             self.layout_dirty = false;
             self.model().trash_full = !dockcraft_platform::trash::is_empty();
-            let layout = self.model().build_layout(&self.cfg, &*self.index);
+            let layout = self.model().build_layout_with_capacity(&self.cfg, &*self.index, self.max_dock_items);
             self.layout = layout;
         }
     }
