@@ -188,6 +188,7 @@ struct DockApp {
     metrics: Metrics,
 
     launcher: Option<Launcher>,
+    launcher_closed_at: Option<Instant>,    
     menu: Option<MenuSession>,
     /// Levé par le thread qui vide la corbeille : l'icône (pleine/vide) doit être réévaluée.
     trash_refresh: Arc<AtomicBool>,
@@ -281,6 +282,7 @@ impl DockApp {
             layout: DockLayout::default(),
             layout_dirty: true,
             launcher: None,
+            launcher_closed_at: None,
             menu: None,
             trash_refresh: Arc::new(AtomicBool::new(false)),
             prefs: None,
@@ -812,7 +814,9 @@ impl DockApp {
         let dark = self.dark_mode(ctx);
         match launcher.show(ctx, &mut self.icons, dark, self.monitor, ctx.pixels_per_point()) {
             Outcome::Keep => self.launcher = Some(launcher),
-            Outcome::Close => {}
+            Outcome::Close => {
+                self.launcher_closed_at = Some(Instant::now());
+            }
             Outcome::Launch(entry) => match launch::launch_entry(&entry, None, &[]) {
                 Ok(()) => {
                     self.bounce.insert(entry.id.clone(), (Instant::now(), true));
@@ -829,11 +833,17 @@ impl DockApp {
             ItemKind::Launcher => match dockcraft_platform::split_command(&self.cfg.dock.launcher_command) {
                 // Pas de commande configurée : lanceur intégré (bascule ouvert/fermé).
                 cmd if cmd.is_empty() => {
-                    self.launcher = if self.launcher.is_some() { None } else { Some(Launcher::new(&self.index)) };
+                    if self.launcher.is_some() {
+                        self.launcher = None;
+                        self.launcher_closed_at = Some(Instant::now());
+                    } else if self.launcher_closed_at.take().is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
+                        self.launcher = Some(Launcher::new(&self.index));
+                    }
                     Ok(())
                 }
                 cmd => launch::spawn_detached(&cmd).map_err(|e| e.to_string()),
             },
+
             ItemKind::App if item.windows.is_empty() => self.launch_app(item, &[]),
             ItemKind::App | ItemKind::Minimized => {
                 // Plusieurs fenêtres : rotation ; une seule : activation (désiconifie si besoin).
