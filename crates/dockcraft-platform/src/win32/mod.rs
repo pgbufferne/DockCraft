@@ -56,6 +56,7 @@ use windows::Win32::{
         WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
         WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     },
+
 };
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 
@@ -272,13 +273,35 @@ impl DesktopBackend for WindowsBackend {
         Ok(())
     }
 
-    /// `WM_CLOSE` : fermeture « polie », l'application peut demander confirmation.
     fn close_window(&self, id: WindowId) -> Result<()> {
-        let h = self.live(id)?;
-        // SAFETY : appel Win32 sans pointeur.
-        unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0))? };
+        let h = hwnd(id.0);
+        // SAFETY : `h` est un HWND obtenu via EnumWindows.
+        unsafe {
+            if !IsWindow(Some(h)).as_bool() {
+                return Err(BackendError::NoSuchWindow(id.0));
+            }
+            if PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).is_err() {
+                // Repli dynamique via user32.dll!EndTask pour les fenêtres élevées (ex. Gestionnaire des tâches).
+                unsafe extern "system" {
+                    fn GetModuleHandleA(lp_module_name: *const u8) -> *mut std::ffi::c_void;
+                    fn GetProcAddress(h_module: *mut std::ffi::c_void, lp_proc_name: *const u8) -> *mut std::ffi::c_void;
+                }
+                let user32 = GetModuleHandleA(b"user32.dll\0".as_ptr());
+                let proc = if user32.is_null() { std::ptr::null_mut() } else { GetProcAddress(user32, b"EndTask\0".as_ptr()) };
+                if proc.is_null() {
+                    return Err(BackendError::Protocol("EndTask introuvable".into()));
+                }
+                let end_task: unsafe extern "system" fn(HWND, windows::core::BOOL, windows::core::BOOL) -> windows::core::BOOL = std::mem::transmute(proc);
+                if !end_task(h, false.into(), false.into()).as_bool() {
+                    return Err(BackendError::Protocol("EndTask refusé".into()));
+                }
+            }
+        }
         Ok(())
     }
+
+
+
 
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>> {
         Ok(icons::window_icon(hwnd(id.0), min_size))
