@@ -19,6 +19,44 @@ use windows::{
 use super::{icons::hicon_to_image, shortcut::{expand_env, wide}};
 use crate::backend::IconImage;
 
+/// Noms Freedesktop de l'icône « toutes les applications » (grille 3×3) : Windows n'a pas d'équivalent.
+fn is_app_grid(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["view-app-grid", "view-grid", "show-apps", "applications-all", "app-launcher"].iter().any(|k| n.contains(k))
+}
+
+/// Grille de 3×3 carrés arrondis blancs sur fond transparent, dessinée ici (alpha prémultiplié, bords lissés).
+fn app_grid_icon(size_px: u32) -> IconImage {
+    let n = size_px.clamp(16, 512);
+    let nf = n as f32;
+    let margin = nf * 0.20;
+    let gap = nf * 0.08;
+    let cell = (nf - 2.0 * margin - 2.0 * gap) / 3.0;
+    let radius = cell * 0.28;
+    let mut px = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let mut coverage = 0.0f32;
+            for row in 0..3 {
+                for col in 0..3 {
+                    let cx = margin + col as f32 * (cell + gap) + cell / 2.0;
+                    let cy = margin + row as f32 * (cell + gap) + cell / 2.0;
+                    // Distance signée à un carré arrondi centré en (cx, cy).
+                    let dx = (fx - cx).abs() - (cell / 2.0 - radius);
+                    let dy = (fy - cy).abs() - (cell / 2.0 - radius);
+                    let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt() + dx.max(dy).min(0.0) - radius;
+                    coverage = coverage.max((0.5 - outside).clamp(0.0, 1.0));
+                }
+            }
+            let alpha = (coverage * 255.0).round() as u8;
+            let c = (coverage * 240.0).round() as u8; // blanc légèrement adouci, prémultiplié
+            px.extend_from_slice(&[c, c, c, alpha]);
+        }
+    }
+    IconImage { width: n, height: n, rgba_premultiplied: px }
+}
+
 /// Pas de thèmes d'icônes sous Windows ; la valeur n'est qu'un témoin.
 pub fn detect_icon_theme() -> String {
     "windows".to_owned()
@@ -47,6 +85,9 @@ fn split_location(name: &str) -> (String, i32) {
 }
 
 pub fn resolve_icon(name: &str, size_px: u32, _theme: &str) -> Option<IconImage> {
+    if is_app_grid(name) {
+        return Some(app_grid_icon(size_px));
+    }
     let name = system_alias(name).unwrap_or(name);
     let (file, index) = split_location(&expand_env(name));
     let wfile = wide(file.as_ref());
@@ -69,12 +110,24 @@ pub fn resolve_icon(name: &str, size_px: u32, _theme: &str) -> Option<IconImage>
             return image;
         }
     }
+    tracing::debug!("icône introuvable : « {name} »");
     None
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_grid_icon_is_a_3x3_grid() {
+        assert!(is_app_grid("view-app-grid-symbolic") && is_app_grid("applications-all") && !is_app_grid("folder"));
+        let i = app_grid_icon(64);
+        assert_eq!((i.width, i.height, i.rgba_premultiplied.len()), (64, 64, 64 * 64 * 4));
+        let alpha = |x: usize, y: usize| i.rgba_premultiplied[(y * 64 + x) * 4 + 3];
+        assert_eq!(alpha(0, 0), 0, "coin transparent");
+        assert_eq!(alpha(32, 32), 255, "centre du carré du milieu");
+        assert_eq!(alpha(32, 24), 0, "l'espace entre deux rangées reste transparent");
+    }
 
     #[test]
     fn locations_are_split() {

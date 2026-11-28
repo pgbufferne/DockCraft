@@ -32,6 +32,7 @@ pub mod shell_icons;
 mod shortcut;
 mod toplevel;
 pub mod trash;
+mod frame_guard;
 
 pub use catalog::{APP_ID_SUFFIX, AppAction, AppEntry, WindowsCatalog};
 
@@ -182,7 +183,10 @@ impl DesktopBackend for WindowsBackend {
         // SAFETY : `h` est la fenêtre du Dock, créée par winit dans ce processus.
         unsafe {
             let ex_old = GetWindowLongPtrW(h, GWL_EXSTYLE) as u32;
-            let ex_new = (ex_old & !EX_REMOVED) | EX_ADDED;
+            // Diagnostic A/B : `DOCKCRAFT_WIN32_NOACTIVATE=1` rend le Dock non activable (ancien comportement).
+            let no_activate = std::env::var_os("DOCKCRAFT_WIN32_NOACTIVATE").is_some_and(|v| v.to_str().is_some_and(|s| !s.is_empty() && s != "0"));
+            let (added, removed) = if no_activate { (EX_ADDED | WS_EX_NOACTIVATE.0, EX_REMOVED & !WS_EX_NOACTIVATE.0) } else { (EX_ADDED, EX_REMOVED) };
+            let ex_new = (ex_old & !removed) | added;
 
             // Le shell ne met à jour la barre des tâches / Alt-Tab qu'après un hide/show quand
             // `WS_EX_TOOLWINDOW` / `WS_EX_APPWINDOW` changent sur une fenêtre déjà visible.
@@ -196,6 +200,7 @@ impl DesktopBackend for WindowsBackend {
             let style_new = (style & !FRAME_STYLES) | WS_POPUP.0;
             SetWindowLongPtrW(h, GWL_STYLE, style_new as isize);
             SetWindowLongPtrW(h, GWL_EXSTYLE, ex_new as isize);
+            tracing::debug!("styles du Dock : avant {style:#x}/{ex_old:#x}, après {style_new:#x}/{ex_new:#x}");
 
             let dwm = |attribute: i32, value: u32| {
                 // Windows 10 ignore les attributs qu'il ne connaît pas (coins, bordure) : l'échec est sans conséquence.
@@ -209,6 +214,7 @@ impl DesktopBackend for WindowsBackend {
             if hidden {
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             }
+            frame_guard::install(h);
             pos?;
         }
         Ok(())

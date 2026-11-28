@@ -10,7 +10,7 @@ use windows::{
         System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
         UI::WindowsAndMessaging::{
             EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-            GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+            GetClassNameW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
         },
     },
     core::{BOOL, PWSTR},
@@ -70,6 +70,14 @@ fn title(h: HWND) -> String {
     }
 }
 
+/// Nom de classe de la fenêtre (`CabinetWClass` pour une fenêtre de l'Explorateur de fichiers).
+fn window_class(h: HWND) -> String {
+    let mut buf = [0u16; 256];
+    // SAFETY : le tampon est valide pour l'écriture.
+    let n = unsafe { GetClassNameW(h, &mut buf) };
+    String::from_utf16_lossy(&buf[..n.max(0) as usize])
+}
+
 /// Chemin complet de l'exécutable d'un processus.
 fn process_exe(pid: u32) -> Option<String> {
     // SAFETY : le tampon et `len` sont valides ; le handle est fermé avant de sortir.
@@ -123,7 +131,9 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
         if exe.as_deref().zip(own_exe()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) {
             return None;
         }
-        let app_id = exe.as_deref().and_then(|p| catalog.resolve_exe(Path::new(p))).map(|e| e.id.clone());
+        // Les fenêtres de dossiers appartiennent à `explorer.exe` (un hôte) : on les reconnaît à leur classe.
+        let entry = if window_class(h) == "CabinetWClass" { catalog.file_explorer() } else { exe.as_deref().and_then(|p| catalog.resolve_exe(Path::new(p))) };
+        let app_id = entry.map(|e| e.id.clone());
         let wm_class = exe.as_deref().and_then(|p| Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()));
         Some(WindowInfo {
             id: WindowId(id_of(h)),

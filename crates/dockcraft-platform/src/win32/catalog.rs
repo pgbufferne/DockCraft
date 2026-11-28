@@ -4,7 +4,10 @@
 //!   la forme sans suffixe (`mozilla firefox`) et la forme `.desktop` (compatibilité avec la config actuelle) ;
 //! * une fenêtre est rattachée à une application par le chemin de son exécutable (cible du raccourci),
 //!   puis par le nom de l'exécutable, puis par le nom du raccourci ;
-//! * les applications UWP / du Store (sans `.lnk` dans le menu Démarrer) ne sont pas encore indexées.
+//! * une fenêtre dont l'exécutable n'est dans aucun raccourci (application maison, portable, du Store…) reçoit
+//!   une entrée « synthétique » : son identifiant est le chemin de l'exécutable + `.desktop` (pour une application
+//!   du Store, le nom du fichier seul, car le dossier du paquet change à chaque mise à jour). Elle peut ainsi
+//!   être épinglée, et l'identifiant épinglé suffit à la reconstruire au démarrage suivant.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -24,6 +27,8 @@ pub const APP_ID_SUFFIX: &str = ".lnk.desktop";
 
 /// Programmes « hôtes » : leur exécutable ne désigne pas une application précise.
 const HOSTS: [&str; 4] = ["explorer", "msiexec", "rundll32", "applicationframehost"];
+/// Hôtes de console : l'application réelle (PowerShell, cmd…) est un processus fils, pas rattachable par l'exécutable.
+const CONSOLE_HOSTS: [&str; 2] = ["conhost", "openconsole"];
 const MAX_DEPTH: usize = 6;
 
 /// Équivalent Windows des *Desktop Actions* : pas de listes de raccourcis pour l'instant.
@@ -75,6 +80,36 @@ fn stem_key(p: &Path) -> Option<String> {
 
 fn is_host(stem: &str) -> bool {
     HOSTS.contains(&stem)
+}
+
+/// Identifiant d'une application absente du menu Démarrer : chemin (ou nom) de ce qu'on lance + `.desktop`.
+fn synthetic_id(launch: &Path) -> String {
+    format!("{}.desktop", launch.display())
+}
+
+/// Alias d'exécution du Store dont le nom diffère de celui de l'exécutable du paquet.
+fn packaged_launch_name(file: &str) -> String {
+    match file.to_lowercase().as_str() {
+        "windowsterminal.exe" => "wt.exe".to_owned(),
+        _ => file.to_owned(),
+    }
+}
+
+/// Entrée pour un exécutable que le menu Démarrer ne connaît pas.
+fn synthesize(exe: &Path) -> Option<AppEntry> {
+    let stem = exe.file_stem()?.to_string_lossy().into_owned();
+    let file = exe.file_name()?.to_string_lossy().into_owned();
+    // Application du Store : le dossier du paquet est versionné et ne se lance pas directement ;
+    // on s'appuie sur l'alias d'exécution (dossier `WindowsApps` du PATH).
+    let launch = if path_key(exe).contains(r"\windowsapps\") { PathBuf::from(packaged_launch_name(&file)) } else { exe.to_path_buf() };
+    Some(AppEntry { id: synthetic_id(&launch), name: stem, link: launch.clone(), target: Some(launch), icon: Some(format!("{},0", exe.display())), ..Default::default() })
+}
+
+/// Alias d'exécution du Store (`%LOCALAPPDATA%\Microsoft\WindowsApps\<nom>`), s'il existe.
+fn windowsapps_alias(name: &str) -> Option<PathBuf> {
+    let p = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Microsoft\WindowsApps").join(name);
+    // `symlink_metadata` : ces alias sont des points d'analyse que `exists()` ne sait pas suivre.
+    fs::symlink_metadata(&p).is_ok().then_some(p)
 }
 
 /// Désinstallateurs et assimilés : sans intérêt dans un lanceur.
@@ -189,6 +224,8 @@ fn scan(dirs: &[PathBuf]) -> State {
 pub struct WindowsCatalog {
     dirs: Vec<PathBuf>,
     state: RwLock<State>,
+    /// Entrées synthétiques (voir l'en-tête du module) : jamais listées dans les menus, seulement retrouvées par `get`.
+    extra: RwLock<HashMap<String, Arc<AppEntry>>>,
 }
 
 // ───────────────────────── catégories ─────────────────────────
@@ -293,7 +330,7 @@ impl WindowsCatalog {
     }
 
     pub fn from_dirs(dirs: Vec<PathBuf>) -> Self {
-        let c = Self { dirs, state: RwLock::default() };
+        let c = Self { dirs, state: RwLock::default(), extra: RwLock::default() };
         c.reload();
         c
     }
@@ -316,18 +353,81 @@ impl WindowsCatalog {
     /// À défaut, par nom d'exécutable (`firefox` → le raccourci de Firefox), pour que `firefox.lnk`
     /// d'un `config.toml` ou de la CLI désigne bien l'application.
     pub fn get(&self, id: &str) -> Option<Arc<AppEntry>> {
+        self.get_in_menu(id).or_else(|| self.get_synthetic(id))
+    }
+
+    fn get_in_menu(&self, id: &str) -> Option<Arc<AppEntry>> {
         let s = self.state.read().ok()?;
         let k = key(id);
         let hit = s.by_key.get(&k).or_else(|| s.by_stem.get(&k))?;
         Some(Arc::clone(&s.entries[*hit]))
     }
 
-    /// Application à laquelle appartient un processus, d'après le chemin de son exécutable.
+    /// Entrée synthétique : déjà vue pendant cette session, ou reconstruite depuis l'identifiant épinglé.
+    fn get_synthetic(&self, id: &str) -> Option<Arc<AppEntry>> {
+        if let Some(e) = self.extra.read().ok()?.get(&key(id)) {
+            return Some(Arc::clone(e));
+        }
+        let raw = id.trim();
+        let raw = raw.strip_suffix(".desktop").unwrap_or(raw);
+        let p = Path::new(raw);
+        if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) {
+            return None;
+        }
+        if p.is_absolute() {
+            return p.is_file().then(|| synthesize(p)).flatten().and_then(|e| self.insert_synthetic(e));
+        }
+        // Nom seul : application du Store, lançable s'il existe un alias d'exécution de ce nom.
+        let alias = windowsapps_alias(raw)?;
+        let mut e = synthesize(&alias)?;
+        e.id = synthetic_id(p);
+        e.link = p.to_path_buf();
+        e.target = Some(p.to_path_buf());
+        self.insert_synthetic(e)
+    }
+
+    fn insert_synthetic(&self, entry: AppEntry) -> Option<Arc<AppEntry>> {
+        let k = key(&entry.id);
+        if let Some(e) = self.extra.read().ok()?.get(&k) {
+            return Some(Arc::clone(e));
+        }
+        let mut w = self.extra.write().ok()?;
+        Some(Arc::clone(w.entry(k).or_insert_with(|| Arc::new(entry))))
+    }
+
+    /// Application à laquelle appartient un processus, d'après le chemin de son exécutable. Un exécutable
+    /// inconnu du menu Démarrer reçoit une entrée synthétique (sauf les hôtes : Explorateur, consoles…).
     pub fn resolve_exe(&self, exe: &Path) -> Option<Arc<AppEntry>> {
+        if let Some(hit) = self.resolve_in_menu(exe) {
+            return Some(hit);
+        }
+        let stem = stem_key(exe)?;
+        if is_host(&stem) || CONSOLE_HOSTS.contains(&stem.as_str()) {
+            return None;
+        }
+        synthesize(exe).and_then(|e| self.insert_synthetic(e))
+    }
+
+    fn resolve_in_menu(&self, exe: &Path) -> Option<Arc<AppEntry>> {
         let s = self.state.read().ok()?;
         let stem = stem_key(exe)?;
         let hit = s.by_exe.get(&path_key(exe)).or_else(|| s.by_stem.get(&stem)).or_else(|| s.by_name.get(&stem))?;
         Some(Arc::clone(&s.entries[*hit]))
+    }
+
+    /// Explorateur de fichiers : ses fenêtres appartiennent à `explorer.exe`, un hôte, donc on les reconnaît à leur classe.
+    pub(super) fn file_explorer(&self) -> Option<Arc<AppEntry>> {
+        if let Ok(s) = self.state.read() {
+            for name in ["explorateur de fichiers", "file explorer"] {
+                if let Some(&i) = s.by_name.get(name) {
+                    return Some(Arc::clone(&s.entries[i]));
+                }
+            }
+        }
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let mut e = synthesize(&PathBuf::from(root).join("explorer.exe"))?;
+        e.name = "Explorateur de fichiers".to_owned();
+        self.insert_synthetic(e)
     }
 
     /// Applications groupées par catégorie principale (équivalent de `DesktopIndex::apps_by_category`).
@@ -376,7 +476,7 @@ mod tests {
         let mut s = State::default();
         s.insert(entry("Firefox", r"C:\Program Files\Mozilla Firefox\firefox.exe"));
         s.insert(entry("Explorateur", r"C:\Windows\explorer.exe"));
-        let cat = WindowsCatalog { dirs: vec![], state: RwLock::new(s) };
+        let cat = WindowsCatalog { dirs: vec![], state: RwLock::new(s), extra: RwLock::default() };
         assert_eq!(cat.resolve_exe(Path::new(r"c:\program files\mozilla firefox\FIREFOX.EXE")).unwrap().name, "Firefox");
         assert_eq!(cat.resolve_exe(Path::new(r"D:\portable\firefox.exe")).unwrap().name, "Firefox");
         assert_eq!(cat.resolve_exe(Path::new(r"C:\x\Firefox.exe")).unwrap().name, "Firefox");
@@ -392,9 +492,20 @@ mod tests {
         web.arguments = "--new-window https://gemini.google.com".into();
         s.insert(web);
         s.insert(entry("Mozilla Firefox", r"C:\Program Files\Mozilla Firefox\firefox.exe"));
-        let cat = WindowsCatalog { dirs: vec![], state: RwLock::new(s) };
+        let cat = WindowsCatalog { dirs: vec![], state: RwLock::new(s), extra: RwLock::default() };
         assert_eq!(cat.resolve_exe(Path::new(r"C:\Program Files\Mozilla Firefox\firefox.exe")).unwrap().name, "Mozilla Firefox");
         assert_eq!(cat.get("firefox").unwrap().name, "Mozilla Firefox");
+    }
+
+    #[test]
+    fn unknown_executables_get_a_stable_synthetic_id() {
+        let cat = WindowsCatalog { dirs: vec![], state: RwLock::default(), extra: RwLock::default() };
+        let e = cat.resolve_exe(Path::new(r"C:\Apps\MailCraft\MailCraft.exe")).unwrap();
+        assert_eq!(e.id, r"C:\Apps\MailCraft\MailCraft.exe.desktop");
+        assert_eq!(cat.get(&e.id).unwrap().name, "MailCraft");
+        assert!(cat.resolve_exe(Path::new(r"C:\Windows\System32\conhost.exe")).is_none(), "hôte de console");
+        let store = cat.resolve_exe(Path::new(r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_1.0_x64__8wekyb3d8bbwe\SnippingTool\SnippingTool.exe")).unwrap();
+        assert_eq!(store.id, "SnippingTool.exe.desktop", "application du Store : nom de fichier seul");
     }
 
     #[test]
