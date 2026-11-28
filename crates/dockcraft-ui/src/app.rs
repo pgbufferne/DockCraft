@@ -82,7 +82,15 @@ impl Metrics {
         let d = &cfg.dock;
         let shelf = d.icon_size + 2.0 * d.padding;
         let grow = if d.magnification_enabled { d.icon_size * (d.magnification_scale - 1.0) } else { 0.0 };
-        let label = if d.show_labels { 34.0 + if d.hover_window_preview { PREVIEW_LINES as f32 * 17.0 } else { 0.0 } } else { 0.0 };
+        let label = if !d.show_labels {
+            0.0
+        } else if d.position.is_horizontal() {
+            34.0 + if d.hover_window_preview { PREVIEW_LINES as f32 * 17.0 } else { 0.0 }
+        } else if d.hover_window_preview {
+            280.0
+        } else {
+            190.0
+        };
         Self { icon: d.icon_size, gap: d.spacing, pad: d.padding, margin: d.margin, shelf, grow, extra: grow + d.icon_size * 0.5 + label }
     }
     /// Épaisseur totale de la fenêtre (distance bord d'écran → bord intérieur).
@@ -1201,7 +1209,10 @@ impl DockApp {
                 DockPosition::Left => pos2(rect.right() + 8.0 + size.x / 2.0, rect.center().y),
                 DockPosition::Right => pos2(rect.left() - 8.0 - size.x / 2.0, rect.center().y),
             };
-            let bubble = Rect::from_center_size(anchor, size).translate(vec2((fr.win.left() - (anchor.x - size.x / 2.0)).max(0.0), 0.0));
+            let mut bubble = Rect::from_center_size(anchor, size);
+            let dx = (fr.win.left() - bubble.left()).max(0.0) - (bubble.right() - fr.win.right()).max(0.0);
+            let dy = (fr.win.top() - bubble.top()).max(0.0) - (bubble.bottom() - fr.win.bottom()).max(0.0);
+            bubble = bubble.translate(vec2(dx, dy));
             painter.rect(bubble, CornerRadius::from(7.0), pal.label_bg, Stroke::new(stroke_w, pal.shelf_border), StrokeKind::Inside);
             let mut y = bubble.top() + 4.0;
             for g in galleys {
@@ -1209,6 +1220,7 @@ impl DockApp {
                 painter.galley(pos2(bubble.left() + 8.0, y), g, pal.label_fg);
                 y += h + 2.0;
             }
+
         }
 
         // 10. Région cliquable : le reste de la fenêtre (transparent) laisse passer les clics.
