@@ -222,6 +222,8 @@ struct DockApp {
     max_dock_items: Option<usize>,
     last_tick: Instant,
     hovered: Option<DockItem>,
+    /// Identifiant de l'application épinglée en cours de glisser-déposer.
+    drag_pinned: Option<String>,
     /// app_id → (début, arrêt dès que l'application a une fenêtre)
     bounce: HashMap<String, (Instant, bool)>,
 }
@@ -309,6 +311,7 @@ impl DockApp {
             max_dock_items: None,
             last_tick: Instant::now(),
             hovered: None,
+            drag_pinned: None,
             bounce: HashMap::new(),
         })
     }
@@ -1076,11 +1079,19 @@ impl DockApp {
                             bounce_offset(elapsed, m.icon * 0.45, BOUNCE_SECONDS)
                         }
                     });
-                    let rect = fr.rect((span.start, span.end()), (icon_cross + lift, icon_cross + lift + span.size));
+                    let is_dragged = item.app_id.as_ref().is_some_and(|a| self.drag_pinned.as_deref() == Some(a.as_str()));
+                    let mut rect = fr.rect((span.start, span.end()), (icon_cross + lift, icon_cross + lift + span.size));
+                    if is_dragged {
+                        if let Some(p) = pointer {
+                            let delta = fr.main_of(p) - span.center();
+                            rect = if pos.is_horizontal() { rect.translate(vec2(delta, -4.0)) } else { rect.translate(vec2(4.0, delta)) };
+                        }
+                    }
 
+                    let tint = if is_dragged { Color32::from_white_alpha(200) } else { Color32::WHITE };
                     match self.icons.texture(&item.icon, tex_px) {
                         Some(tex) => {
-                            painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                            painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
                         }
                         None => {
                             painter.rect_filled(rect.shrink(rect.width() * 0.06), CornerRadius::from(rect.width() * 0.22), pal.placeholder);
@@ -1090,7 +1101,7 @@ impl DockApp {
                     }
 
                     // Point lumineux sous l'icône (plus marqué pour l'application active).
-                    if item.running && self.cfg.dock.show_active_dots {
+                    if item.running && self.cfg.dock.show_active_dots && !is_dragged {
                         let (color, r) = if item.active { (pal.dot_active, 2.6) } else { (pal.dot, 2.0) };
                         painter.circle_filled(fr.pos(span.center(), m.margin + m.pad * 0.5), r, color);
                     }
@@ -1102,24 +1113,57 @@ impl DockApp {
                         painter.text(c, Align2::CENTER_CENTER, item.badge.min(99).to_string(), FontId::proportional(r * 1.15), pal.badge_fg);
                     }
 
-                    // Zone interactive : l'icône étendue à la moitié des espaces voisins et jusqu'au bord de l'écran.
-                    let hit = fr.rect((span.start - m.gap / 2.0, span.end() + m.gap / 2.0), (0.0, icon_cross + lift + span.size));
-                    let resp = ui.interact(hit, ui.scope_id().with(&item.key), Sense::click());
-                    if resp.hovered() {
+                    // Zone interactive : clic + glisser-déposer pour les applications épinglées.
+                    let hit = fr.rect((span.start - eff_gap / 2.0, span.end() + eff_gap / 2.0), (0.0, icon_cross + lift + span.size));
+                    let is_pinnable_slot = item.key.starts_with("app:") && item.app_id.is_some();
+                    let sense = if is_pinnable_slot { Sense::click_and_drag() } else { Sense::click() };
+                    let resp = ui.interact(hit, ui.scope_id().with(&item.key), sense);
+
+                    if is_pinnable_slot {
+                        if resp.drag_started() {
+                            self.drag_pinned = item.app_id.clone();
+                        }
+                        if let (Some(drag_id), Some(p)) = (&self.drag_pinned, pointer) {
+                            let cursor_main = fr.main_of(p);
+                            if cursor_main >= span.start && cursor_main <= span.end() {
+                                if let Some(target_id) = &item.app_id {
+                                    if drag_id != target_id {
+                                        let moved = {
+                                            let mut model = self.model();
+                                            let from = model.pinned.iter().position(|x| x == drag_id);
+                                            let to = model.pinned.iter().position(|x| x == target_id);
+                                            if let (Some(f), Some(t)) = (from, to) {
+                                                model.move_pinned(f, t);
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        };
+                                        if moved {
+                                            self.layout_dirty = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if resp.hovered() && self.drag_pinned.is_none() {
                         hovered = Some((*item).clone());
                         label = Some((item.label.clone(), rect));
                         hovered_windows = item.windows.clone();
                     }
-                    if resp.clicked() {
+                    if resp.clicked() && self.drag_pinned.is_none() {
                         clicked = Some((*item).clone());
                     }
                     // Clic droit : le menu dépend de l'élément survolé (icône d'app, lanceur, zone 3…).
-                    if resp.secondary_clicked() {
+                    if resp.secondary_clicked() && self.drag_pinned.is_none() {
                         if let Some(p) = resp.interact_pointer_pos() {
                             menu_request = Some((MenuTarget::Item((*item).clone()), p));
                         }
                     }
-                }
+}
+                
             }
         }
 
@@ -1195,6 +1239,13 @@ impl DockApp {
         if let Some((target, p)) = menu_request {
             self.open_context_menu(ppp, p, target);
         }
+        // Fin du glisser-déposer : enregistre immédiatement le nouvel ordre des épingles dans config.toml.
+        if self.drag_pinned.is_some() && !ctx.input(|i| i.pointer.primary_down()) {
+            self.drag_pinned = None;
+            self.persist_pins(&ctx);
+            self.flush_config();
+        }
+
         self.hovered = hovered;
 
         // Animations : repeindre tant que quelque chose bouge.

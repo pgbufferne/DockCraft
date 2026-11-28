@@ -1,12 +1,12 @@
 //! Zone cliquable. Windows n'a pas de « région d'entrée » séparée de la forme visible. Deux modes,
 //! choisis par `DOCKCRAFT_WIN32_PASSTHROUGH` :
 //!
-//! * `region` (défaut) : `SetWindowRgn`. Robuste avec tout moteur de rendu, mais rogne aussi le
-//!   dessin hors de la zone (les étiquettes des icônes, dessinées au-dessus de la zone cliquable, sont coupées) ;
-//! * `layered` : `WS_EX_LAYERED | WS_EX_TRANSPARENT` (comme `set_cursor_hittest(false)` de winit) tant que
+//! * `layered` (défaut) : `WS_EX_LAYERED | WS_EX_TRANSPARENT` (comme `set_cursor_hittest(false)` de winit) tant que
 //!   le curseur est hors de la zone ; un thread lit la position du curseur (~60 Hz), car une fenêtre
-//!   transparente aux clics ne reçoit plus aucun événement souris. Ne rogne rien, mais dépend de la
-//!   façon dont wgpu compose la fenêtre ;
+//!   transparente aux clics ne reçoit plus aucun événement souris. Ne rogne rien (ni bords du dock, ni
+//!   étiquettes), mais dépend de la façon dont wgpu compose la fenêtre ;
+//! * `region` : `SetWindowRgn`. Robuste avec tout moteur de rendu, mais rogne aussi le dessin hors de la
+//!   zone : bords du dock coupés pendant les animations de taille, étiquettes des icônes coupées ;
 //! * `off` : toute la fenêtre reste cliquable.
 
 use std::{
@@ -41,9 +41,9 @@ fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
         let m = match std::env::var("DOCKCRAFT_WIN32_PASSTHROUGH").unwrap_or_default().trim().to_lowercase().as_str() {
-            "layered" => Mode::Layered,
+            "region" => Mode::Region,
             "off" => Mode::Off,
-            _ => Mode::Region,
+            _ => Mode::Layered,
         };
         tracing::info!("zone cliquable (Windows) : {m:?}");
         m
