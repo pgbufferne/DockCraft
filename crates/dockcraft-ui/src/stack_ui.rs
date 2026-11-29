@@ -204,10 +204,11 @@ impl StackPopup {
             let (btn_rect, btn_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
             ui.painter().rect_filled(btn_rect, CornerRadius::from(7.0), hover_bg);
             let footer_label = if self.display == StackDisplay::Fan && self.entries.len() > 8 {
-                format!("Voir les {} éléments dans le gestionnaire ↗", self.entries.len())
+                format!("Voir les {} éléments dans le gestionnaire", self.entries.len())
             } else {
-                "Ouvrir dans le gestionnaire de fichiers ↗".to_owned()
+                "Ouvrir dans le gestionnaire de fichiers".to_owned()
             };
+
             ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, footer_label, FontId::proportional(12.0), fg);
             if btn_resp.clicked() {
                 chosen = Some(self.folder.clone());
@@ -243,27 +244,38 @@ name.strip_suffix(".lnk").or_else(|| name.strip_suffix(".desktop")).unwrap_or(na
 fn read_entries(folder: &Path) -> Vec<StackEntry> {
     let Ok(rd) = fs::read_dir(folder) else { return Vec::new() };
     let mut out: Vec<StackEntry> = rd
+        .flatten()
+        .filter_map(|e| {
+            let raw_name = e.file_name().to_string_lossy().into_owned();
+            if raw_name.starts_with('.') || raw_name.eq_ignore_ascii_case("desktop.ini") {
+                return None;
+            }
+            let path = e.path();
+            // `symlink_metadata` lit les attributs du lien/jonction lui-même (sans le suivre vers Videos/Pictures).
+            let link_meta = fs::symlink_metadata(&path).ok()?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                // Ignore les fichiers/jonctions système ou cachés Windows (0x2 = HIDDEN, 0x4 = SYSTEM).
+                if link_meta.file_attributes() & (0x2 | 0x4) != 0 {
+                    return None;
+                }
+            }
+            let meta = fs::metadata(&path).ok()?;
+            let is_dir = meta.is_dir();
+            let modified = meta.modified().ok().unwrap_or(SystemTime::UNIX_EPOCH);
+            let native_icon = IconRef::Named(path.to_string_lossy().into_owned());
+            let fallback_icon = IconRef::Named(icon_name_for(&path, is_dir).to_owned());
+            let name = strip_shortcut_ext(&raw_name);
+            Some(StackEntry { name, path, native_icon, fallback_icon, is_dir, modified })
+        })
+        .collect();
+    // Plus récents en premier (idéal pour Téléchargements / Documents).
+    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out
+}
 
-.flatten()
-.filter_map(|e| {
-let raw_name = e.file_name().to_string_lossy().into_owned();
-if raw_name.starts_with('.') || raw_name.eq_ignore_ascii_case("desktop.ini") {
-return None;
-}
-let path = e.path();
-let meta = e.metadata().ok();
-let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
-let modified = meta.and_then(|m| m.modified().ok()).unwrap_or(SystemTime::UNIX_EPOCH);
-let native_icon = IconRef::Named(path.to_string_lossy().into_owned());
-let fallback_icon = IconRef::Named(icon_name_for(&path, is_dir).to_owned());
-let name = strip_shortcut_ext(&raw_name);
-Some(StackEntry { name, path, native_icon, fallback_icon, is_dir, modified })
-})
-.collect();
-// Plus récents en premier (idéal pour Téléchargements / Documents).
-out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-out
-}
+
 fn icon_name_for(path: &Path, is_dir: bool) -> &'static str {
 if is_dir {
 return "folder";
@@ -283,10 +295,11 @@ if count == 0 {
 return vec2(260.0, 130.0);
 }
 match display {
-StackDisplay::Grid => {
-let rows = count.div_ceil(4).clamp(1, 4) as f32;
-vec2(340.0, 68.0 + rows * 78.0)
-}
+        StackDisplay::Grid => {
+            let rows = count.div_ceil(4).clamp(1, 4) as f32;
+            vec2(340.0, 88.0 + rows * 82.0)
+        }
+
 StackDisplay::Fan => {
 let rows = count.clamp(1, 8) as f32;
 vec2(270.0, 68.0 + rows * 40.0)
