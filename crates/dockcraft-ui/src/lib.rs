@@ -9,5 +9,7 @@ mod menu_ui;
 mod render;
 mod settings_ui;
 mod visibility;
+mod stack_ui;
+
 
 pub use app::{RunArgs, UiError, run};

@@ -8,7 +8,7 @@
 pinned = ["nemo.desktop", "firefox.desktop", "org.gnome.Terminal.desktop"]
 
 [render]
-backend = "wgpu"                 # wgpu | glow — pris en compte au prochain démarrage
+backend = "glow"                 # wgpu | glow — pris en compte au prochain démarrage
 
 [dock]
 # ── Apparence ──

@@ -36,6 +36,8 @@ use crate::{
     menu_ui::{MenuCommand, MenuItem, MenuSession},
     settings_ui::{PrefsEnv, PrefsWindow, Tab},
     visibility::{Inputs, Visibility, Zone},
+    stack_ui::{StackOutcome, StackPopup},
+
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -201,6 +203,10 @@ struct DockApp {
     launcher: Option<Launcher>,
     launcher_closed_at: Option<Instant>,    
     menu: Option<MenuSession>,
+    stack_popup: Option<StackPopup>,
+    ignore_next_stack_click: bool,
+
+
     /// Levé par le thread qui vide la corbeille : l'icône (pleine/vide) doit être réévaluée.
     trash_refresh: Arc<AtomicBool>,
     prefs: Option<PrefsWindow>,
@@ -297,6 +303,8 @@ impl DockApp {
             launcher: None,
             launcher_closed_at: None,
             menu: None,
+            stack_popup: None,
+            ignore_next_stack_click: false,
             trash_refresh: Arc::new(AtomicBool::new(false)),
             prefs: None,
             monitor: PxRect::default(),
@@ -713,6 +721,24 @@ impl DockApp {
             self.menu = Some(session);
         }
     }
+    fn show_stack(&mut self, ctx: &egui::Context) {
+        let Some(mut popup) = self.stack_popup.take() else { return };
+        let dark = self.dark_mode(ctx);
+        match popup.show(ctx, &mut self.icons, dark, ctx.pixels_per_point()) {
+            StackOutcome::Keep => self.stack_popup = Some(popup),
+            StackOutcome::Close => {
+                if ctx.input(|i| i.pointer.hover_pos().is_some()) {
+                    self.ignore_next_stack_click = true;
+                }
+            }
+            StackOutcome::OpenPath(path) => {
+                if let Err(e) = launch::open_path(&path) {
+                    tracing::warn!("ouverture depuis la pile « {} »: {e}", path.display());
+                }
+            }
+        }
+    }
+
 
     /// Modifie la configuration (appliquée tout de suite, sauvegardée avec le debounce habituel).
     fn edit_config(&mut self, ctx: &egui::Context, edit: impl FnOnce(&mut Config)) {
@@ -996,7 +1022,7 @@ impl DockApp {
 
         // 3. Masquage : machine à états (délai de réapparition, esquive de la fenêtre active…).
         let overlaps = hide_mode == HideMode::IntelligentDodge && self.active_overlaps_dock(ppp);
-        let force = self.launcher.is_some() || self.menu.is_some();
+        let force = self.launcher.is_some() || self.menu.is_some() || self.stack_popup.is_some();
         self.visibility.update(now, dt, &Inputs { mode: hide_mode, reveal_delay: Duration::from_millis(self.cfg.dock.reveal_delay_ms), overlaps_active_window: overlaps, zone, force_visible: force });
         if self.visibility.value() <= 0.001 {
             // Entièrement masqué : rien à dessiner ; seule la bande de contact reçoit le curseur.
@@ -1073,7 +1099,7 @@ impl DockApp {
         let icon_cross = m.margin + m.pad;
         let tex_px = (m.icon * params.max_scale * ppp).ceil() as u32;
         let mut hovered: Option<DockItem> = None;
-        let mut clicked: Option<DockItem> = None;
+        let mut clicked: Option<(DockItem, Rect)> = None;
         let mut label: Option<(String, Rect)> = None;
         let mut hovered_windows: Vec<dockcraft_core::WindowId> = Vec::new();
         let mut separators: Vec<(usize, Rect)> = Vec::new();
@@ -1172,8 +1198,9 @@ impl DockApp {
                         hovered_windows = item.windows.clone();
                     }
                     if resp.clicked() && self.drag_pinned.is_none() {
-                        clicked = Some((*item).clone());
+                        clicked = Some(((*item).clone(), rect));
                     }
+
                     // Clic droit : le menu dépend de l'élément survolé (icône d'app, lanceur, zone 3…).
                     if resp.secondary_clicked() && self.drag_pinned.is_none() {
                         if let Some(p) = resp.interact_pointer_pos() {
@@ -1261,9 +1288,30 @@ impl DockApp {
                 }
             }
         }
-        if let Some(item) = clicked {
-            self.click(&item);
+        if let Some((item, rect)) = clicked {
+            if item.kind == ItemKind::Stack {
+                if self.ignore_next_stack_click {
+                    self.ignore_next_stack_click = false;
+                } else if self.stack_popup.is_some() {
+                    self.stack_popup = None;
+                } else if let Some(folder) = item.folder.clone() {
+                    let origin = self.win_geom.or(self.wanted_rect).map_or(Vec2::ZERO, |g| vec2(g.x as f32, g.y as f32) / ppp);
+                    let inner = m.margin + eff_shelf;
+                    let local_anchor = match pos {
+                        DockPosition::Bottom => pos2(rect.center().x, self.content.y - inner),
+                        DockPosition::Left => pos2(inner, rect.center().y),
+                        DockPosition::Right => pos2(self.content.x - inner, rect.center().y),
+                    };
+                    let mon = self.monitor;
+                    let monitor = Rect::from_min_size(pos2(mon.x as f32 / ppp, mon.y as f32 / ppp), vec2(mon.w as f32 / ppp, mon.h as f32 / ppp));
+                    self.stack_popup = Some(StackPopup::new(folder, item.label.clone(), item.stack_display.unwrap_or_default(), local_anchor + origin, pos, monitor));
+                }
+
+            } else {
+                self.click(&item);
+            }
         }
+
         if let Some((target, p)) = menu_request {
             self.open_context_menu(ppp, p, target);
         }
@@ -1331,9 +1379,11 @@ impl eframe::App for DockApp {
         let ctx = ui.ctx().clone();
         self.show_launcher(&ctx);
         self.show_menu(&ctx);
+        self.show_stack(&ctx);
         self.show_prefs(&ctx);
     }
 
+    
     /// Fond totalement transparent : seul ce que `paint` dessine est visible.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]

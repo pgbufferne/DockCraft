@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use dockcraft_core::{DockPosition, IconRef, StackDisplay};
+use dockcraft_core::{DockPosition, IconRef, config::StackDisplay};
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 use crate::icons::IconLoader;
@@ -20,7 +20,8 @@ pub enum StackOutcome {
 struct StackEntry {
     name: String,
     path: PathBuf,
-    icon: IconRef,
+    native_icon: IconRef,
+    fallback_icon: IconRef,
     is_dir: bool,
     modified: SystemTime,
 }
@@ -33,8 +34,7 @@ pub struct StackPopup {
     pos: Pos2,
     size: Vec2,
     opened: Instant,
-    had_focus: bool,
-    last_focus: Instant,
+    focus_requested: bool,
 }
 
 impl StackPopup {
@@ -42,7 +42,6 @@ impl StackPopup {
         let entries = read_entries(&folder);
         let size = popup_size(display, entries.len());
         let pos = popup_origin(anchor, size, dock_pos, monitor);
-        let now = Instant::now();
         Self {
             folder,
             title,
@@ -50,9 +49,8 @@ impl StackPopup {
             entries,
             pos,
             size,
-            opened: now,
-            had_focus: false,
-            last_focus: now,
+            opened: Instant::now(),
+            focus_requested: false,
         }
     }
 
@@ -74,6 +72,10 @@ impl StackPopup {
 
         ctx.show_viewport_immediate(ViewportId::from_hash_of("dockcraft-stack"), builder, |ui, _class| {
             let vctx = ui.ctx().clone();
+            if !self.focus_requested {
+                self.focus_requested = true;
+                vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             focused = vctx.input(|i| i.viewport().focused) == Some(true);
             if vctx.input(|i| i.pointer.any_pressed()) {
                 clicked_inside = true;
@@ -86,15 +88,15 @@ impl StackPopup {
             }
         });
 
-        if !clicked_inside && ctx.input(|i| i.pointer.any_pressed()) && self.opened.elapsed() > Duration::from_millis(160) {
-            return StackOutcome::Close;
+        if matches!(outcome, StackOutcome::OpenPath(_) | StackOutcome::Close) {
+            return outcome;
         }
 
-        let now = Instant::now();
-        if focused {
-            self.had_focus = true;
-            self.last_focus = now;
-        } else if self.had_focus && now.duration_since(self.last_focus) > Duration::from_millis(80) && self.opened.elapsed() > Duration::from_millis(200) {
+        // Fermeture immédiate dès qu'on clique ailleurs (sur le bureau, le Dock ou une autre fenêtre).
+        if !clicked_inside && ctx.input(|i| i.pointer.any_pressed()) && self.opened.elapsed() > Duration::from_millis(120) {
+            return StackOutcome::Close;
+        }
+        if !focused && self.opened.elapsed() > Duration::from_millis(220) {
             return StackOutcome::Close;
         }
 
@@ -154,10 +156,10 @@ impl StackPopup {
                         let cols = 4usize;
                         let cell_w = (ui.available_width() / cols as f32).floor();
                         let cell_h = 78.0;
-                        for (row_idx, chunk) in self.entries.chunks(cols).enumerate() {
+                        for chunk in self.entries.chunks(cols) {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                                for (col_idx, entry) in chunk.iter().enumerate() {
+                                for entry in chunk {
                                     let (rect, resp) = ui.allocate_exact_size(vec2(cell_w, cell_h), Sense::click());
                                     if resp.hovered() {
                                         ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::from(8.0), hover_bg);
@@ -170,25 +172,26 @@ impl StackPopup {
                                     if resp.clicked() {
                                         chosen = Some(entry.path.clone());
                                     }
-                                    let _ = (row_idx, col_idx);
                                 }
                             });
                         }
                     }
                     StackDisplay::List | StackDisplay::Fan => {
-                        let max_items = if self.display == StackDisplay::Fan { 9 } else { self.entries.len() };
-                        let row_h = if self.display == StackDisplay::Fan { 36.0 } else { 30.0 };
-                        let icon_sz = if self.display == StackDisplay::Fan { 26.0 } else { 20.0 };
+                        let is_fan = self.display == StackDisplay::Fan;
+                        let max_items = if is_fan { 8 } else { self.entries.len() };
+                        let row_h = if is_fan { 40.0 } else { 30.0 };
+                        let icon_sz = if is_fan { 32.0 } else { 20.0 };
+                        let text_x = if is_fan { 46.0 } else { 38.0 };
                         for entry in self.entries.iter().take(max_items) {
                             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
                             if resp.hovered() {
                                 ui.painter().rect_filled(rect, CornerRadius::from(7.0), hover_bg);
                             }
-                            let icon_rect = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(icon_sz, icon_sz));
+                            let icon_rect = Rect::from_center_size(pos2(rect.left() + icon_sz / 2.0 + 6.0, rect.center().y), vec2(icon_sz, icon_sz));
                             draw_entry_icon(ui.painter(), icons, entry, icon_rect, tex_px, fg);
 
-                            let short = truncate_label(&entry.name, 34);
-                            ui.painter().text(pos2(rect.left() + 38.0, rect.center().y), Align2::LEFT_CENTER, short, FontId::proportional(12.5), fg);
+                            let short = truncate_label(&entry.name, 32);
+                            ui.painter().text(pos2(rect.left() + text_x, rect.center().y), Align2::LEFT_CENTER, short, FontId::proportional(12.5), fg);
                             if resp.clicked() {
                                 chosen = Some(entry.path.clone());
                             }
@@ -200,7 +203,12 @@ impl StackPopup {
             ui.add_space(4.0);
             let (btn_rect, btn_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
             ui.painter().rect_filled(btn_rect, CornerRadius::from(7.0), hover_bg);
-            ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, "Ouvrir dans le gestionnaire de fichiers ↗", FontId::proportional(12.0), fg);
+            let footer_label = if self.display == StackDisplay::Fan && self.entries.len() > 8 {
+                format!("Voir les {} éléments dans le gestionnaire ↗", self.entries.len())
+            } else {
+                "Ouvrir dans le gestionnaire de fichiers ↗".to_owned()
+            };
+            ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, footer_label, FontId::proportional(12.0), fg);
             if btn_resp.clicked() {
                 chosen = Some(self.folder.clone());
             }
@@ -211,39 +219,45 @@ impl StackPopup {
 }
 
 fn draw_entry_icon(painter: &egui::Painter, icons: &mut IconLoader, entry: &StackEntry, rect: Rect, tex_px: u32, fg: Color32) {
-    if let Some(tex) = icons.texture(&entry.icon, tex_px) {
+    let tex = icons.texture(&entry.native_icon, tex_px).or_else(|| icons.texture(&entry.fallback_icon, tex_px));
+    if let Some(tex) = tex {
         painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     } else {
         let fill = if entry.is_dir { Color32::from_rgb(76, 154, 245) } else { Color32::from_rgb(130, 140, 158) };
-        painter.rect_filled(rect.shrink(3.0), CornerRadius::from(6.0), fill);
-        let tag = if entry.is_dir { "D" } else { "F" };
-        painter.text(rect.center(), Align2::CENTER_CENTER, tag, FontId::proportional(rect.width() * 0.42), fg);
-    }
+painter.rect_filled(rect.shrink(3.0), CornerRadius::from(6.0), fill);
+let tag = if entry.is_dir { "D" } else { "F" };
+painter.text(rect.center(), Align2::CENTER_CENTER, tag, FontId::proportional(rect.width() * 0.42), fg);
 }
-
+}
 fn truncate_label(s: &str, max_chars: usize) -> String {
-    if s.chars().count() <= max_chars {
-        s.to_owned()
-    } else {
+if s.chars().count() <= max_chars {
+s.to_owned()
+} else {
         s.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…"
-    }
-}
 
-fn read_entries(folder: &Path) -> Vec {
-let Ok(rd) = fs::read_dir(folder) else { return Vec::new() };
-let mut out: Vec = rd
+}
+}
+fn strip_shortcut_ext(name: &str) -> String {
+name.strip_suffix(".lnk").or_else(|| name.strip_suffix(".desktop")).unwrap_or(name).to_owned()
+}
+fn read_entries(folder: &Path) -> Vec<StackEntry> {
+    let Ok(rd) = fs::read_dir(folder) else { return Vec::new() };
+    let mut out: Vec<StackEntry> = rd
+
 .flatten()
 .filter_map(|e| {
-let name = e.file_name().to_string_lossy().into_owned();
-if name.starts_with('.') {
+let raw_name = e.file_name().to_string_lossy().into_owned();
+if raw_name.starts_with('.') || raw_name.eq_ignore_ascii_case("desktop.ini") {
 return None;
 }
 let path = e.path();
 let meta = e.metadata().ok();
 let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
 let modified = meta.and_then(|m| m.modified().ok()).unwrap_or(SystemTime::UNIX_EPOCH);
-let icon = IconRef::Named(icon_name_for(&path, is_dir).to_owned());
-Some(StackEntry { name, path, icon, is_dir, modified })
+let native_icon = IconRef::Named(path.to_string_lossy().into_owned());
+let fallback_icon = IconRef::Named(icon_name_for(&path, is_dir).to_owned());
+let name = strip_shortcut_ext(&raw_name);
+Some(StackEntry { name, path, native_icon, fallback_icon, is_dir, modified })
 })
 .collect();
 // Plus récents en premier (idéal pour Téléchargements / Documents).
@@ -260,7 +274,7 @@ match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase
 "mp4" | "mkv" | "webm" | "avi" | "mov" => "video-x-generic",
 "pdf" => "application-pdf",
 "zip" | "tar" | "gz" | "xz" | "7z" | "rar" | "deb" => "application-x-archive",
-"exe" | "msi" | "appimage" | "sh" => "application-x-executable",
+"exe" | "msi" | "lnk" | "desktop" | "appimage" | "sh" => "application-x-executable",
 _ => "text-x-generic",
 }
 }
@@ -274,8 +288,8 @@ let rows = count.div_ceil(4).clamp(1, 4) as f32;
 vec2(340.0, 68.0 + rows * 78.0)
 }
 StackDisplay::Fan => {
-let rows = count.clamp(1, 9) as f32;
-vec2(260.0, 68.0 + rows * 36.0)
+let rows = count.clamp(1, 8) as f32;
+vec2(270.0, 68.0 + rows * 40.0)
 }
 StackDisplay::List => {
 let rows = count.clamp(1, 10) as f32;
@@ -286,9 +300,10 @@ vec2(280.0, 68.0 + rows * 30.0)
 fn popup_origin(anchor: Pos2, size: Vec2, dock_pos: DockPosition, monitor: Rect) -> Pos2 {
 let raw = match dock_pos {
 DockPosition::Bottom => pos2(anchor.x - size.x / 2.0, anchor.y - size.y - 8.0),
-DockPosition::Top => pos2(anchor.x - size.x / 2.0, anchor.y + 8.0),
 DockPosition::Left => pos2(anchor.x + 8.0, anchor.y - size.y / 2.0),
 DockPosition::Right => pos2(anchor.x - size.x - 8.0, anchor.y - size.y / 2.0),
+#[allow(unreachable_patterns)]
+_ => pos2(anchor.x - size.x / 2.0, anchor.y + 8.0),
 };
 pos2(
 raw.x.clamp(monitor.left() + 8.0, (monitor.right() - size.x - 8.0).max(monitor.left() + 8.0)),
