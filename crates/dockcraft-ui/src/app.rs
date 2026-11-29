@@ -75,6 +75,9 @@ struct Metrics {
 /// Lignes de titres de fenêtres affichables sous une icône (aperçu au survol).
 const PREVIEW_LINES: usize = 5;
 /// Épaisseur de la bande de contact avec le bord de l'écran quand le Dock est masqué.
+#[cfg(windows)]
+const EDGE_PX: f32 = 6.0;
+#[cfg(not(windows))]
 const EDGE_PX: f32 = 2.0;
 
 impl Metrics {
@@ -996,13 +999,20 @@ impl DockApp {
         let force = self.launcher.is_some() || self.menu.is_some();
         self.visibility.update(now, dt, &Inputs { mode: hide_mode, reveal_delay: Duration::from_millis(self.cfg.dock.reveal_delay_ms), overlaps_active_window: overlaps, zone, force_visible: force });
         if self.visibility.value() <= 0.001 {
-            // Entièrement masqué : rien à dessiner ; seule la bande de contact (2 px) reçoit le curseur.
+            // Entièrement masqué : rien à dessiner ; seule la bande de contact reçoit le curseur.
             let strip_rect = base.rect((0.0, base.main_len()), (0.0, EDGE_PX / ppp));
+            let was_empty_or_different = self.last_region.as_ref().is_none_or(|r| r.first().is_none_or(|first| first.h > EDGE_PX.ceil() as u32 + 2 && first.w > EDGE_PX.ceil() as u32 + 2));
             self.update_input_region(strip_rect, ppp);
+            if was_empty_or_different {
+                if let Some(win) = self.native {
+                    let _ = self.backend.setup_dock_window(win, self.cfg.dock.position);
+                }
+            }
             self.layout = layout;
             self.schedule_wakes(&ctx, now);
             return;
         }
+
         let v = self.visibility.value();
         let eased = v * v * (3.0 - 2.0 * v);
         let fr = Frame { offset: (1.0 - eased) * (m.margin + m.shelf + m.grow + 12.0), ..base };
