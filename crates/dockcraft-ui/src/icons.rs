@@ -88,4 +88,10 @@ impl IconLoader {
         }
         self.textures.get(icon).map(|(_, t)| t.id()) // version plus petite en attendant
     }
+    /// Libère les textures des fenêtres qui ont été fermées.
+    pub fn retain_windows(&mut self, live: &HashSet<dockcraft_core::WindowId>) {
+        self.textures.retain(|k, _| !matches!(k, IconRef::Window(id) if !live.contains(id)));
+        self.failed.retain(|k| !matches!(k, IconRef::Window(id) if !live.contains(id)));
+    }
+
 }

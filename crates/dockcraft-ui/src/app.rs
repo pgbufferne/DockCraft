@@ -1317,10 +1317,13 @@ impl eframe::App for DockApp {
         }
         if self.layout_dirty {
             self.layout_dirty = false;
+            let live_ids: std::collections::HashSet<_> = self.model().windows.iter().map(|w| w.id).collect();
+            self.icons.retain_windows(&live_ids);
             self.model().trash_full = !dockcraft_platform::trash::is_empty();
             let layout = self.model().build_layout_with_capacity(&self.cfg, &*self.index, self.max_dock_items);
             self.layout = layout;
         }
+
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

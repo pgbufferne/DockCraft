@@ -1,5 +1,6 @@
 //! `dockcraft` : sans option, lance le Dock ; avec `--pin/--unpin/--badge/--bounce/--reload/--state/--quit`,
 //! envoie la commande JSON-RPC à l'instance en cours (socket Unix local) et affiche la réponse.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::{path::PathBuf, time::Duration};
 

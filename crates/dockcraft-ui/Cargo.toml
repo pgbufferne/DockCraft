@@ -10,7 +10,7 @@ license.workspace = true
 workspace = true
 
 [features]
-default = ["wgpu"]
+default = ["wgpu", "glow"]
 wgpu = ["eframe/wgpu"]
 glow = ["eframe/glow"]
 
