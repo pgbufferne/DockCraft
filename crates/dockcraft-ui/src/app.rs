@@ -1235,7 +1235,13 @@ impl DockApp {
         self.layout = layout;
         for app in first_bounce_done {
             self.bounce.remove(&app);
+            // Passe au premier plan la fenêtre nouvellement ouverte (contourne l'anti-vol de focus X11/Muffin).
+            let target = self.model().windows.iter().find(|w| w.app_id.as_deref() == Some(app.as_str())).map(|w| w.id);
+            if let Some(w) = target {
+                let _ = self.backend.activate_window(w);
+            }
         }
+
         self.bounce.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < BOUNCE_SECONDS);
 
         if !dropped.is_empty() {
