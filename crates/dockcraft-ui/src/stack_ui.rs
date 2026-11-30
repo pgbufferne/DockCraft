@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use dockcraft_core::{DockPosition, IconRef, config::StackDisplay};
+use dockcraft_core::{DockPosition, IconRef, Language, config::StackDisplay};
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 use crate::icons::IconLoader;
@@ -35,10 +35,11 @@ pub struct StackPopup {
     size: Vec2,
     opened: Instant,
     focus_requested: bool,
+    lang: Language,
 }
 
 impl StackPopup {
-    pub fn new(folder: PathBuf, title: String, display: StackDisplay, anchor: Pos2, dock_pos: DockPosition, monitor: Rect) -> Self {
+    pub fn new(folder: PathBuf, title: String, display: StackDisplay, anchor: Pos2, dock_pos: DockPosition, monitor: Rect, lang: Language) -> Self {
         let entries = read_entries(&folder);
         let size = popup_size(display, entries.len());
         let pos = popup_origin(anchor, size, dock_pos, monitor);
@@ -51,6 +52,7 @@ impl StackPopup {
             size,
             opened: Instant::now(),
             focus_requested: false,
+            lang,
         }
     }
 
@@ -131,10 +133,11 @@ impl StackPopup {
 
         egui::Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
             // En-tête : nom du dossier
+            let s = dockcraft_core::i18n::strings(self.lang);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&self.title).strong().size(13.5).color(fg));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(format!("{} élément(s)", self.entries.len())).size(11.5).color(sub_fg));
+                    ui.label(egui::RichText::new((s.items_count)(self.entries.len())).size(11.5).color(sub_fg));
                 });
             });
             ui.add_space(6.0);
@@ -146,7 +149,7 @@ impl StackPopup {
                 if self.entries.is_empty() {
                     ui.add_space(24.0);
                     ui.centered_and_justified(|ui| {
-                        ui.label(egui::RichText::new("Dossier vide ou introuvable").color(sub_fg));
+                        ui.label(egui::RichText::new(s.stack_empty).color(sub_fg));
                     });
                     return;
                 }
@@ -204,9 +207,9 @@ impl StackPopup {
             let (btn_rect, btn_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
             ui.painter().rect_filled(btn_rect, CornerRadius::from(7.0), hover_bg);
             let footer_label = if self.display == StackDisplay::Fan && self.entries.len() > 8 {
-                format!("Voir les {} éléments dans le gestionnaire", self.entries.len())
+                (s.view_items_in_fm)(self.entries.len())
             } else {
-                "Ouvrir dans le gestionnaire de fichiers".to_owned()
+                s.menu_open_fm.to_owned()
             };
 
             ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, footer_label, FontId::proportional(12.0), fg);
@@ -252,7 +255,7 @@ fn read_entries(folder: &Path) -> Vec<StackEntry> {
             }
             let path = e.path();
             // `symlink_metadata` lit les attributs du lien/jonction lui-même (sans le suivre vers Videos/Pictures).
-            let link_meta = fs::symlink_metadata(&path).ok()?;
+            let _link_meta = fs::symlink_metadata(&path).ok()?;
             #[cfg(windows)]
             {
                 use std::os::windows::fs::MetadataExt;

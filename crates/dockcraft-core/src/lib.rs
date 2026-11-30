@@ -2,10 +2,11 @@
 
 pub mod config;
 pub mod geometry;
+pub mod i18n;
 pub mod ipc;
 pub mod magnify;
 pub mod model;
 
-pub use config::{Config, ConfigError, ConfigEvent, ConfigStore, DockConfig, DockPosition, HideMode, ThemeMode};
+pub use config::{Config, ConfigError, ConfigEvent, ConfigStore, DockConfig, DockPosition, HideMode, Language, ResolvedLang, ThemeMode};
 pub use geometry::PxRect;
 pub use model::{AppCatalog, AppId, DockItem, DockLayout, DockModel, IconRef, ItemKind, WindowId, WindowInfo};

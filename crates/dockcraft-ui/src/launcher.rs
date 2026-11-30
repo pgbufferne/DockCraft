@@ -3,7 +3,7 @@
 
 use std::{sync::Arc, time::Instant};
 
-use dockcraft_core::{IconRef, PxRect};
+use dockcraft_core::{IconRef, Language, PxRect};
 use dockcraft_platform::{AppEntry, AppIndex};
 use egui::{Color32, CornerRadius, FontId, Key, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
@@ -54,10 +54,11 @@ impl Launcher {
     }
 
     /// Dessine la fenêtre (à appeler à chaque image tant qu'elle doit rester ouverte).
-    pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, monitor: PxRect, ppp: f32) -> Outcome {
+    pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, monitor: PxRect, ppp: f32, lang: Language) -> Outcome {
+        let s = dockcraft_core::i18n::strings(lang);
         let (mx, my, mw, mh) = (monitor.x as f32 / ppp, monitor.y as f32 / ppp, monitor.w as f32 / ppp, monitor.h as f32 / ppp);
         let builder = egui::ViewportBuilder::default()
-            .with_title("Applications — DockCraft")
+            .with_title(s.applications.to_owned() + " — DockCraft")
             .with_app_id("dockcraft-launcher")
             .with_decorations(false)
             .with_transparent(true)
@@ -101,7 +102,7 @@ impl Launcher {
 
             egui::Frame::NONE.fill(bg).corner_radius(CornerRadius::from(18.0)).stroke(Stroke::new(1.0, border)).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
                 ui.visuals_mut().override_text_color = Some(fg);
-                let search = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Rechercher une application…").font(FontId::proportional(19.0)).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
+                let search = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(s.search_hint).font(FontId::proportional(19.0)).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
                 if self.focus_search || !search.has_focus() {
                     search.request_focus();
                     self.focus_search = false;
@@ -115,7 +116,7 @@ impl Launcher {
                 let list = self.filtered();
                 if list.is_empty() {
                     ui.add_space(60.0);
-                    ui.vertical_centered(|ui| ui.label(egui::RichText::new("Aucune application trouvée").color(dim).size(16.0)));
+                    ui.vertical_centered(|ui| ui.label(egui::RichText::new(s.no_apps).color(dim).size(16.0)));
                     return;
                 }
                 self.selected = self.selected.min(list.len() - 1);

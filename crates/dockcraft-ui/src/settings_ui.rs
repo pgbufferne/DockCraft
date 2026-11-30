@@ -12,7 +12,7 @@ use std::{
 };
 
 use dockcraft_core::{
-    Config, DockPosition, HideMode, ThemeMode,
+    Config, DockPosition, HideMode, Language, ThemeMode,
     config::{ICON_SIZE_RANGE, MAGNIFICATION_RANGE, MAX_RECENT_APPS, OPACITY_RANGE, REVEAL_DELAY_RANGE},
     ipc::Command,
 };
@@ -71,12 +71,13 @@ pub enum Tab {
 
 impl Tab {
     const ALL: [Self; 4] = [Self::Appearance, Self::Position, Self::Windows, Self::Advanced];
-    fn label(self) -> &'static str {
+    fn label(self, lang: Language) -> &'static str {
+        let s = dockcraft_core::i18n::strings(lang);
         match self {
-            Self::Appearance => "Apparence",
-            Self::Position => "Position",
-            Self::Windows => "Fenêtres & Zones",
-            Self::Advanced => "Avancé & CLI",
+            Self::Appearance => s.tab_appearance,
+            Self::Position => s.tab_position,
+            Self::Windows => s.tab_windows,
+            Self::Advanced => s.tab_advanced,
         }
     }
     pub fn from_name(name: &str) -> Option<Self> {
@@ -139,8 +140,11 @@ impl PrefsWindow {
     /// À appeler à chaque image du Dock tant que la fenêtre doit rester ouverte ; ne rien appeler la ferme.
     pub fn show(&self, ctx: &egui::Context) {
         let center = self.lock().env.center;
+        let cfg = self.lock().cfg.clone();
+        let lang = cfg.dock.language;
+        let s = dockcraft_core::i18n::strings(lang);
         let builder = ViewportBuilder::default()
-            .with_title("Réglages du Dock")
+            .with_title(s.menu_prefs)
             .with_app_id("dockcraft-prefs")
             .with_inner_size(PREFS_SIZE)
             .with_min_inner_size([620.0, 460.0])
@@ -189,7 +193,8 @@ fn draw_prefs(ui: &mut Ui, shared: &Mutex<PrefsShared>, parent: &egui::Context) 
 
     egui::Frame::NONE.fill(c.bg).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
-        tab_bar(ui, &c, tab);
+        let lang = cfg.dock.language;
+        tab_bar(ui, &c, tab, lang);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, c.line);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -214,7 +219,7 @@ fn draw_prefs(ui: &mut Ui, shared: &Mutex<PrefsShared>, parent: &egui::Context) 
 
 // ───────────────────────────── briques de mise en page ─────────────────────────────
 
-fn tab_bar(ui: &mut Ui, c: &Colors, current: &mut Tab) {
+fn tab_bar(ui: &mut Ui, c: &Colors, current: &mut Tab, lang: Language) {
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         let (w, h) = (104.0, 66.0);
@@ -232,7 +237,7 @@ fn tab_bar(ui: &mut Ui, c: &Colors, current: &mut Tab) {
             }
             let color = if selected { c.accent } else { c.dim };
             paint_tab_icon(p, t, pos2(rect.center().x, rect.top() + 24.0), color);
-            p.text(pos2(rect.center().x, rect.bottom() - 15.0), egui::Align2::CENTER_CENTER, t.label(), FontId::proportional(12.5), if selected { c.text } else { c.dim });
+            p.text(pos2(rect.center().x, rect.bottom() - 15.0), egui::Align2::CENTER_CENTER, t.label(lang), FontId::proportional(12.5), if selected { c.text } else { c.dim });
             if resp.clicked() {
                 *current = t;
             }
@@ -360,40 +365,51 @@ fn slider_f32(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>
 
 fn tab_appearance(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
     let d = &mut cfg.dock;
-    section_title(ui, c, "Icônes");
+    let s = dockcraft_core::i18n::strings(d.language);
+    section_title(ui, c, s.section_icons);
     card(ui, c, |ui| {
-        row(ui, c, "Taille des icônes", Some("Taille au repos, en points"), |ui| slider_f32(ui, &mut d.icon_size, ICON_SIZE_RANGE, |v| format!("{v:.0} px")));
+        row(ui, c, s.label_icon_size, Some(s.hint_icon_size), |ui| slider_f32(ui, &mut d.icon_size, ICON_SIZE_RANGE, |v| format!("{v:.0} px")));
         divider(ui, c);
-        toggle_row(ui, c, "Agrandissement au survol", Some("Courbe gaussienne centrée sur le curseur"), &mut d.magnification_enabled);
+        toggle_row(ui, c, s.label_magnification, Some(s.hint_magnification), &mut d.magnification_enabled);
         ui.add_enabled_ui(d.magnification_enabled, |ui| {
-            row(ui, c, "Zoom de l'agrandissement", None, |ui| slider_f32(ui, &mut d.magnification_scale, MAGNIFICATION_RANGE, |v| format!("× {v:.2}")));
+            row(ui, c, s.label_zoom, None, |ui| slider_f32(ui, &mut d.magnification_scale, MAGNIFICATION_RANGE, |v| format!("× {v:.2}")));
         });
     });
-    section_title(ui, c, "Socle");
+    section_title(ui, c, s.section_shelf);
     card(ui, c, |ui| {
-        row(ui, c, "Opacité", Some("Translucidité du fond « verre »"), |ui| slider_f32(ui, &mut d.opacity, OPACITY_RANGE, |v| format!("{:.0} %", v * 100.0)));
+        row(ui, c, s.label_opacity, Some(s.hint_opacity), |ui| slider_f32(ui, &mut d.opacity, OPACITY_RANGE, |v| format!("{:.0} %", v * 100.0)));
         divider(ui, c);
-        row(ui, c, "Thème", None, |ui| {
-            segmented(ui, c, &mut d.theme, &[(ThemeMode::Auto, "Auto"), (ThemeMode::Light, "Clair"), (ThemeMode::Dark, "Sombre")]);
+        row(ui, c, s.label_theme, None, |ui| {
+            segmented(ui, c, &mut d.theme, &[(ThemeMode::Auto, s.theme_auto), (ThemeMode::Light, s.theme_light), (ThemeMode::Dark, s.theme_dark)]);
+        });
+        divider(ui, c);
+        row(ui, c, s.label_language, None, |ui| {
+            let current_lang = d.language;
+            egui::ComboBox::from_id_salt("lang").selected_text(current_lang.label(current_lang)).width(200.0).show_ui(ui, |ui| {
+                for l in Language::ALL {
+                    ui.selectable_value(&mut d.language, l, l.label(current_lang));
+                }
+            });
         });
     });
-    section_title(ui, c, "Indicateurs");
+    section_title(ui, c, s.section_indicators);
     card(ui, c, |ui| {
-        toggle_row(ui, c, "Points des applications actives", Some("Petit point sous l'icône d'une application ouverte"), &mut d.show_active_dots);
+        toggle_row(ui, c, s.label_active_dots, Some(s.hint_active_dots), &mut d.show_active_dots);
         divider(ui, c);
-        toggle_row(ui, c, "Pastilles de notification", Some("Compteur rouge (dockcraft --badge <app> <n>)"), &mut d.show_badges);
+        toggle_row(ui, c, s.label_badges, Some(s.hint_badges), &mut d.show_badges);
     });
 }
 
 fn tab_position(ui: &mut Ui, c: &Colors, cfg: &mut Config, monitors: &[String]) {
     let d = &mut cfg.dock;
-    section_title(ui, c, "Bord de l'écran");
+    let s = dockcraft_core::i18n::strings(d.language);
+    section_title(ui, c, s.section_edge);
     card(ui, c, |ui| {
-        ui.vertical_centered(|ui| edge_picker(ui, c, &mut d.position));
+        ui.vertical_centered(|ui| edge_picker(ui, c, &mut d.position, d.language));
     });
-    section_title(ui, c, "Écran");
+    section_title(ui, c, s.section_monitor);
     card(ui, c, |ui| {
-        row(ui, c, "Moniteur", Some("Le moniteur principal est toujours en premier"), |ui| {
+        row(ui, c, s.label_monitor, Some(s.hint_monitor), |ui| {
             let current = monitors.get(d.monitor_index).cloned().unwrap_or_else(|| format!("Écran {} (absent)", d.monitor_index));
             egui::ComboBox::from_id_salt("monitor").selected_text(current).width(240.0).show_ui(ui, |ui| {
                 for (i, label) in monitors.iter().enumerate() {
@@ -402,10 +418,10 @@ fn tab_position(ui: &mut Ui, c: &Colors, cfg: &mut Config, monitors: &[String]) 
             });
         });
     });
-    section_title(ui, c, "Masquage");
+    section_title(ui, c, s.section_hide);
     card(ui, c, |ui| {
-        row(ui, c, "Mode", None, |ui| {
-            segmented(ui, c, &mut d.hide_mode, &[(HideMode::AlwaysVisible, "Visible"), (HideMode::AutoHide, "Auto"), (HideMode::IntelligentDodge, "Intelligent")]);
+        row(ui, c, s.label_hide_mode, None, |ui| {
+            segmented(ui, c, &mut d.hide_mode, &[(HideMode::AlwaysVisible, s.hide_always), (HideMode::AutoHide, s.hide_auto), (HideMode::IntelligentDodge, s.hide_intelligent)]);
         });
         let hint = match d.hide_mode {
             HideMode::AlwaysVisible => "Le Dock reste affiché et réserve son espace : les fenêtres maximisées s'arrêtent au-dessus.",
@@ -415,7 +431,7 @@ fn tab_position(ui: &mut Ui, c: &Colors, cfg: &mut Config, monitors: &[String]) 
         ui.label(RichText::new(hint).size(11.5).color(c.dim));
         divider(ui, c);
         ui.add_enabled_ui(d.hide_mode != HideMode::AlwaysVisible, |ui| {
-            row(ui, c, "Délai d'apparition", Some("Temps passé au bord de l'écran avant la réapparition"), |ui| {
+            row(ui, c, s.label_reveal_delay, Some(s.hint_reveal_delay), |ui| {
                 let mut ms = d.reveal_delay_ms as f32;
                 slider_f32(ui, &mut ms, *REVEAL_DELAY_RANGE.start() as f32..=*REVEAL_DELAY_RANGE.end() as f32, |v| format!("{v:.0} ms"));
                 d.reveal_delay_ms = ms.round() as u64;
@@ -425,7 +441,7 @@ fn tab_position(ui: &mut Ui, c: &Colors, cfg: &mut Config, monitors: &[String]) 
 }
 
 /// Mini-écran avec trois bords cliquables.
-fn edge_picker(ui: &mut Ui, c: &Colors, pos: &mut DockPosition) {
+fn edge_picker(ui: &mut Ui, c: &Colors, pos: &mut DockPosition, lang: Language) {
     let (area, _) = ui.allocate_exact_size(vec2(300.0, 196.0), Sense::hover());
     let screen = Rect::from_min_size(pos2(area.center().x - 125.0, area.top() + 6.0), vec2(250.0, 140.0));
     let p = ui.painter();
@@ -458,32 +474,34 @@ fn edge_picker(ui: &mut Ui, c: &Colors, pos: &mut DockPosition) {
             *pos = which;
         }
     }
-    ui.painter().text(pos2(area.center().x, area.bottom() - 4.0), egui::Align2::CENTER_BOTTOM, format!("Dock : {}", pos.label().to_lowercase()), FontId::proportional(12.5), c.dim);
+    ui.painter().text(pos2(area.center().x, area.bottom() - 4.0), egui::Align2::CENTER_BOTTOM, format!("Dock : {}", pos.label(lang).to_lowercase()), FontId::proportional(12.5), c.dim);
 }
 
 fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
     let d = &mut cfg.dock;
-    section_title(ui, c, "Zones");
+    let s = dockcraft_core::i18n::strings(d.language);
+    section_title(ui, c, s.section_zones);
     card(ui, c, |ui| {
-        toggle_row(ui, c, "Applications récentes", Some(&format!("Jusqu'à {MAX_RECENT_APPS} applications ouvertes non épinglées, en zone 2")), &mut d.show_recent_apps);
+        toggle_row(ui, c, s.label_recent_apps, Some(&(s.recent_apps_hint)(MAX_RECENT_APPS)), &mut d.show_recent_apps);
         divider(ui, c);
-        toggle_row(ui, c, "Zones strictes", Some("Séparateurs entre apps, récentes et contenus (piles, corbeille). Désactivé : récentes fondues avec les apps"), &mut d.strict_zones);
+        toggle_row(ui, c, s.label_strict_zones, Some(s.hint_strict_zones), &mut d.strict_zones);
     });
-    section_title(ui, c, "Fenêtres");
+    section_title(ui, c, s.section_windows);
     card(ui, c, |ui| {
-        toggle_row(ui, c, "Réduire dans l'icône de l'application", Some("Pas d'aperçu de fenêtre réduite en zone 3 : elle reste sur l'icône de son application"), &mut d.minimize_to_app_icon);
+        toggle_row(ui, c, s.label_minimize_to_app, Some(s.hint_minimize_to_app), &mut d.minimize_to_app_icon);
         divider(ui, c);
-        toggle_row(ui, c, "Liste des fenêtres au survol", Some("Titres des fenêtres sous l'icône survolée (les miniatures d'image viendront plus tard)"), &mut d.hover_window_preview);
+        toggle_row(ui, c, s.label_window_list, Some(s.hint_window_list), &mut d.hover_window_preview);
     });
 }
 
 fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset_confirm: &mut bool, ipc_alive: &mut (Instant, bool)) {
-    section_title(ui, c, "Fichier de configuration");
+    let s = dockcraft_core::i18n::strings(cfg.dock.language);
+    section_title(ui, c, s.section_config_file);
     card(ui, c, |ui| {
         ui.add(egui::Label::new(RichText::new(env.config_path.display().to_string()).monospace().size(12.5).color(c.text)).selectable(true));
-        ui.label(RichText::new("Les modifications du fichier sont rechargées à chaud ; celles faites ici y sont enregistrées automatiquement.").size(11.5).color(c.dim));
+        ui.label(RichText::new(s.hint_config_file).size(11.5).color(c.dim));
         ui.horizontal(|ui| {
-            if ui.button("Ouvrir dans l'éditeur système").clicked() {
+            if ui.button(s.btn_open_editor).clicked() {
                 if !env.config_path.exists() {
                     let _ = cfg.save_atomic(&env.config_path); // xdg-open a besoin d'un fichier existant
                 }
@@ -491,7 +509,7 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
                     tracing::warn!("ouverture de {}: {e}", env.config_path.display());
                 }
             }
-            if ui.button("Copier le chemin").clicked() {
+            if ui.button(s.btn_copy_path).clicked() {
                 ui.ctx().copy_text(env.config_path.display().to_string());
             }
         });
@@ -500,7 +518,7 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
         }
     });
 
-    section_title(ui, c, "Contrôle à distance (CLI / MCP)");
+    section_title(ui, c, s.section_remote);
     card(ui, c, |ui| {
         if ipc_alive.0.elapsed() > Duration::from_secs(1) {
             // Une vraie requête `dock.state` : fonctionne pareil avec un socket Unix ou un named pipe.
@@ -508,8 +526,8 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             *ipc_alive = (Instant::now(), alive);
             ui.ctx().request_repaint_after(Duration::from_secs(1));
         }
-        row(ui, c, "Socket JSON-RPC", None, |ui| {
-            let (txt, col) = if ipc_alive.1 { ("à l'écoute", Color32::from_rgb(52, 199, 89)) } else { ("inactif", c.danger) };
+        row(ui, c, s.label_socket, None, |ui| {
+            let (txt, col) = if ipc_alive.1 { (s.status_listening, Color32::from_rgb(52, 199, 89)) } else { (s.status_inactive, c.danger) };
             ui.label(RichText::new(txt).size(13.0).color(col));
             let (r, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 4.5, col);
@@ -521,20 +539,20 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
         ui.label(RichText::new(format!("Backend : {} · même socket pour MCP (tools/list, tools/call)", env.backend)).size(11.5).color(c.dim));
     });
 
-    section_title(ui, c, "Réinitialisation");
+    section_title(ui, c, s.section_reset);
     card(ui, c, |ui| {
         if *reset_confirm {
-            ui.label(RichText::new("Tous les réglages reviennent aux valeurs par défaut. Les applications épinglées et les piles sont conservées.").size(12.5).color(c.text));
+            ui.label(RichText::new(s.hint_reset).size(12.5).color(c.text));
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(RichText::new("Confirmer la réinitialisation").color(Color32::WHITE)).fill(c.danger)).clicked() {
+                if ui.add(egui::Button::new(RichText::new(s.btn_confirm_reset).color(Color32::WHITE)).fill(c.danger)).clicked() {
                     cfg.reset_settings();
                     *reset_confirm = false;
                 }
-                if ui.button("Annuler").clicked() {
+                if ui.button(s.btn_cancel).clicked() {
                     *reset_confirm = false;
                 }
             });
-        } else if ui.button("Réinitialiser par défaut…").clicked() {
+        } else if ui.button(s.btn_reset).clicked() {
             *reset_confirm = true;
         }
     });

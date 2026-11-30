@@ -48,16 +48,108 @@ pub enum DockPosition {
     Right,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    Auto,
+    Fr,
+    En,
+}
+
+/// Langue résolue après détection ou choix direct.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolvedLang {
+    Fr,
+    En,
+}
+
+impl Language {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Fr, Self::En];
+
+    /// Human-readable label for this language, as shown in the UI.
+    pub fn label(self, lang: Language) -> &'static str {
+        let s = crate::i18n::strings(lang);
+        match self {
+            Self::Auto => s.lang_auto,
+            Self::Fr => s.lang_fr,
+            Self::En => s.lang_en,
+        }
+    }
+
+    /// Résout la langue : si `Fr` ou `En`, retourne celle-ci.
+    /// Si `Auto`, détecte la langue du système (variables d'environnement Linux / Windows).
+    pub fn resolve(self) -> ResolvedLang {
+        match self {
+            Language::Fr => ResolvedLang::Fr,
+            Language::En => ResolvedLang::En,
+            Language::Auto => Self::detect_system(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn detect_system() -> ResolvedLang {
+        use std::env;
+        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = env::var(var) {
+                if val.to_lowercase().contains("fr") || val.to_lowercase().contains("fr_FR") || val.to_lowercase().contains("frca") {
+                    return ResolvedLang::Fr;
+                }
+            }
+        }
+        ResolvedLang::En
+    }
+
+    #[cfg(target_os = "windows")]
+    fn detect_system() -> ResolvedLang {
+        ResolvedLang::En
+    }
+}
+
 impl DockPosition {
     pub const ALL: [Self; 3] = [Self::Bottom, Self::Left, Self::Right];
     pub const fn is_horizontal(self) -> bool {
         matches!(self, Self::Bottom)
     }
-    pub const fn label(self) -> &'static str {
+    pub fn label(self, lang: Language) -> &'static str {
+        let s = crate::i18n::strings(lang);
         match self {
-            Self::Bottom => "Bas",
-            Self::Left => "Gauche",
-            Self::Right => "Droite",
+            Self::Bottom => s.pos_bottom,
+            Self::Left => s.pos_left,
+            Self::Right => s.pos_right,
+        }
+    }
+}
+
+impl HideMode {
+    pub fn label(self, lang: Language) -> &'static str {
+        let s = crate::i18n::strings(lang);
+        match self {
+            Self::AlwaysVisible => s.hide_always,
+            Self::AutoHide => s.hide_auto,
+            Self::IntelligentDodge => s.hide_intelligent,
+        }
+    }
+}
+
+impl ThemeMode {
+    pub fn label(self, lang: Language) -> &'static str {
+        let s = crate::i18n::strings(lang);
+        match self {
+            Self::Auto => s.theme_auto,
+            Self::Light => s.theme_light,
+            Self::Dark => s.theme_dark,
+        }
+    }
+}
+
+impl StackDisplay {
+    pub fn label(self, lang: Language) -> &'static str {
+        let s = crate::i18n::strings(lang);
+        match self {
+            Self::Fan => s.stack_fan,
+            Self::Grid => s.stack_grid,
+            Self::List => s.stack_list,
         }
     }
 }
@@ -139,6 +231,12 @@ pub struct DockConfig {
     /// Délai de réapparition au contact du bord de l'écran.
     pub reveal_delay_ms: u64,
 
+    // ── Langue ──
+    #[serde(default)]
+    pub language: Language,
+
+    // ── Fenêtres & zones ──
+
     // ── Fenêtres & zones ──
     /// Zone 2 : jusqu'à [`MAX_RECENT_APPS`] applications actives non épinglées.
     pub show_recent_apps: bool,
@@ -187,6 +285,7 @@ impl Default for DockConfig {
             magnification_sigma: 1.5,
             show_labels: true,
             launcher_command: String::new(),
+            language: Language::Auto,
         }
     }
 }

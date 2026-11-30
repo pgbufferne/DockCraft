@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{Config, MAX_RECENT_APPS, StackDisplay, expand_tilde};
+use crate::config::{Config, Language, MAX_RECENT_APPS, StackDisplay, expand_tilde};
 
 /// Identifiant de fichier `.desktop`, ex. `org.gnome.Nautilus.desktop`.
 pub type AppId = String;
@@ -224,13 +224,13 @@ impl DockModel {
         }
     }
 
-    pub fn build_layout(&self, cfg: &Config, catalog: &dyn AppCatalog) -> DockLayout {
-        self.build_layout_with_capacity(cfg, catalog, None)
+    pub fn build_layout(&self, cfg: &Config, catalog: &dyn AppCatalog, lang: Language) -> DockLayout {
+        self.build_layout_with_capacity(cfg, catalog, None, lang)
     }
 
     /// Construit la disposition des 3 zones. Si `max_items` est atteint, les fenêtres réduites
     /// d'une même application en Zone 3 sont automatiquement regroupées sous une seule icône avec badge.
-    pub fn build_layout_with_capacity(&self, cfg: &Config, catalog: &dyn AppCatalog, max_items: Option<usize>) -> DockLayout {
+    pub fn build_layout_with_capacity(&self, cfg: &Config, catalog: &dyn AppCatalog, max_items: Option<usize>, lang: Language) -> DockLayout {
         let active_key = self.active.and_then(|id| self.windows.iter().find(|w| w.id == id)).map(group_key);
         let mut by_group: Vec<(String, Vec<&WindowInfo>)> = Vec::new();
         for w in &self.windows {
@@ -243,13 +243,14 @@ impl DockModel {
         let group_of = |key: &str| by_group.iter().find(|(k, _v)| k == key).map(|(_k, v)| v);
         let ids = |v: &Vec<&WindowInfo>| v.iter().map(|w| w.id).collect::<Vec<WindowId>>();
 
+        let s = crate::i18n::strings(lang);
         let mut layout = DockLayout::default();
 
         // Zone 1 : lanceur + épinglées.
         layout.zone1.push(DockItem {
             key: "launcher".into(),
             kind: ItemKind::Launcher,
-            label: "Applications".into(),
+            label: s.applications.to_owned(),
             app_id: None,
             icon: IconRef::Named("view-app-grid-symbolic".into()),
             running: false,
@@ -428,7 +429,7 @@ stack_display: None,
 layout.zone3.push(DockItem {
 key: "trash".into(),
 kind: ItemKind::Trash,
-label: "Corbeille".into(),
+label: s.trash.to_owned(),
 app_id: None,
 icon: IconRef::Named(if self.trash_full { "user-trash-full" } else { "user-trash" }.into()),
 running: false,
@@ -446,10 +447,10 @@ mod tests {
 use super::*;
 struct Cat;
 impl AppCatalog for Cat {
-fn label(&self, a: &str) -> Option {
+fn label(&self, a: &str) -> Option<String> {
 Some(a.trim_end_matches(".desktop").to_uppercase())
 }
-fn icon_name(&self, a: &str) -> Option {
+fn icon_name(&self, a: &str) -> Option<String> {
 Some(a.trim_end_matches(".desktop").into())
 }
 fn is_installed(&self, a: &str) -> bool {
@@ -470,7 +471,7 @@ fn zones_are_split_and_trash_is_last() {
 let c = cfg();
 let mut m = DockModel::new(&c);
 m.apply_snapshot(vec![win(1, Some("firefox.desktop"), false), win(2, Some("gimp.desktop"), false), win(3, Some("vlc.desktop"), true)], Some(WindowId(2)));
-let l = m.build_layout(&c, &Cat);
+let l = m.build_layout(&c, &Cat, Language::En);
 let z1: Vec<&str> = l.zone1.iter().map(|i| i.key.as_str()).collect();
 assert_eq!(z1, ["launcher", "app:firefox.desktop"], "ghost.desktop non installée est ignorée");
 assert!(l.zone1.get(1).unwrap().running);
@@ -487,18 +488,18 @@ fn running_apps_are_all_shown_and_closed_recents_capped_at_three() {
 let mut c = cfg();
 let mut m = DockModel::new(&c);
 // 5 applications ouvertes : toutes les 5 apparaissent en Zone 2.
-let wins: Vec = (1..=5).map(|i| win(i, Some(&format!("app{i}.desktop")), false)).collect();
+let wins: Vec<WindowInfo> = (1..=5).map(|i| win(i, Some(&format!("app{i}.desktop")), false)).collect();
 m.apply_snapshot(wins.clone(), Some(WindowId(3)));
 m.apply_snapshot(wins, Some(WindowId(1)));
-let l = m.build_layout(&c, &Cat);
+let l = m.build_layout(&c, &Cat, Language::En);
 assert_eq!(l.zone2.iter().map(|i| i.label.as_str()).collect::<Vec<&str>>(), ["APP1", "APP3", "APP2", "APP4", "APP5"]);
 // On ferme toutes les fenêtres : seules les 3 dernières fermées restent en Zone 2 (sans point lumineux).
 m.apply_snapshot(vec![], None);
-let l = m.build_layout(&c, &Cat);
+let l = m.build_layout(&c, &Cat, Language::En);
 assert_eq!(l.zone2.len(), 3);
 assert!(l.zone2.iter().all(|i| !i.running));
 c.dock.show_recent_apps = false;
-assert!(m.build_layout(&c, &Cat).zone2.is_empty());
+assert!(m.build_layout(&c, &Cat, Language::En).zone2.is_empty());
 }
 #[test]
 fn minimized_windows_group_when_capacity_exceeded() {
@@ -509,9 +510,9 @@ vec![win(1, Some("firefox.desktop"), true), win(2, Some("firefox.desktop"), true
 None,
 );
 // Sans contrainte : 3 miniatures séparées + Corbeille = 4 en Zone 3
-assert_eq!(m.build_layout_with_capacity(&c, &Cat, Some(20)).zone3.len(), 4);
+assert_eq!(m.build_layout_with_capacity(&c, &Cat, Some(20), Language::En).zone3.len(), 4);
 // Avec capacité dépassée : les 3 Firefox réduites fusionnent en 1 icône avec badge 3
-let l = m.build_layout_with_capacity(&c, &Cat, Some(4));
+let l = m.build_layout_with_capacity(&c, &Cat, Some(4), Language::En);
 assert_eq!(l.zone3.len(), 2);
 assert_eq!(l.zone3.first().unwrap().badge, 3);
 assert_eq!(l.zone3.first().unwrap().windows.len(), 3);
@@ -521,9 +522,9 @@ fn minimize_to_app_icon_hides_minimised_windows_from_zone_3() {
 let mut c = cfg();
 let mut m = DockModel::new(&c);
 m.apply_snapshot(vec![win(3, Some("vlc.desktop"), true)], None);
-assert_eq!(m.build_layout(&c, &Cat).zone3.iter().filter(|i| i.kind == ItemKind::Minimized).count(), 1);
+assert_eq!(m.build_layout(&c, &Cat, Language::En).zone3.iter().filter(|i| i.kind == ItemKind::Minimized).count(), 1);
 c.dock.minimize_to_app_icon = true;
-let l = m.build_layout(&c, &Cat);
+let l = m.build_layout(&c, &Cat, Language::En);
 assert!(l.zone3.iter().all(|i| i.kind != ItemKind::Minimized));
 assert_eq!(l.zone2.len(), 1, "l'application reste visible en zone 2");
 }

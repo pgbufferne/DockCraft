@@ -17,7 +17,7 @@ use std::{
 };
 
 use dockcraft_core::{
-    AppCatalog, Config, ConfigEvent, ConfigStore, DockItem, DockLayout, DockModel, DockPosition, HideMode, ItemKind, PxRect, ThemeMode,
+    AppCatalog, Config, ConfigEvent, ConfigStore, DockItem, DockLayout, DockModel, DockPosition, HideMode, ItemKind, Language, PxRect, ThemeMode,
     config::{RenderBackend, StackConfig},
     ipc::{Command, Handler, RpcError},
     magnify::{self, MagnifyParams, StripItem},
@@ -670,9 +670,10 @@ impl DockApp {
     /// Ouvre le menu contextuel adapté à `target`, ancré au bord extérieur du Dock sous le curseur
     /// (`local` : points, repère de la fenêtre du Dock).
     fn open_context_menu(&mut self, ppp: f32, local: egui::Pos2, target: MenuTarget) {
+        let lang = self.cfg.dock.language;
         let items = match &target {
-            MenuTarget::Global => menu_builders::dock_global_menu_items(&self.cfg),
-            MenuTarget::Item(item) => self.item_menu_items(item),
+            MenuTarget::Global => menu_builders::dock_global_menu_items(&self.cfg, lang),
+            MenuTarget::Item(item) => self.item_menu_items(item, lang),
         };
         // Le menu s'ancre au bord extérieur du socle (pas sur le curseur) : il ne recouvre jamais le Dock.
         let m = self.metrics;
@@ -689,10 +690,10 @@ impl DockApp {
     }
 
     /// Routage : le type de l'élément survolé décide du menu (cf. `menu_builders`).
-    fn item_menu_items(&self, item: &DockItem) -> Vec<MenuItem> {
+    fn item_menu_items(&self, item: &DockItem, lang: Language) -> Vec<MenuItem> {
         match item.kind {
-            ItemKind::Launcher => menu_builders::launcher_menu_items(self.category_data(), &self.cfg),
-            ItemKind::Stack => menu_builders::stack_menu_items(item.key.clone(), item.folder.clone(), item.stack_display.unwrap_or_default(), &self.cfg),
+            ItemKind::Launcher => menu_builders::launcher_menu_items(self.category_data(), &self.cfg, lang),
+            ItemKind::Stack => menu_builders::stack_menu_items(item.key.clone(), item.folder.clone(), item.stack_display.unwrap_or_default(), &self.cfg, lang),
             ItemKind::App => {
                 let model = self.model();
                 let windows = item
@@ -703,7 +704,7 @@ impl DockApp {
                     .collect();
                 let actions = item.app_id.as_deref().and_then(|a| self.index.get(a)).map(|e| e.actions.iter().map(|a| (a.id.clone(), a.name.clone())).collect()).unwrap_or_default();
                 let pinned = item.app_id.as_ref().is_some_and(|a| model.pinned.contains(a));
-                menu_builders::app_menu_items(&AppMenuData { app_id: item.app_id.clone(), windows, actions, pinned }, &self.cfg)
+                menu_builders::app_menu_items(&AppMenuData { app_id: item.app_id.clone(), windows, actions, pinned }, &self.cfg, lang)
             }
            ItemKind::Minimized => {
                 if item.windows.len() > 1 {
@@ -714,15 +715,15 @@ impl DockApp {
                         .filter_map(|id| model.windows.iter().find(|w| w.id == *id))
                         .map(|w| WindowEntry { id: w.id, title: w.title.clone(), minimized: w.minimized, active: model.active == Some(w.id) })
                         .collect();
-                    menu_builders::app_menu_items(&AppMenuData { app_id: None, windows, actions: vec![], pinned: false }, &self.cfg)
+                    menu_builders::app_menu_items(&AppMenuData { app_id: None, windows, actions: vec![], pinned: false }, &self.cfg, lang)
                 } else {
                     match item.windows.first() {
-                        Some(w) => menu_builders::minimized_menu_items(*w, &self.cfg),
-                        None => menu_builders::dock_global_menu_items(&self.cfg),
+                        Some(w) => menu_builders::minimized_menu_items(*w, &self.cfg, lang),
+                        None => menu_builders::dock_global_menu_items(&self.cfg, lang),
                     }
                 }
             }
-            ItemKind::Trash => menu_builders::trash_menu_items(dockcraft_platform::trash::is_empty(), &self.cfg),
+            ItemKind::Trash => menu_builders::trash_menu_items(dockcraft_platform::trash::is_empty(), &self.cfg, lang),
         }
     }
 
@@ -899,7 +900,8 @@ impl DockApp {
     fn show_launcher(&mut self, ctx: &egui::Context) {
         let Some(mut launcher) = self.launcher.take() else { return };
         let dark = self.dark_mode(ctx);
-        match launcher.show(ctx, &mut self.icons, dark, self.monitor, ctx.pixels_per_point()) {
+        let lang = self.cfg.dock.language;
+        match launcher.show(ctx, &mut self.icons, dark, self.monitor, ctx.pixels_per_point(), lang) {
             Outcome::Keep => self.launcher = Some(launcher),
             Outcome::Close => {
                 self.launcher_closed_at = Some(Instant::now());
@@ -1358,7 +1360,7 @@ impl DockApp {
                     };
                     let mon = self.monitor;
                     let monitor = Rect::from_min_size(pos2(mon.x as f32 / ppp, mon.y as f32 / ppp), vec2(mon.w as f32 / ppp, mon.h as f32 / ppp));
-                    self.stack_popup = Some(StackPopup::new(folder, item.label.clone(), item.stack_display.unwrap_or_default(), local_anchor + origin, pos, monitor));
+                    self.stack_popup = Some(StackPopup::new(folder, item.label.clone(), item.stack_display.unwrap_or_default(), local_anchor + origin, pos, monitor, self.cfg.dock.language));
                 }
 
             } else {
@@ -1426,7 +1428,8 @@ impl eframe::App for DockApp {
             let live_ids: std::collections::HashSet<_> = self.model().windows.iter().map(|w| w.id).collect();
             self.icons.retain_windows(&live_ids);
             self.model().trash_full = !dockcraft_platform::trash::is_empty();
-            let layout = self.model().build_layout_with_capacity(&self.cfg, &*self.index, self.max_dock_items);
+            let lang = self.cfg.dock.language;
+            let layout = self.model().build_layout_with_capacity(&self.cfg, &*self.index, self.max_dock_items, lang);
             self.layout = layout;
         }
 
