@@ -264,8 +264,12 @@ fn read_entries(folder: &Path) -> Vec<StackEntry> {
             let meta = fs::metadata(&path).ok()?;
             let is_dir = meta.is_dir();
             let modified = meta.modified().ok().unwrap_or(SystemTime::UNIX_EPOCH);
-            let native_icon = IconRef::Named(path.to_string_lossy().into_owned());
             let fallback_icon = IconRef::Named(icon_name_for(&path, is_dir).to_owned());
+            #[cfg(windows)]
+            let native_icon = IconRef::Named(path.to_string_lossy().into_owned());
+            #[cfg(not(windows))]
+            let native_icon = fallback_icon.clone();
+
             let name = strip_shortcut_ext(&raw_name);
             Some(StackEntry { name, path, native_icon, fallback_icon, is_dir, modified })
         })
