@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use dockcraft_core::{Config, DockPosition, HideMode, IconRef, WindowId};
+use dockcraft_core::{Config, DockPosition, HideMode, IconRef, WindowId, config::StackDisplay};
 
 use crate::menu_ui::{Mark, MenuCommand, MenuItem};
 
@@ -42,6 +42,8 @@ pub fn dock_global_menu_items(cfg: &Config) -> Vec<MenuItem> {
         MenuItem::cmd("Masquage automatique", MenuCommand::ToggleAutoHide).checked(d.hide_mode != HideMode::AlwaysVisible),
         MenuItem::submenu("Position à l'écran", DockPosition::ALL.iter().map(|&p| MenuItem::cmd(p.label(), MenuCommand::SetPosition(p)).radio(d.position == p)).collect()),
         MenuItem::cmd("Réduire dans l'icône de l'application", MenuCommand::ToggleMinimizeToApp).checked(d.minimize_to_app_icon),
+        MenuItem::Separator,
+        MenuItem::cmd("Ajouter un dossier…", MenuCommand::AddStack),
         MenuItem::Separator,
         MenuItem::cmd("Réglages du Dock…", MenuCommand::OpenPrefs),
         MenuItem::cmd("Recharger la configuration", MenuCommand::ReloadConfig),
@@ -161,10 +163,17 @@ pub fn minimized_menu_items(window: WindowId, cfg: &Config) -> Vec<MenuItem> {
     )
 }
 
-pub fn stack_menu_items(key: String, folder: Option<PathBuf>, cfg: &Config) -> Vec<MenuItem> {
+pub fn stack_menu_items(key: String, folder: Option<PathBuf>, display: StackDisplay, cfg: &Config) -> Vec<MenuItem> {
+    let modes = vec![
+        MenuItem::cmd("Éventail", MenuCommand::SetStackDisplay { key: key.clone(), display: StackDisplay::Fan }).radio(display == StackDisplay::Fan),
+        MenuItem::cmd("Grille", MenuCommand::SetStackDisplay { key: key.clone(), display: StackDisplay::Grid }).radio(display == StackDisplay::Grid),
+        MenuItem::cmd("Liste", MenuCommand::SetStackDisplay { key: key.clone(), display: StackDisplay::List }).radio(display == StackDisplay::List),
+    ];
     let open = MenuItem::cmd("Ouvrir dans le gestionnaire de fichiers", MenuCommand::OpenFolder(folder.clone().unwrap_or_default()));
-    with_dock_submenu(vec![if folder.is_some() { open } else { open.disabled() }, MenuItem::cmd("Retirer du Dock", MenuCommand::RemoveStack(key))], cfg)
+    let actions = vec![if folder.is_some() { open } else { open.disabled() }, MenuItem::cmd("Retirer du Dock", MenuCommand::RemoveStack(key))];
+    with_dock_submenu(join_groups(vec![modes, actions]), cfg)
 }
+
 
 pub fn trash_menu_items(is_empty: bool, cfg: &Config) -> Vec<MenuItem> {
     // « Confirmation rapide » : l'effacement définitif est derrière un sous-menu de confirmation explicite.

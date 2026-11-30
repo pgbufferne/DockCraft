@@ -14,7 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dockcraft_core::{DockPosition, IconRef, WindowId};
+use dockcraft_core::{DockPosition, IconRef, WindowId, config::StackDisplay};
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Margin, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 use crate::{
@@ -34,6 +34,7 @@ pub enum MenuCommand {
     ToggleMinimizeToApp,
     OpenPrefs,
     ReloadConfig,
+    AddStack,
     Quit,
     // Bouton « Applications »
     OpenLauncher,
@@ -48,6 +49,7 @@ pub enum MenuCommand {
     // Zone 3
     CloseWindow(WindowId),
     OpenFolder(PathBuf),
+    SetStackDisplay { key: String, display: StackDisplay },
     /// Clé de l'élément (`stack:<chemin>`), telle que construite par le modèle.
     RemoveStack(String),
     OpenTrash,

@@ -18,7 +18,7 @@ use std::{
 
 use dockcraft_core::{
     AppCatalog, Config, ConfigEvent, ConfigStore, DockItem, DockLayout, DockModel, DockPosition, HideMode, ItemKind, PxRect, ThemeMode,
-    config::RenderBackend,
+    config::{RenderBackend, StackConfig},
     ipc::{Command, Handler, RpcError},
     magnify::{self, MagnifyParams, StripItem},
     model::Slot,
@@ -27,6 +27,7 @@ use dockcraft_platform::{AppIndex, BackendError, BackendEvent, DesktopBackend, M
 use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
+
 
 use crate::{
     icons::IconLoader,
@@ -194,6 +195,8 @@ struct DockApp {
     model: Arc<Mutex<DockModel>>,
     backend_rx: mpsc::Receiver<BackendEvent>,
     cmd_rx: mpsc::Receiver<Command>,
+    folder_pick_tx: mpsc::Sender<PathBuf>,
+    folder_pick_rx: mpsc::Receiver<PathBuf>,
     icons: IconLoader,
 
     layout: DockLayout,
@@ -254,6 +257,7 @@ impl DockApp {
         let RunArgs { config_path, config, backend, index, socket_path } = args;
         let ctx = cc.egui_ctx.clone();
         let model = Arc::new(Mutex::new(DockModel::new(&config)));
+        let (folder_pick_tx, folder_pick_rx) = mpsc::channel();
         let wake: WakeFn = {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
@@ -272,6 +276,7 @@ impl DockApp {
                 None
             }
         };
+
 
         // Commandes IPC (CLI / agents MCP).
         let diag = Arc::new(Mutex::new(Value::Null));
@@ -297,6 +302,8 @@ impl DockApp {
             model,
             backend_rx,
             cmd_rx,
+            folder_pick_tx,
+            folder_pick_rx,
             icons,
             layout: DockLayout::default(),
             layout_dirty: true,
@@ -338,6 +345,23 @@ impl DockApp {
     fn model(&self) -> std::sync::MutexGuard<'_, DockModel> {
         self.model.lock().unwrap_or_else(|e| e.into_inner())
     }
+    fn add_stack_folder(&mut self, ctx: &egui::Context, folder: PathBuf) {
+    if !folder.is_dir() {
+        return;
+    }
+    let path_str = folder.to_string_lossy().into_owned();
+    let already = self.cfg.stacks.iter().any(|s| dockcraft_core::config::expand_tilde(&s.path) == folder || s.path == path_str);
+    if !already {
+        self.edit_config(ctx, |c| {
+            c.stacks.push(StackConfig {
+                path: path_str,
+                label: None,
+                display: dockcraft_core::config::StackDisplay::Fan,
+            });
+        });
+        self.flush_config();
+    }
+}
 
     // ── configuration : application immédiate, sauvegarde différée ──────────
 
@@ -668,6 +692,7 @@ impl DockApp {
     fn item_menu_items(&self, item: &DockItem) -> Vec<MenuItem> {
         match item.kind {
             ItemKind::Launcher => menu_builders::launcher_menu_items(self.category_data(), &self.cfg),
+            ItemKind::Stack => menu_builders::stack_menu_items(item.key.clone(), item.folder.clone(), item.stack_display.unwrap_or_default(), &self.cfg),
             ItemKind::App => {
                 let model = self.model();
                 let windows = item
@@ -697,7 +722,6 @@ impl DockApp {
                     }
                 }
             }
-            ItemKind::Stack => menu_builders::stack_menu_items(item.key.clone(), item.folder.clone(), &self.cfg),
             ItemKind::Trash => menu_builders::trash_menu_items(dockcraft_platform::trash::is_empty(), &self.cfg),
         }
     }
@@ -814,10 +838,33 @@ impl DockApp {
                     self.flush_config();
                 }
             }
+
+            MenuCommand::AddStack => {
+                let tx = self.folder_pick_tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    if let Some(folder) = pick_folder_dialog() {
+                        let _ = tx.send(folder);
+                        ctx.request_repaint();
+                    }
+                });
+            }
+
             MenuCommand::MinimizeWindows(ids) => ids.into_iter().for_each(|w| warn("réduction de la fenêtre", self.backend.minimize_window(w).map_err(|e| e.to_string()))),
             // `_NET_CLOSE_WINDOW` : fermeture « polie » par le WM (l'appli peut demander confirmation).
             MenuCommand::CloseWindows(ids) => ids.into_iter().for_each(|w| warn("fermeture de la fenêtre", self.backend.close_window(w).map_err(|e| e.to_string()))),
             // ── zone 3 ──
+
+            MenuCommand::SetStackDisplay { key, display } => {
+                self.edit_config(ctx, |c| {
+                    if let Some(s) = c.stacks.iter_mut().find(|s| format!("stack:{}", s.path) == key) {
+                        s.display = display;
+                    }
+                });
+                self.flush_config();
+                self.stack_popup = None;
+            }
+
             MenuCommand::CloseWindow(w) => warn("fermeture de la fenêtre", self.backend.close_window(w).map_err(|e| e.to_string())),
             MenuCommand::OpenFolder(path) => warn("ouverture du dossier", launch::open_path(&path).map_err(|e| e.to_string())),
             MenuCommand::RemoveStack(key) => {
@@ -1282,12 +1329,19 @@ impl DockApp {
         self.bounce.retain(|_, (t0, _)| t0.elapsed().as_secs_f32() < BOUNCE_SECONDS);
 
         if !dropped.is_empty() {
-            if let Some(item) = self.hovered.clone().filter(|i| i.kind == ItemKind::App) {
-                if let Err(e) = self.launch_app(&item, &dropped) {
-                    tracing::warn!("ouverture de fichiers avec « {} »: {e}", item.label);
+            let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = dropped.into_iter().partition(|p| p.is_dir());
+            for dir in dirs {
+                self.add_stack_folder(&ctx, dir);
+            }
+            if !files.is_empty() {
+                if let Some(item) = self.hovered.clone().filter(|i| i.kind == ItemKind::App) {
+                    if let Err(e) = self.launch_app(&item, &files) {
+                        tracing::warn!("ouverture de fichiers avec « {} »: {e}", item.label);
+                    }
                 }
             }
         }
+
         if let Some((item, rect)) = clicked {
             if item.kind == ItemKind::Stack {
                 if self.ignore_next_stack_click {
@@ -1352,6 +1406,10 @@ impl eframe::App for DockApp {
         self.poll_geometry(ctx);
         self.drain_events(ctx);
         self.drain_config_events(ctx);
+        while let Ok(folder) = self.folder_pick_rx.try_recv() {
+            self.add_stack_folder(ctx, folder);
+        }
+
         if let Some(changed) = self.prefs.as_ref().and_then(PrefsWindow::take_changed) {
             self.set_config(ctx, changed, true); // changement fait dans les préférences : appliqué puis sauvegardé
         }
@@ -1425,4 +1483,36 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
     let options = eframe::NativeOptions { viewport, renderer: renderer(&args.config), ..Default::default() };
 
     eframe::run_native("DockCraft", options, Box::new(move |cc| Ok(Box::new(DockApp::new(cc, args)?)))).map_err(|e| UiError::Gui(e.to_string()))
+}
+fn pick_folder_dialog() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let script = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = 'Choisir un dossier à ajouter au Dock'; if ($f.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $f.SelectedPath }";
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        return (!s.is_empty()).then(|| PathBuf::from(s));
+    }
+    #[cfg(not(windows))]
+    {
+        for (bin, args) in [
+            ("zenity", vec!["--file-selection", "--directory", "--title=Ajouter un dossier au Dock"]),
+            ("kdialog", vec!["--getexistingdirectory", "."]),
+        ] {
+            if let Ok(out) = std::process::Command::new(bin).args(&args).output() {
+                if out.status.success() {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                    if !s.is_empty() {
+                        return Some(PathBuf::from(s));
+                    }
+                }
+            }
+        }
+        None
+    }
 }

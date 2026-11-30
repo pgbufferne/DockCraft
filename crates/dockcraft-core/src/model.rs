@@ -147,12 +147,18 @@ impl DockModel {
     pub fn apply_snapshot(&mut self, windows: Vec<WindowInfo>, active: Option<WindowId>) {
         let prev_apps: HashSet<AppId> = self.windows.iter().filter_map(|w| w.app_id.clone()).collect();
         let next_apps: HashSet<AppId> = windows.iter().filter_map(|w| w.app_id.clone()).collect();
+        
 
-        // Toute application qui avait une fenêtre et n'en a plus rejoint les récentes fermées.
+        // Toute application qui avait une fenêtre et n'en a plus rejoint les récentes fermées (hors portails système).
         for app in prev_apps.difference(&next_apps) {
+            let low = app.to_ascii_lowercase();
+            if low.starts_with("xdg-desktop-portal") || low.contains("portal-gtk") || low.contains("portal-xapp") || low.contains("portal-kde") || low.contains("portal-gnome") {
+                continue;
+            }
             self.closed_recent.retain(|a| a != app);
             self.closed_recent.insert(0, app.clone());
         }
+
         // Toute application qui vient de s'ouvrir sort des fermées.
         self.closed_recent.retain(|a| !next_apps.contains(a));
         self.closed_recent.truncate(10);
