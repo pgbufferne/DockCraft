@@ -150,8 +150,9 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
       <h3 class="text-xl font-bold" data-i18n="f5t">Hot-Reload TOML Config</h3>
       <p class="mt-2 text-zinc-400" data-i18n="f5d">Edit your config file and watch the dock update instantly. No restart.</p>
       <pre class="mono mt-4 rounded-xl bg-black/40 !p-3 text-xs"><span class="c"># ~/.config/dockcraft/config.toml</span>
+<span class="k">[dock]</span>
 <span class="k">icon_size</span> = <span class="s">48</span>
-<span class="k">magnification</span> = <span class="s">1.8</span>
+<span class="k">magnification_scale</span> = <span class="s">1.8</span>
 <span class="k">position</span> = <span class="s">"bottom"</span></pre>
     </article>
     <article class="glass hov p-6">
@@ -184,7 +185,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
         <tbody>
           <tr class="border-t" style="border-color:var(--line)"><td class="p-3 font-semibold">Linux X11 / Cinnamon</td><td class="p-3"><span aria-hidden="true">✅</span> <span data-i18n="t_ok">Fully working</span></td></tr>
           <tr class="border-t" style="border-color:var(--line)"><td class="p-3 font-semibold">Linux Wayland</td><td class="p-3"><span aria-hidden="true">🚧</span> <span data-i18n="t_wip">In progress</span></td></tr>
-          <tr class="border-t" style="border-color:var(--line)"><td class="p-3 font-semibold">Windows 10 / 11</td><td class="p-3"><span aria-hidden="true">🧪</span> <span data-i18n="t_exp">Experimental</span></td></tr>
+          <tr class="border-t" style="border-color:var(--line)"><td class="p-3 font-semibold">Windows 10 / 11</td><td class="p-3"><span aria-hidden="true">✅</span> <span data-i18n="t_ok_win">Fully working</span></td></tr>
         </tbody>
       </table>
     </div>
@@ -223,11 +224,11 @@ dockcraft --state</pre>
 <section id="roadmap" class="max-w-3xl mx-auto px-4 sm:px-6 py-16 sm:py-20">
   <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight" data-i18n="r_title">Roadmap</h2>
   <div class="tl mt-10 space-y-8 pl-12">
-    <div class="relative"><span class="node done" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.1</div><h3 class="font-bold text-lg">X11 Foundations</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r1">Three-zone dock, magnification, launcher, hot-reload config.</p></div>
-    <div class="relative"><span class="node now" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.2</div><h3 class="font-bold text-lg">Context Menus &amp; Systray</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r2">Right-click menus and system tray integration.</p></div>
-    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v0.3</div><h3 class="font-bold text-lg">Stacks &amp; Previews</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r3">Folder stacks and live window previews.</p></div>
-    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v0.4</div><h3 class="font-bold text-lg">Wayland</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r4">First-class Wayland support.</p></div>
-    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v0.5</div><h3 class="font-bold text-lg">Windows</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r5">Stable Windows 10/11 backend.</p></div>
+    <div class="relative"><span class="node done" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.1</div><h3 class="font-bold text-lg" data-i18n="r1t">X11 Foundations</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r1">Three-zone dock, Gaussian magnification, built-in launcher, TOML hot-reload.</p></div>
+    <div class="relative"><span class="node done" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.2</div><h3 class="font-bold text-lg" data-i18n="r2t">Windows 10/11 &amp; Context Menus</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r2">Native Win32 backend (AppBar, .lnk shortcuts, Shell icons, UIPI close), cascading context menus, drag-and-drop of pinned icons, smart hiding and lightweight OpenGL rendering (glow ~40–70 MB).</p></div>
+    <div class="relative"><span class="node now" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.3.0</div><h3 class="font-bold text-lg" data-i18n="r3t">Interactive Stacks &amp; Multi-language</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r3">Folder stacks (Fan, Grid, List), add via drag-and-drop or native picker, window previews on hover, smart grouping of minimized windows and multilingual UI (French / English).</p></div>
+    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v0.4</div><h3 class="font-bold text-lg" data-i18n="r4t">Wayland</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r4">Full Wayland support (wlr-layer-shell).</p></div>
+    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v0.5</div><h3 class="font-bold text-lg" data-i18n="r5t">System Tray &amp; Top Edge</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r5">Minimized apps tracked in the system tray and dock placement at the top of the screen.</p></div>
   </div>
 </section>
 </main>
@@ -264,11 +265,15 @@ const I18N = {
   f6t:'CLI & IPC Controllable',f6d:'Script the running dock from your shell or any tool that can send a command.',
   a_title:'Four crates, one clear boundary.',a_sub:'Platform code stays out of the UI and the core logic, so each backend can evolve on its own.',
   a_bin:'binary · wires everything together',a_core:'config · model · IPC · no OS code',
-  t_plat:'Platform',t_stat:'Status',t_ok:'Fully working',t_wip:'In progress',t_exp:'Experimental',
+  t_plat:'Platform',t_stat:'Status',t_ok:'Fully working',t_ok_win:'Fully working',t_wip:'In progress',
   i_title:'Build it in a few minutes.',i_sub:'You need a recent stable Rust toolchain. X11 is the supported target today.',
   i1:'System dependencies (Debian / Ubuntu)',i2:'Build with Cargo',i3:'Control the running dock',copy:'Copy',copied:'Copied!',
-  r_title:'Roadmap',r1:'Three-zone dock, magnification, launcher, hot-reload config.',r2:'Right-click menus and system tray integration.',
-  r3:'Folder stacks and live window previews.',r4:'First-class Wayland support.',r5:'Stable Windows 10/11 backend.',
+  r_title:'Roadmap',
+  r1t:'X11 Foundations',r1:'Three-zone dock, Gaussian magnification, built-in launcher, TOML hot-reload.',
+  r2t:'Windows 10/11 & Context Menus',r2:'Native Win32 backend (AppBar, .lnk shortcuts, Shell icons, UIPI close), cascading context menus, drag-and-drop of pinned icons, smart hiding and lightweight OpenGL rendering (glow ~40–70 MB).',
+  r3t:'Interactive Stacks & Multi-language',r3:'Folder stacks (Fan, Grid, List), add via drag-and-drop or native picker, window previews on hover, smart grouping of minimized windows and multilingual UI (French / English).',
+  r4t:'Wayland',r4:'Full Wayland support (wlr-layer-shell).',
+  r5t:'System Tray & Top Edge',r5:'Minimized apps tracked in the system tray and dock placement at the top of the screen.',
   foot_lic:'Open source · MIT / Apache-2.0',
   tp_launcher:'Show applications',tp_files:'Files',tp_browser:'Firefox',tp_mail:'Mail',tp_code:'Visual Studio Code',tp_term:'Terminal',tp_chromium:'Chromium',tp_trash:'Trash',tp_term2:'Terminal — DockCraft Cargo Workspace',tp_min:'Minimized: Visual Studio Code'},
  fr:{nav_features:'Fonctionnalités',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'Voir sur GitHub',
@@ -286,11 +291,15 @@ const I18N = {
   f6t:'Pilotable par CLI & IPC',f6d:'Pilotez le dock en cours d’exécution depuis votre shell ou tout outil capable d’envoyer une commande.',
   a_title:'Quatre crates, une frontière claire.',a_sub:'Le code spécifique à la plateforme reste à l’écart de l’interface et de la logique, pour que chaque backend évolue seul.',
   a_bin:'binaire · assemble le tout',a_core:'config · modèle · IPC · aucun code OS',
-  t_plat:'Plateforme',t_stat:'Statut',t_ok:'Pleinement fonctionnel',t_wip:'En cours',t_exp:'Expérimental',
+  t_plat:'Plateforme',t_stat:'Statut',t_ok:'Pleinement fonctionnel',t_ok_win:'Fonctionnel',t_wip:'En cours',
   i_title:'Compilez-le en quelques minutes.',i_sub:'Il vous faut une toolchain Rust stable récente. X11 est la cible prise en charge aujourd’hui.',
   i1:'Dépendances système (Debian / Ubuntu)',i2:'Compiler avec Cargo',i3:'Piloter le dock en cours d’exécution',copy:'Copier',copied:'Copié !',
-  r_title:'Roadmap',r1:'Dock en trois zones, magnification, lanceur, config à chaud.',r2:'Menus clic droit et intégration de la zone de notification.',
-  r3:'Piles de dossiers et aperçus de fenêtres en direct.',r4:'Prise en charge complète de Wayland.',r5:'Backend Windows 10/11 stable.',
+  r_title:'Roadmap',
+  r1t:'Fondations X11',r1:'Dock en trois zones, magnification gaussienne, lanceur intégré, rechargement à chaud TOML.',
+  r2t:'Windows 10/11 & Menus contextuels',r2:'Backend natif Win32 (AppBar, raccourcis .lnk, icônes Shell, fermeture UIPI), menus contextuels en cascade, glisser-déposer des icônes épinglées, masquage intelligent et rendu léger OpenGL (glow ~40–70 Mo).',
+  r3t:'Piles interactives & Multilingue',r3:'Piles de dossiers (Éventail, Grille, Liste), ajout par glisser-déposer ou sélecteur natif, aperçu des fenêtres au survol, regroupement intelligent des fenêtres réduites et interface multilingue (français / anglais).',
+  r4t:'Wayland',r4:'Prise en charge complète de Wayland (wlr-layer-shell).',
+  r5t:'Zone de notification & Bord supérieur',r5:'Suivi des applications réduites dans la zone de notification et placement du Dock en haut de l’écran.',
   foot_lic:'Open source · MIT / Apache-2.0',
   tp_launcher:'Afficher les applications',tp_files:'Fichiers',tp_browser:'Firefox',tp_mail:'Courriel',tp_code:'Visual Studio Code',tp_term:'Terminal',tp_chromium:'Chromium',tp_trash:'Corbeille',tp_term2:'Terminal — DockCraft Cargo Workspace',tp_min:'Réduite : Visual Studio Code'}
 };
