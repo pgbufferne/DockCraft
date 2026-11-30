@@ -166,6 +166,21 @@ impl DesktopBackend for WindowsBackend {
     fn name(&self) -> &'static str {
         "windows"
     }
+    fn any_pointer_button_down(&self) -> bool {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetAsyncKeyState(vkey: i32) -> i16;
+        }
+        const VK_LBUTTON: i32 = 0x01;
+        const VK_RBUTTON: i32 = 0x02;
+        const VK_MBUTTON: i32 = 0x04;
+        unsafe {
+            (GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000 != 0)
+                || (GetAsyncKeyState(VK_RBUTTON) as u16 & 0x8000 != 0)
+                || (GetAsyncKeyState(VK_MBUTTON) as u16 & 0x8000 != 0)
+        }
+    }
+
 
     fn capabilities(&self) -> Capabilities {
         Capabilities { struts: true, input_region: true, window_list: true, minimize: true }

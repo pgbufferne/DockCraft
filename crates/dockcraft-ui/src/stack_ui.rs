@@ -255,7 +255,7 @@ fn read_entries(folder: &Path) -> Vec<StackEntry> {
             }
             let path = e.path();
             // `symlink_metadata` lit les attributs du lien/jonction lui-même (sans le suivre vers Videos/Pictures).
-            let _link_meta = fs::symlink_metadata(&path).ok()?;
+            let link_meta = fs::symlink_metadata(&path).ok()?;
             #[cfg(windows)]
             {
                 use std::os::windows::fs::MetadataExt;
