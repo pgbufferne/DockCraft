@@ -556,7 +556,7 @@ dependencies = [
 
 [[package]]
 name = "dockcraft"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "dockcraft-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dirs 7.0.0",
  "notify",
@@ -583,7 +583,7 @@ dependencies = [
 
 [[package]]
 name = "dockcraft-platform"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dockcraft-core",
  "eframe",
@@ -601,7 +601,7 @@ dependencies = [
 
 [[package]]
 name = "dockcraft-ui"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "dockcraft-core",
  "dockcraft-platform",

@@ -184,6 +184,11 @@ pub trait DesktopBackend: Send + Sync {
     fn close_window(&self, id: WindowId) -> Result<()>;
     /// Icône embarquée par la fenêtre (repli quand le thème n'en fournit pas).
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>>;
+    /// Indique si un bouton de la souris est actuellement enfoncé (pour fermer les menus au clic extérieur).
+    fn any_pointer_button_down(&self) -> bool {
+        false
+    }
+
 }
 
 #[cfg(test)]

@@ -119,4 +119,16 @@ impl DesktopBackend for X11Backend {
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>> {
         self.inner.window_icon(id.0 as u32, min_size)
     }
+    fn any_pointer_button_down(&self) -> bool {
+        use x11rb::protocol::xproto::KeyButMask;
+        let Ok(cookie) = self.inner.conn.query_pointer(self.inner.root) else {
+            return false;
+        };
+        let Ok(reply) = cookie.reply() else {
+            return false;
+        };
+        let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3 | KeyButMask::BUTTON4 | KeyButMask::BUTTON5;
+        reply.mask.intersects(buttons)
+    }
+
 }

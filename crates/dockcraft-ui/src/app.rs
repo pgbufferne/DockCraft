@@ -738,7 +738,8 @@ impl DockApp {
     fn show_menu(&mut self, ctx: &egui::Context) {
         let Some(mut session) = self.menu.take() else { return };
         let dark = self.dark_mode(ctx);
-        let out = session.show(ctx, &mut self.icons, dark);
+        let pointer_down = ctx.input(|i| i.pointer.any_down()) || self.backend.any_pointer_button_down();
+        let out = session.show(ctx, &mut self.icons, dark, pointer_down);
         if let Some(cmd) = out.command {
             self.run_menu_command(ctx, cmd);
         }

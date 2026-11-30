@@ -232,7 +232,7 @@ impl MenuSession {
     }
 
     /// À appeler à chaque image tant que le menu doit rester ouvert ; ne plus l'appeler le ferme.
-    pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool) -> MenuOutcome {
+     pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, outside_click: bool) -> MenuOutcome {
         let c = colors(dark);
         let ppp = ctx.pixels_per_point();
         let n = self.panels.len();
@@ -240,7 +240,7 @@ impl MenuSession {
         let mut clicked_submenu: Option<(usize, usize, Rect)> = None;
         let mut outcome = MenuOutcome::default();
         let mut focused_any = false;
-
+        let mut hovered_any = false;
         for k in 0..n {
             let panel = &self.panels[k];
             let items = items_at(&self.root, &panel.path);
@@ -256,8 +256,10 @@ impl MenuSession {
                 .with_inner_size(panel.size)
                 .with_position(panel.pos);
             ctx.show_viewport_immediate(ViewportId::from_hash_of(("dockcraft-menu", &panel.path)), builder, |ui, _class| {
-               let vctx = ui.ctx().clone();
+                let vctx = ui.ctx().clone();
                 focused_any |= vctx.input(|i| i.viewport().focused) == Some(true);
+                hovered_any |= vctx.input(|i| i.pointer.hover_pos().is_some());
+
                 if vctx.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested()) {
                     outcome.close = true;
                 }
@@ -275,6 +277,22 @@ impl MenuSession {
                 }
             });
         }
+        // Fermeture : Échap, action choisie, clic hors des panneaux, ou perte du focus.
+        let now = Instant::now();
+        if outside_click && !hovered_any && self.opened.elapsed() > Duration::from_millis(150) {
+            outcome.close = true;
+        }
+        if focused_any {
+            self.had_focus = true;
+            self.last_focus = now;
+        } else if self.had_focus && now.duration_since(self.last_focus) > Duration::from_millis(50) && self.opened.elapsed() > Duration::from_millis(300) {
+            outcome.close = true;
+        }
+        if outcome.close {
+            return outcome;
+        }
+        // Réveille l'UI régulièrement tant qu'un menu est ouvert pour capter les clics extérieurs.
+        ctx.request_repaint_after(Duration::from_millis(30));
 
         // Fermeture : Échap, action choisie, ou perte du focus par *tous* les panneaux (après l'avoir eu).
         let now = Instant::now();
