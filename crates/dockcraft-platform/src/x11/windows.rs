@@ -85,9 +85,17 @@ impl Inner {
         let gtk_app_id = text(&r_gtk);
         let pid = words(&r_pid).first().copied();
         // Les fenêtres de DockCraft lui-même (lanceur, menus) n'ont pas leur place dans le Dock.
+        // Les fenêtres de DockCraft lui-même (lanceur, menus, piles) sont ignorées,
+        // sauf la fenêtre des préférences (`dockcraft-prefs`) pour qu'on puisse la retrouver.
         if pid == Some(std::process::id()) {
-            return Ok(None);
+            let is_prefs = wm_instance.as_deref() == Some("dockcraft-prefs")
+                || wm_class.as_deref() == Some("dockcraft-prefs")
+                || text(&r_name).as_deref().is_some_and(|t| t.contains("Réglages du Dock") || t.contains("Dock Settings"));
+            if !is_prefs {
+                return Ok(None);
+            }
         }
+
         // WM_HINTS : `flags` est le 1er mot ; UrgencyHint = 1 << 8.
         let urgent_hint = words(&r_hints).first().is_some_and(|f| f & (1 << 8) != 0);
 

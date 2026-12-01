@@ -492,8 +492,23 @@ fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
     card(ui, c, |ui| {
         toggle_row(ui, c, s.label_minimize_to_app, Some(s.hint_minimize_to_app), &mut d.minimize_to_app_icon);
         divider(ui, c);
+        row(ui, c, s.label_active_click, Some(s.hint_active_click), |ui| {
+            use dockcraft_core::config::ActiveClickAction;
+            segmented(
+                ui,
+                c,
+                &mut d.active_click_action,
+                &[
+                    (ActiveClickAction::None, s.click_none),
+                    (ActiveClickAction::MinimizeActive, s.click_minimize_active),
+                    (ActiveClickAction::MinimizeAll, s.click_minimize_all),
+                ],
+            );
+        });
+        divider(ui, c);
         toggle_row(ui, c, s.label_window_list, Some(s.hint_window_list), &mut d.hover_window_preview);
     });
+
 }
 
 fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset_confirm: &mut bool, ipc_alive: &mut (Instant, bool)) {

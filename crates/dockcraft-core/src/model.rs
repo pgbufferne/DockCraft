@@ -155,9 +155,13 @@ impl DockModel {
             if low.starts_with("xdg-desktop-portal") || low.contains("portal-gtk") || low.contains("portal-xapp") || low.contains("portal-kde") || low.contains("portal-gnome") {
                 continue;
             }
+            if low.starts_with("dockcraft") || low.starts_with("xdg-desktop-portal") || low.contains("portal-gtk") || low.contains("portal-xapp") || low.contains("portal-kde") || low.contains("portal-gnome") {
+                continue;
+            }
             self.closed_recent.retain(|a| a != app);
             self.closed_recent.insert(0, app.clone());
         }
+
 
         // Toute application qui vient de s'ouvrir sort des fermées.
         self.closed_recent.retain(|a| !next_apps.contains(a));

@@ -122,15 +122,16 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
         }
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, Some(&mut pid));
-        if pid == std::process::id() {
-            return None;
-        }
-        // Application : par le chemin de l'exécutable (cible d'un raccourci du menu Démarrer). La « classe »
-        // (nom de l'exécutable sans extension, ex. `firefox`) regroupe les fenêtres des programmes inconnus.
         let exe = process_exe(pid);
-        if exe.as_deref().zip(own_exe()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) {
-            return None;
+        let is_own = pid == std::process::id()
+            || exe.as_deref().zip(own_exe()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+        if is_own {
+            let is_prefs = title.contains("Réglages du Dock") || title.contains("Dock Settings");
+            if !is_prefs {
+                return None;
+            }
         }
+
         // Les fenêtres de dossiers appartiennent à `explorer.exe` (un hôte) : on les reconnaît à leur classe.
         let entry = if window_class(h) == "CabinetWClass" { catalog.file_explorer() } else { exe.as_deref().and_then(|p| catalog.resolve_exe(Path::new(p))) };
         let app_id = entry.map(|e| e.id.clone());

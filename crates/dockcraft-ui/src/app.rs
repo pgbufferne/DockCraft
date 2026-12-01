@@ -940,10 +940,47 @@ impl DockApp {
 
             ItemKind::App if item.windows.is_empty() => self.launch_app(item, &[]),
             ItemKind::App | ItemKind::Minimized => {
-                // Plusieurs fenêtres : rotation ; une seule : activation (désiconifie si besoin).
-                let target = self.model().next_window(&item.windows);
-                target.map_or(Ok(()), |w| self.backend.activate_window(w).map_err(|e| e.to_string()))
+                use dockcraft_core::config::ActiveClickAction;
+                let action = self.cfg.dock.active_click_action;
+                let (active_win, visible_wins) = {
+                    let model = self.model();
+                    let active_in_item = model.active.filter(|a| item.windows.contains(a));
+                    let visible: Vec<_> = item
+                        .windows
+                        .iter()
+                        .copied()
+                        .filter(|id| model.windows.iter().any(|w| w.id == *id && !w.minimized))
+                        .collect();
+                    (active_in_item, visible)
+                };
+
+                if item.kind == ItemKind::App && active_win.is_some() && !visible_wins.is_empty() {
+                    match action {
+                        ActiveClickAction::MinimizeAll => {
+                            for w in visible_wins {
+                                let _ = self.backend.minimize_window(w);
+                            }
+                            Ok(())
+                        }
+                        ActiveClickAction::MinimizeActive if visible_wins.len() == 1 => {
+                            self.backend.minimize_window(visible_wins[0]).map_err(|e| e.to_string())
+                        }
+                        ActiveClickAction::MinimizeActive if item.windows.len() > 1 => {
+                            let target = self.model().next_window(&item.windows);
+                            target.map_or(Ok(()), |w| self.backend.activate_window(w).map_err(|e| e.to_string()))
+                        }
+                        _ => {
+                            let target = self.model().next_window(&item.windows);
+                            target.map_or(Ok(()), |w| self.backend.activate_window(w).map_err(|e| e.to_string()))
+                        }
+                    }
+                } else {
+                    // Plusieurs fenêtres : rotation ; une seule : activation (désiconifie si besoin).
+                    let target = self.model().next_window(&item.windows);
+                    target.map_or(Ok(()), |w| self.backend.activate_window(w).map_err(|e| e.to_string()))
+                }
             }
+
 
 
             ItemKind::Stack => item.folder.as_deref().map_or(Ok(()), |p| launch::open_path(p).map_err(|e| e.to_string())),

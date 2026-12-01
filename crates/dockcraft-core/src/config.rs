@@ -168,6 +168,30 @@ pub enum ThemeMode {
     Dark,
 }
 
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActiveClickAction {
+    /// Comportement macOS classique : ne fait rien (ou fait tourner les fenêtres).
+    #[default]
+    None,
+    /// Réduit la fenêtre active si elle est déjà au premier plan.
+    MinimizeActive,
+    /// Réduit toutes les fenêtres visibles de l'application.
+    MinimizeAll,
+}
+
+impl ActiveClickAction {
+    pub fn label(self, lang: Language) -> &'static str {
+        let s = crate::i18n::strings(lang);
+        match self {
+            Self::None => s.click_none,
+            Self::MinimizeActive => s.click_minimize_active,
+            Self::MinimizeAll => s.click_minimize_all,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HideMode {
@@ -239,9 +263,10 @@ pub struct DockConfig {
     #[serde(default)]
     pub language: Language,
 
-    // ── Fenêtres & zones ──
 
     // ── Fenêtres & zones ──
+    pub active_click_action: ActiveClickAction,
+
     /// Zone 2 : jusqu'à [`MAX_RECENT_APPS`] applications actives non épinglées.
     pub show_recent_apps: bool,
     /// `true` : pas de miniature de fenêtre réduite en zone 3 (la fenêtre reste sur l'icône de son appli).
@@ -274,6 +299,7 @@ impl Default for DockConfig {
             opacity: 0.85,
             show_active_dots: true,
             show_badges: true,
+            active_click_action: ActiveClickAction::None,
             position: DockPosition::Bottom,
             monitor_index: 0,
             hide_mode: HideMode::AlwaysVisible,

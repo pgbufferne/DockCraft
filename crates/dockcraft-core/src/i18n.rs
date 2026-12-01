@@ -94,6 +94,13 @@ pub struct Strings {
     pub section_windows: &'static str,
     pub label_minimize_to_app: &'static str,
     pub hint_minimize_to_app: &'static str,
+
+    pub label_active_click: &'static str,
+    pub hint_active_click: &'static str,
+    pub click_none: &'static str,
+    pub click_minimize_active: &'static str,
+    pub click_minimize_all: &'static str,
+
     pub label_window_list: &'static str,
     pub hint_window_list: &'static str,
 
@@ -140,6 +147,12 @@ pub const FR: Strings = Strings {
     pos_bottom: "Bas",
     pos_left: "Gauche",
     pos_right: "Droite",
+
+    label_active_click: "Clic sur l'icône active",
+    hint_active_click: "Action lorsqu'on clique sur une application déjà au premier plan",
+    click_none: "Rien",
+    click_minimize_active: "Réduire",
+    click_minimize_all: "Tout réduire",
 
 
     hide_always: "Visible",
@@ -265,6 +278,13 @@ pub const EN: Strings = Strings {
     theme_auto: "Auto",
     theme_light: "Light",
     theme_dark: "Dark",
+
+    label_active_click: "Click on active icon",
+    hint_active_click: "Action when clicking an application already in the foreground",
+    click_none: "Nothing",
+    click_minimize_active: "Minimize",
+    click_minimize_all: "Minimize all",
+
 
     stack_fan: "Fan",
     stack_grid: "Grid",
