@@ -8,10 +8,12 @@ pub struct Strings {
     pub open_trash: &'static str,
     pub confirm_trash: &'static str,
 
-    // ── Positions ──
+     // ── Positions ──
+    pub pos_top: &'static str,
     pub pos_bottom: &'static str,
     pub pos_left: &'static str,
     pub pos_right: &'static str,
+
 
     // ── Modes de masquage ──
     pub hide_always: &'static str,
@@ -134,9 +136,11 @@ pub const FR: Strings = Strings {
     open_trash: "Ouvrir la Corbeille",
     confirm_trash: "Confirmer la suppression définitive",
 
+    pos_top: "Haut",
     pos_bottom: "Bas",
     pos_left: "Gauche",
     pos_right: "Droite",
+
 
     hide_always: "Visible",
     hide_auto: "Auto",
@@ -248,9 +252,11 @@ pub const EN: Strings = Strings {
     open_trash: "Open Trash",
     confirm_trash: "Confirm permanent deletion",
 
+    pos_top: "Top",
     pos_bottom: "Bottom",
     pos_left: "Left",
     pos_right: "Right",
+
 
     hide_always: "Always Visible",
     hide_auto: "Auto Hide",

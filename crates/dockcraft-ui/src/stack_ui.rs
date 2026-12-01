@@ -318,15 +318,14 @@ vec2(280.0, 68.0 + rows * 30.0)
 }
 }
 fn popup_origin(anchor: Pos2, size: Vec2, dock_pos: DockPosition, monitor: Rect) -> Pos2 {
-let raw = match dock_pos {
-DockPosition::Bottom => pos2(anchor.x - size.x / 2.0, anchor.y - size.y - 8.0),
-DockPosition::Left => pos2(anchor.x + 8.0, anchor.y - size.y / 2.0),
-DockPosition::Right => pos2(anchor.x - size.x - 8.0, anchor.y - size.y / 2.0),
-#[allow(unreachable_patterns)]
-_ => pos2(anchor.x - size.x / 2.0, anchor.y + 8.0),
-};
-pos2(
-raw.x.clamp(monitor.left() + 8.0, (monitor.right() - size.x - 8.0).max(monitor.left() + 8.0)),
-raw.y.clamp(monitor.top() + 8.0, (monitor.bottom() - size.y - 8.0).max(monitor.top() + 8.0)),
-)
+    let raw = match dock_pos {
+        DockPosition::Top => pos2(anchor.x - size.x / 2.0, anchor.y + 8.0),
+        DockPosition::Bottom => pos2(anchor.x - size.x / 2.0, anchor.y - size.y - 8.0),
+        DockPosition::Left => pos2(anchor.x + 8.0, anchor.y - size.y / 2.0),
+        DockPosition::Right => pos2(anchor.x - size.x - 8.0, anchor.y - size.y / 2.0),
+    };
+    pos2(
+        raw.x.clamp(monitor.left() + 8.0, (monitor.right() - size.x - 8.0).max(monitor.left() + 8.0)),
+        raw.y.clamp(monitor.top() + 8.0, (monitor.bottom() - size.y - 8.0).max(monitor.top() + 8.0)),
+    )
 }

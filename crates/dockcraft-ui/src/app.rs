@@ -127,11 +127,13 @@ fn select_monitor(screen: &ScreenInfo, index: usize) -> MonitorInfo {
 fn window_rect(pos: DockPosition, m: &Metrics, mon: PxRect, ppp: f32) -> PxRect {
     let t = (m.window_thickness() * ppp).ceil() as u32;
     match pos {
+        DockPosition::Top => PxRect::new(mon.x, mon.y, mon.w, t),
         DockPosition::Bottom => PxRect::new(mon.x, mon.y + mon.h as i32 - t as i32, mon.w, t),
         DockPosition::Left => PxRect::new(mon.x, mon.y, t, mon.h),
         DockPosition::Right => PxRect::new(mon.x + mon.w as i32 - t as i32, mon.y, t, mon.h),
     }
 }
+
 
 /// Ce qui est sous le curseur lors d'un clic droit : détermine le menu affiché.
 #[derive(Debug, Clone)]
@@ -679,10 +681,12 @@ impl DockApp {
         let m = self.metrics;
         let inner = m.margin + m.shelf;
         let local = match self.cfg.dock.position {
+            DockPosition::Top => pos2(local.x, local.y.max(inner)),
             DockPosition::Bottom => pos2(local.x, local.y.min(self.content.y - inner)),
             DockPosition::Left => pos2(local.x.max(inner), local.y),
             DockPosition::Right => pos2(local.x.min(self.content.x - inner), local.y),
         };
+
         let origin = self.win_geom.or(self.wanted_rect).map_or(Vec2::ZERO, |g| vec2(g.x as f32, g.y as f32) / ppp);
         let mon = self.monitor;
         let monitor = Rect::from_min_size(pos2(mon.x as f32 / ppp, mon.y as f32 / ppp), vec2(mon.w as f32 / ppp, mon.h as f32 / ppp));
@@ -968,10 +972,12 @@ impl DockApp {
         let (s0, s1) = ((self.strip_extent.0 * ppp) as i32, (self.strip_extent.1 * ppp) as i32);
         let len = (s1 - s0).max(0) as u32;
         let band = match self.cfg.dock.position {
+            DockPosition::Top => PxRect::new(g.x + s0, g.y, len, t as u32),
             DockPosition::Bottom => PxRect::new(g.x + s0, g.y + g.h as i32 - t, len, t as u32),
             DockPosition::Left => PxRect::new(g.x, g.y + s0, t as u32, len),
             DockPosition::Right => PxRect::new(g.x + g.w as i32 - t, g.y + s0, t as u32, len),
         };
+
         a.intersects(&band)
     }
 
@@ -1074,9 +1080,14 @@ impl DockApp {
         let overlaps = hide_mode == HideMode::IntelligentDodge && self.active_overlaps_dock(ppp);
         let force = self.launcher.is_some() || self.menu.is_some() || self.stack_popup.is_some();
         self.visibility.update(now, dt, &Inputs { mode: hide_mode, reveal_delay: Duration::from_millis(self.cfg.dock.reveal_delay_ms), overlaps_active_window: overlaps, zone, force_visible: force });
-        if self.visibility.value() <= 0.001 {
-            // Entièrement masqué : rien à dessiner ; seule la bande de contact reçoit le curseur.
-            let strip_rect = base.rect((0.0, base.main_len()), (0.0, EDGE_PX / ppp));
+         if self.visibility.value() <= 0.001 {
+            // Entièrement masqué : seule la bande de contact sous le Dock réel reçoit le curseur.
+            let (s0, s1) = if self.strip_extent.1 > self.strip_extent.0 {
+                (self.strip_extent.0.max(0.0), self.strip_extent.1.min(base.main_len()))
+            } else {
+                (0.0, base.main_len())
+            };
+            let strip_rect = base.rect((s0, s1), (0.0, EDGE_PX / ppp));
             let was_empty_or_different = self.last_region.as_ref().is_none_or(|r| r.first().is_none_or(|first| first.h > EDGE_PX.ceil() as u32 + 2 && first.w > EDGE_PX.ceil() as u32 + 2));
             self.update_input_region(strip_rect, ppp);
             if was_empty_or_different {
@@ -1292,10 +1303,12 @@ impl DockApp {
             let height: f32 = galleys.iter().map(|g| g.size().y).sum::<f32>() + 2.0 * (galleys.len() as f32 - 1.0);
             let size = vec2(width + 16.0, height + 8.0);
             let anchor = match pos {
+                DockPosition::Top => pos2(rect.center().x, rect.bottom() + 6.0 + size.y / 2.0),
                 DockPosition::Bottom => pos2(rect.center().x, rect.top() - 6.0 - size.y / 2.0),
                 DockPosition::Left => pos2(rect.right() + 8.0 + size.x / 2.0, rect.center().y),
                 DockPosition::Right => pos2(rect.left() - 8.0 - size.x / 2.0, rect.center().y),
             };
+
             let mut bubble = Rect::from_center_size(anchor, size);
             let dx = (fr.win.left() - bubble.left()).max(0.0) - (bubble.right() - fr.win.right()).max(0.0);
             let dy = (fr.win.top() - bubble.top()).max(0.0) - (bubble.bottom() - fr.win.bottom()).max(0.0);
@@ -1355,10 +1368,12 @@ impl DockApp {
                     let origin = self.win_geom.or(self.wanted_rect).map_or(Vec2::ZERO, |g| vec2(g.x as f32, g.y as f32) / ppp);
                     let inner = m.margin + eff_shelf;
                     let local_anchor = match pos {
+                        DockPosition::Top => pos2(rect.center().x, inner),
                         DockPosition::Bottom => pos2(rect.center().x, self.content.y - inner),
                         DockPosition::Left => pos2(inner, rect.center().y),
                         DockPosition::Right => pos2(self.content.x - inner, rect.center().y),
                     };
+
                     let mon = self.monitor;
                     let monitor = Rect::from_min_size(pos2(mon.x as f32 / ppp, mon.y as f32 / ppp), vec2(mon.w as f32 / ppp, mon.h as f32 / ppp));
                     self.stack_popup = Some(StackPopup::new(folder, item.label.clone(), item.stack_display.unwrap_or_default(), local_anchor + origin, pos, monitor, self.cfg.dock.language));

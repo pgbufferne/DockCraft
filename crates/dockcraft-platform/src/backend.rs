@@ -94,6 +94,11 @@ impl StrutReservation {
         let (mr, mb) = (monitor.right().max(0) as u32, monitor.bottom().max(0) as u32);
         let mut s = Self::default();
         match edge {
+            DockPosition::Top => {
+                s.top = thickness + my;
+                s.top_start_x = mx;
+                s.top_end_x = mr.saturating_sub(1);
+            }
             DockPosition::Bottom => {
                 s.bottom = thickness + screen.1.saturating_sub(mb);
                 s.bottom_start_x = mx;
@@ -110,6 +115,7 @@ impl StrutReservation {
                 s.right_end_y = mb.saturating_sub(1);
             }
         }
+
         s
     }
 

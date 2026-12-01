@@ -75,6 +75,7 @@ impl Frame {
         use dockcraft_core::DockPosition::*;
         let cross = cross - self.offset;
         match self.edge {
+            Top => Pos2::new(main, self.win.top() + cross),
             Bottom => Pos2::new(main, self.win.bottom() - cross),
             Left => Pos2::new(self.win.left() + cross, main),
             Right => Pos2::new(self.win.right() - cross, main),
@@ -89,6 +90,7 @@ impl Frame {
     pub fn cross_of(&self, p: Pos2) -> f32 {
         use dockcraft_core::DockPosition::*;
         match self.edge {
+            Top => p.y - self.win.top(),
             Bottom => self.win.bottom() - p.y,
             Left => p.x - self.win.left(),
             Right => self.win.right() - p.x,
@@ -98,3 +100,4 @@ impl Frame {
         if self.edge.is_horizontal() { self.win.width() } else { self.win.height() }
     }
 }
+

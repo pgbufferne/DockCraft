@@ -156,12 +156,14 @@ fn clamp_into(p: Pos2, size: Vec2, monitor: Rect) -> Pos2 {
 /// gauche…). `anchor` est un point du bord extérieur du Dock.
 pub fn root_origin(anchor: Pos2, edge: DockPosition, size: Vec2, monitor: Rect) -> Pos2 {
     let p = match edge {
+        DockPosition::Top => pos2(anchor.x - size.x / 2.0, anchor.y + 12.0),
         DockPosition::Bottom => pos2(anchor.x - size.x / 2.0, anchor.y - size.y - 12.0),
         DockPosition::Left => pos2(anchor.x + 12.0, anchor.y - size.y / 2.0),
         DockPosition::Right => pos2(anchor.x - size.x - 12.0, anchor.y - size.y / 2.0),
     };
     clamp_into(p, size, monitor)
 }
+
 
 /// Sous-menu : accolé au bord droit du parent (à gauche s'il n'y a pas la place), première entrée alignée sur la
 /// ligne qui l'ouvre, remonté si le bas dépasse de l'écran.
@@ -178,11 +180,13 @@ pub fn flyout_origin(parent_pos: Pos2, parent_size: Vec2, row_top: f32, size: Ve
 pub fn bounds_for(anchor: Pos2, edge: DockPosition, monitor: Rect) -> Rect {
     let margin = 8.0;
     match edge {
+        DockPosition::Top => Rect::from_min_max(pos2(monitor.min.x, (anchor.y + margin).min(monitor.max.y - 120.0)), monitor.max),
         DockPosition::Bottom => Rect::from_min_max(monitor.min, pos2(monitor.max.x, (anchor.y - margin).max(monitor.min.y + 120.0))),
         DockPosition::Left => Rect::from_min_max(pos2((anchor.x + margin).min(monitor.max.x - 240.0), monitor.min.y), monitor.max),
         DockPosition::Right => Rect::from_min_max(monitor.min, pos2((anchor.x - margin).max(monitor.min.x + 240.0), monitor.max.y)),
     }
 }
+
 
 // ───────────────────────────── session ─────────────────────────────
 

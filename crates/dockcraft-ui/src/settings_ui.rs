@@ -449,10 +449,12 @@ fn edge_picker(ui: &mut Ui, c: &Colors, pos: &mut DockPosition, lang: Language) 
     p.rect_filled(Rect::from_center_size(pos2(screen.center().x, screen.bottom() + 8.0), vec2(60.0, 5.0)), CornerRadius::from(2.5), c.dim);
 
     let zones = [
+        (DockPosition::Top, Rect::from_min_max(pos2(screen.left() + 46.0, screen.top() + 8.0), pos2(screen.right() - 46.0, screen.top() + 24.0))),
         (DockPosition::Bottom, Rect::from_min_max(pos2(screen.left() + 46.0, screen.bottom() - 24.0), pos2(screen.right() - 46.0, screen.bottom() - 8.0))),
         (DockPosition::Left, Rect::from_min_max(pos2(screen.left() + 8.0, screen.top() + 26.0), pos2(screen.left() + 24.0, screen.bottom() - 26.0))),
         (DockPosition::Right, Rect::from_min_max(pos2(screen.right() - 24.0, screen.top() + 26.0), pos2(screen.right() - 8.0, screen.bottom() - 26.0))),
     ];
+
     for (which, r) in zones {
         let resp = ui.interact(r.expand(8.0), ui.scope_id().with(("edge", which as u8)), Sense::click());
         let selected = *pos == which;

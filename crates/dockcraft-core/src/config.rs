@@ -42,11 +42,13 @@ pub enum ConfigError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DockPosition {
+    Top,
     #[default]
     Bottom,
     Left,
     Right,
 }
+
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -107,19 +109,21 @@ impl Language {
 }
 
 impl DockPosition {
-    pub const ALL: [Self; 3] = [Self::Bottom, Self::Left, Self::Right];
+    pub const ALL: [Self; 4] = [Self::Top, Self::Bottom, Self::Left, Self::Right];
     pub const fn is_horizontal(self) -> bool {
-        matches!(self, Self::Bottom)
+        matches!(self, Self::Top | Self::Bottom)
     }
     pub fn label(self, lang: Language) -> &'static str {
         let s = crate::i18n::strings(lang);
         match self {
+            Self::Top => s.pos_top,
             Self::Bottom => s.pos_bottom,
             Self::Left => s.pos_left,
             Self::Right => s.pos_right,
         }
     }
 }
+
 
 impl HideMode {
     pub fn label(self, lang: Language) -> &'static str {
