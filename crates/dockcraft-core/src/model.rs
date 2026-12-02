@@ -115,6 +115,8 @@ pub struct DockModel {
     pub windows: Vec<WindowInfo>,
     pub active: Option<WindowId>,
     pub badges: HashMap<AppId, u32>,
+    /// Applications ayant eu au moins une fenêtre visible durant la session (évite les services système cachés au démarrage).
+    known_session_apps: HashSet<AppId>,
     pub background_apps: HashSet<AppId>,
     /// Clés de groupe actives, de la plus récemment focalisée à la plus ancienne.
     recent: Vec<String>,
@@ -162,10 +164,14 @@ impl DockModel {
         background: Vec<AppId>,
     ) {
         let next_apps: HashSet<AppId> = windows.iter().filter_map(|w| w.app_id.clone()).collect();
+        self.known_session_apps.extend(next_apps.iter().cloned());
+        self.known_session_apps.extend(self.pinned.iter().cloned());
+
         let next_bg: HashSet<AppId> = background
             .into_iter()
-            .filter(|a| !next_apps.contains(a))
+            .filter(|a| !next_apps.contains(a) )
             .collect();
+
 
         let mut prev_apps: HashSet<AppId> = self.windows.iter().filter_map(|w| w.app_id.clone()).collect();
         prev_apps.extend(self.background_apps.iter().cloned());

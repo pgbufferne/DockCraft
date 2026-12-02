@@ -163,6 +163,7 @@ impl IpcHandler {
             "badges": m.badges,
             "windows": m.windows.iter().map(|w| json!({"id": w.id.0, "title": w.title, "app_id": w.app_id, "minimized": w.minimized})).collect::<Vec<_>>(),
             "display": self.diag.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            "background_apps": m.background_apps,
         })
     }
 }

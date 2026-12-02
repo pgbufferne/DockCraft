@@ -91,6 +91,18 @@ fn process_exe(pid: u32) -> Option<String> {
     }
 }
 
+/// Indique si l'exécutable embarque au moins une icône (élimine les services/pilotes sans icône propre).
+fn exe_has_icon(exe: &str) -> bool {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ExtractIconExW(lpszFile: *const u16, nIconIndex: i32, phiconLarge: *mut isize, phiconSmall: *mut isize, nIcons: u32) -> u32;
+    }
+    let wide: Vec<u16> = exe.encode_utf16().chain(std::iter::once(0)).collect();
+    let count = unsafe { ExtractIconExW(wide.as_ptr(), -1, std::ptr::null_mut(), std::ptr::null_mut(), 0) };
+    count > 0 && count != u32::MAX
+}
+
+
 /// Chemin de notre propre exécutable : toute fenêtre d'un processus `dockcraft` (même autre que le nôtre,
 /// ex. un panneau de menu lancé à part) est exclue du Dock.
 fn own_exe() -> Option<&'static str> {
@@ -158,14 +170,42 @@ impl Inner {
             .filter_map(|&h| read_window(h, &self.index))
             .collect();
 
-        // Applications tournant en arrière-plan / systray (fenêtre cachée ou sans fenêtre visible,
-        // mais dont l'exécutable est résolu dans le catalogue).
+        // Applications tournant en arrière-plan / systray : uniquement les vraies applications
+        // utilisateur (hors composants système Windows et sous-processus helpers).
         let visible_apps: std::collections::HashSet<String> =
             windows.iter().filter_map(|w| w.app_id.clone()).collect();
+        let mut visible_exes: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for w in &windows {
+            if let Some(pid) = w.pid {
+                if let Some(exe) = process_exe(pid) {
+                    visible_exes.insert(exe.to_ascii_lowercase());
+                }
+            }
+        }
+
         let mut bg_set = std::collections::HashSet::new();
+        let mut seen_bg_exes = std::collections::HashSet::new();
         let self_pid = std::process::id();
         let own = own_exe();
+
         for &h in &all_hwnds {
+            if unsafe { IsWindowVisible(h).as_bool() } {
+                continue;
+            }
+            // Les fenêtres outil (`WS_EX_TOOLWINDOW`) cachées sans `WS_EX_APPWINDOW` sont des
+            // moniteurs de pilotes/services en arrière-plan, pas des applications utilisateur.
+            let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
+            if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
+                continue;
+            }
+            let win_title = title(h);
+
+            if win_title.is_empty()
+                || matches!(win_title.as_str(), "Default IME" | "MSCTFIME UI" | "GDI+ Window (explorer.exe)")
+                || win_title.starts_with("GDI+ Window")
+            {
+                continue;
+            }
             let mut pid = 0u32;
             // SAFETY : `pid` est valide pour l'écriture.
             unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
@@ -176,12 +216,48 @@ impl Inner {
             if own.is_some_and(|b| exe.eq_ignore_ascii_case(b)) {
                 continue;
             }
+            let exe_low = exe.to_ascii_lowercase();
+            // Si ce même exécutable a déjà une fenêtre visible, on l'ignore.
+            if visible_exes.contains(&exe_low) || !seen_bg_exes.insert(exe_low.clone()) {
+                continue;
+            }
+            // Exclure les utilitaires Windows et les sous-processus techniques (helpers, webview, updaters...).
+            let stem = Path::new(&exe_low).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            let is_sys_uwp = exe_low.contains("\\windowsapps\\microsoftwindows.")
+                || exe_low.contains("\\windowsapps\\microsoft.ui.")
+                || exe_low.contains("\\windowsapps\\microsoft.webview")
+                || exe_low.contains("\\windowsapps\\microsoft.sechealthui")
+                || exe_low.contains("\\windowsapps\\microsoft.screensketch");
+            if exe_low.starts_with("c:\\windows\\")
+                || is_sys_uwp
+                || exe_low.ends_with("\\explorer.exe")
+                || ["helper", "webview", "crashpad", "updater", "update", "service", "agent", "broker", "unins", "setup", "redist"]
+                    .iter()
+                    .any(|kw| stem.contains(kw))
+            {
+                continue;
+            }
+
+            if !exe_has_icon(&exe) {
+                continue;
+            }
+
             if let Some(entry) = self.index.resolve_exe(Path::new(&exe)) {
-                if !visible_apps.contains(&entry.id) {
+                let id_low = entry.id.to_ascii_lowercase();
+                // Ignorer les exécutables bruts sans raccourci .lnk (ex. `C:\Program Files\...\bgapp.exe.desktop`)
+                // et les démons pilotes/système connus (`PhoneExperienceHost`, `RadeonSoftware`).
+                let is_raw_path = id_low.contains(":\\");
+                let is_daemon = ["phoneexperiencehost", "radeonsoftware", "bgapp", "storpsctl", "uninstall", "désinstaller", "diagnostic", "readme", "aide", "help"]
+                    .iter()
+                    .any(|kw| id_low.contains(kw));
+                if !visible_apps.contains(&entry.id) && !is_raw_path && !is_daemon {
                     bg_set.insert(entry.id.clone());
                 }
             }
+
         }
+
+
         let mut background_apps: Vec<String> = bg_set.into_iter().collect();
         background_apps.sort();
 
