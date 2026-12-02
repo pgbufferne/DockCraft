@@ -40,6 +40,10 @@ pub struct Strings {
     pub menu_reload: &'static str,
     pub menu_quit: &'static str,
 
+    pub preview_off: &'static str,
+    pub preview_list: &'static str,
+    pub preview_thumbnails: &'static str,
+
     // ── Menu Lanceur ──
     pub menu_categories: &'static str,
     pub menu_open_launcher: &'static str,
@@ -176,6 +180,12 @@ pub const FR: Strings = Strings {
     menu_reload: "Recharger la configuration",
     menu_quit: "Quitter DockCraft",
 
+    label_window_list: "Aperçu des fenêtres au survol",
+    hint_window_list: "Afficher une liste interactive ou des miniatures des fenêtres ouvertes au survol",
+    preview_off: "Désactivé",
+    preview_list: "Liste",
+    preview_thumbnails: "Miniatures",
+
     menu_categories: "Catégories",
     menu_open_launcher: "Ouvrir le lanceur d'applications",
     menu_refresh_apps: "Rafraîchir la liste des applications",
@@ -226,8 +236,7 @@ pub const FR: Strings = Strings {
     section_windows: "Fenêtres",
     label_minimize_to_app: "Réduire dans l'icône de l'application",
     hint_minimize_to_app: "Pas d'aperçu de fenêtre réduite en zone 3 : elle reste sur l'icône de son application",
-    label_window_list: "Liste des fenêtres au survol",
-    hint_window_list: "Titres des fenêtres sous l'icône survolée (les miniatures d'image viendront plus tard)",
+
 
     section_config_file: "Fichier de configuration",
     hint_config_file: "Les modifications du fichier sont rechargées à chaud ; celles faites ici y sont enregistrées automatiquement.",
@@ -333,6 +342,12 @@ pub const EN: Strings = Strings {
     label_badges: "Notification badges",
     hint_badges: "Red counter (dockcraft --badge <app> <n>)",
 
+    label_window_list: "Window preview on hover",
+    hint_window_list: "Show an interactive list or live thumbnails of open windows when hovering",
+    preview_off: "Off",
+    preview_list: "List",
+    preview_thumbnails: "Thumbnails",
+
     section_edge: "Screen edge",
     section_monitor: "Monitor",
     label_monitor: "Monitor",
@@ -349,8 +364,8 @@ pub const EN: Strings = Strings {
     section_windows: "Windows",
     label_minimize_to_app: "Minimize to application icon",
     hint_minimize_to_app: "No preview for minimized window in zone 3: it stays on its application's icon",
-    label_window_list: "Window list on hover",
-    hint_window_list: "Window titles under hovered icon (image previews coming later)",
+
+
 
     section_config_file: "Configuration file",
     hint_config_file: "File modifications are reloaded on the fly; those made here are automatically saved.",

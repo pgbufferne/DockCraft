@@ -7,6 +7,7 @@ mod launcher;
 mod menu_builders;
 mod menu_ui;
 mod render;
+mod preview_ui;
 mod settings_ui;
 mod visibility;
 mod stack_ui;

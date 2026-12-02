@@ -18,7 +18,7 @@ use std::{
 
 use dockcraft_core::{
     AppCatalog, Config, ConfigEvent, ConfigStore, DockItem, DockLayout, DockModel, DockPosition, HideMode, ItemKind, Language, PxRect, ThemeMode,
-    config::{RenderBackend, StackConfig},
+    config::{HoverPreviewMode, RenderBackend, StackConfig},
     ipc::{Command, Handler, RpcError},
     magnify::{self, MagnifyParams, StripItem},
     model::Slot,
@@ -38,6 +38,8 @@ use crate::{
     settings_ui::{PrefsEnv, PrefsWindow, Tab},
     visibility::{Inputs, Visibility, Zone},
     stack_ui::{StackOutcome, StackPopup},
+    preview_ui::{PreviewOutcome, PreviewWindowItem, WindowPreviewPopup},
+
 
 };
 
@@ -91,12 +93,11 @@ impl Metrics {
         let label = if !d.show_labels {
             0.0
         } else if d.position.is_horizontal() {
-            34.0 + if d.hover_window_preview { PREVIEW_LINES as f32 * 17.0 } else { 0.0 }
-        } else if d.hover_window_preview {
-            280.0
+            34.0
         } else {
             190.0
         };
+
         Self { icon: d.icon_size, gap: d.spacing, pad: d.padding, margin: d.margin, shelf, grow, extra: grow + d.icon_size * 0.5 + label }
     }
     /// Épaisseur totale de la fenêtre (distance bord d'écran → bord intérieur).
@@ -210,6 +211,7 @@ struct DockApp {
     launcher_closed_at: Option<Instant>,    
     menu: Option<MenuSession>,
     stack_popup: Option<StackPopup>,
+    preview_popup: Option<WindowPreviewPopup>,
     ignore_next_stack_click: bool,
 
 
@@ -314,6 +316,7 @@ impl DockApp {
             launcher_closed_at: None,
             menu: None,
             stack_popup: None,
+            preview_popup: None,
             ignore_next_stack_click: false,
             trash_refresh: Arc::new(AtomicBool::new(false)),
             prefs: None,
@@ -770,6 +773,29 @@ impl DockApp {
             }
         }
     }
+    fn show_preview(&mut self, ctx: &egui::Context) {
+        let Some(mut popup) = self.preview_popup.take() else { return };
+        if self.menu.is_some() || self.stack_popup.is_some() || self.cfg.dock.hover_window_preview == HoverPreviewMode::Off {
+            return;
+        }
+        let dark = self.dark_mode(ctx);
+        let dock_icon_hovered = self.hovered.as_ref().is_some_and(|h| h.key == popup.item_key && !h.windows.is_empty());
+        let pointer_down = ctx.input(|i| i.pointer.any_down()) || self.backend.any_pointer_button_down();
+        match popup.show(ctx, &mut self.icons, dark, ctx.pixels_per_point(), dock_icon_hovered, pointer_down) {
+            PreviewOutcome::Keep => self.preview_popup = Some(popup),
+            PreviewOutcome::Close => {}
+            PreviewOutcome::Activate(w) => {
+                if let Err(e) = self.backend.activate_window(w) {
+                    tracing::warn!("activation de la fenêtre depuis l'aperçu: {e}");
+                }
+            }
+            PreviewOutcome::CloseWindow(w) => {
+                if let Err(e) = self.backend.close_window(w) {
+                    tracing::warn!("fermeture de la fenêtre depuis l'aperçu: {e}");
+                }
+            }
+        }
+    }
 
 
     /// Modifie la configuration (appliquée tout de suite, sauvegardée avec le debounce habituel).
@@ -1120,7 +1146,7 @@ impl DockApp {
 
         // 3. Masquage : machine à états (délai de réapparition, esquive de la fenêtre active…).
         let overlaps = hide_mode == HideMode::IntelligentDodge && self.active_overlaps_dock(ppp);
-        let force = self.launcher.is_some() || self.menu.is_some() || self.stack_popup.is_some();
+         let force = self.launcher.is_some() || self.menu.is_some() || self.stack_popup.is_some() || self.preview_popup.is_some();
         self.visibility.update(now, dt, &Inputs { mode: hide_mode, reveal_delay: Duration::from_millis(self.cfg.dock.reveal_delay_ms), overlaps_active_window: overlaps, zone, force_visible: force });
          if self.visibility.value() <= 0.001 {
             // Entièrement masqué : seule la bande de contact sous le Dock réel reçoit le curseur.
@@ -1325,45 +1351,70 @@ impl DockApp {
             }
         }
 
-        // 9. Étiquette au-dessus (ou à côté) de l'icône survolée, avec la liste des fenêtres si demandé.
-        // Pas d'étiquette tant qu'un menu est ouvert : elle resterait affichée sous le menu.
-        if let (true, Some((text, rect))) = (self.cfg.dock.show_labels && self.menu.is_none(), label) {
-            let titles: Vec<String> = if self.cfg.dock.hover_window_preview && !hovered_windows.is_empty() {
-                let model = self.model();
-                hovered_windows
-                    .iter()
-                    .filter_map(|id| model.windows.iter().find(|w| w.id == *id))
-                    .take(PREVIEW_LINES)
-                    .map(|w| if w.title.chars().count() > 42 { w.title.chars().take(41).collect::<String>() + "…" } else { w.title.clone() })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let mut galleys = vec![painter.layout_no_wrap(text, FontId::proportional(13.0), pal.label_fg)];
-            galleys.extend(titles.into_iter().map(|t| painter.layout_no_wrap(format!("• {t}"), FontId::proportional(11.5), pal.label_fg.gamma_multiply(0.72))));
-            let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max);
-            let height: f32 = galleys.iter().map(|g| g.size().y).sum::<f32>() + 2.0 * (galleys.len() as f32 - 1.0);
-            let size = vec2(width + 16.0, height + 8.0);
-            let anchor = match pos {
-                DockPosition::Top => pos2(rect.center().x, rect.bottom() + 6.0 + size.y / 2.0),
-                DockPosition::Bottom => pos2(rect.center().x, rect.top() - 6.0 - size.y / 2.0),
-                DockPosition::Left => pos2(rect.right() + 8.0 + size.x / 2.0, rect.center().y),
-                DockPosition::Right => pos2(rect.left() - 8.0 - size.x / 2.0, rect.center().y),
-            };
-
-            let mut bubble = Rect::from_center_size(anchor, size);
-            let dx = (fr.win.left() - bubble.left()).max(0.0) - (bubble.right() - fr.win.right()).max(0.0);
-            let dy = (fr.win.top() - bubble.top()).max(0.0) - (bubble.bottom() - fr.win.bottom()).max(0.0);
-            bubble = bubble.translate(vec2(dx, dy));
-            painter.rect(bubble, CornerRadius::from(7.0), pal.label_bg, Stroke::new(stroke_w, pal.shelf_border), StrokeKind::Inside);
-            let mut y = bubble.top() + 4.0;
-            for g in galleys {
-                let h = g.size().y;
-                painter.galley(pos2(bubble.left() + 8.0, y), g, pal.label_fg);
-                y += h + 2.0;
+         // 9. Aperçu au survol (Désactivé = étiquette macOS simple ; Liste / Miniatures = popup interactif).
+        let preview_mode = self.cfg.dock.hover_window_preview;
+        if let (true, Some(hov), Some((text, rect))) = (self.menu.is_none() && self.stack_popup.is_none(), hovered.as_ref(), label) {
+            if preview_mode != HoverPreviewMode::Off && !hovered_windows.is_empty() {
+                let items: Vec<PreviewWindowItem> = {
+                    let model = self.model();
+                    hovered_windows
+                        .iter()
+                        .filter_map(|id| model.windows.iter().find(|w| w.id == *id))
+                        .map(|w| PreviewWindowItem {
+                            id: w.id,
+                            title: w.title.clone(),
+                            minimized: w.minimized,
+                            active: model.active == Some(w.id),
+                        })
+                        .collect()
+                };
+                if !items.is_empty() {
+                    let origin = self.win_geom.or(self.wanted_rect).map_or(Vec2::ZERO, |g| vec2(g.x as f32, g.y as f32) / ppp);
+                    let inner = m.margin + eff_shelf;
+                    let local_anchor = match pos {
+                        DockPosition::Top => pos2(rect.center().x, inner),
+                        DockPosition::Bottom => pos2(rect.center().x, self.content.y - inner),
+                        DockPosition::Left => pos2(inner, rect.center().y),
+                        DockPosition::Right => pos2(self.content.x - inner, rect.center().y),
+                    };
+                    let mon = self.monitor;
+                    let monitor = Rect::from_min_size(pos2(mon.x as f32 / ppp, mon.y as f32 / ppp), vec2(mon.w as f32 / ppp, mon.h as f32 / ppp));
+                    let anchor = local_anchor + origin;
+                    match &mut self.preview_popup {
+                        Some(p) if p.item_key == hov.key && p.mode == preview_mode => {
+                            p.update_target(items, anchor);
+                        }
+                        _ => {
+                            self.preview_popup = Some(WindowPreviewPopup::new(
+                                hov.key.clone(),
+                                text,
+                                preview_mode,
+                                items,
+                                anchor,
+                                pos,
+                                monitor,
+                            ));
+                        }
+                    }
+                }
+            } else if self.cfg.dock.show_labels {
+                let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), pal.label_fg);
+                let size = vec2(galley.size().x + 16.0, galley.size().y + 8.0);
+                let anchor = match pos {
+                    DockPosition::Top => pos2(rect.center().x, rect.bottom() + 6.0 + size.y / 2.0),
+                    DockPosition::Bottom => pos2(rect.center().x, rect.top() - 6.0 - size.y / 2.0),
+                    DockPosition::Left => pos2(rect.right() + 8.0 + size.x / 2.0, rect.center().y),
+                    DockPosition::Right => pos2(rect.left() - 8.0 - size.x / 2.0, rect.center().y),
+                };
+                let mut bubble = Rect::from_center_size(anchor, size);
+                let dx = (fr.win.left() - bubble.left()).max(0.0) - (bubble.right() - fr.win.right()).max(0.0);
+                let dy = (fr.win.top() - bubble.top()).max(0.0) - (bubble.bottom() - fr.win.bottom()).max(0.0);
+                bubble = bubble.translate(vec2(dx, dy));
+                painter.rect(bubble, CornerRadius::from(7.0), pal.label_bg, Stroke::new(stroke_w, pal.shelf_border), StrokeKind::Inside);
+                painter.galley(pos2(bubble.left() + 8.0, bubble.top() + 4.0), galley, pal.label_fg);
             }
-
         }
+
 
         // 10. Région cliquable : le reste de la fenêtre (transparent) laisse passer les clics.
         let reach_out = if self.intensity > 0.01 || inside.is_some() { m.margin + eff_shelf + eff_grow + eff_icon * 0.5 } else { m.margin + eff_shelf };
@@ -1501,8 +1552,10 @@ impl eframe::App for DockApp {
         self.show_launcher(&ctx);
         self.show_menu(&ctx);
         self.show_stack(&ctx);
+        self.show_preview(&ctx);
         self.show_prefs(&ctx);
     }
+
 
     
     /// Fond totalement transparent : seul ce que `paint` dessine est visible.

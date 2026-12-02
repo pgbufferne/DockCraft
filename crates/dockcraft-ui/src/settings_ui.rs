@@ -251,7 +251,6 @@ fn paint_tab_icon(p: &Painter, tab: Tab, c: Pos2, color: Color32) {
     match tab {
         Tab::Appearance => {
             p.circle_stroke(c, 10.0, s);
-            // moitié pleine : le motif « contraste »
             let pts: Vec<Pos2> = (0..=16).map(|i| {
                 let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 16.0;
                 c + vec2(a.cos(), a.sin()) * 10.0 * -1.0
@@ -303,16 +302,19 @@ fn divider(ui: &mut Ui, c: &Colors) {
 fn row(ui: &mut Ui, c: &Colors, title: &str, hint: Option<&str>, control: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
+        let text_max_w = (ui.available_width() - 295.0).max(160.0);
         ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(title).size(14.0).color(c.text));
+            ui.set_max_width(text_max_w);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.add(egui::Label::new(RichText::new(title).size(14.0).color(c.text)).wrap());
             if let Some(h) = hint {
-                ui.label(RichText::new(h).size(11.5).color(c.dim));
+                ui.add(egui::Label::new(RichText::new(h).size(11.5).color(c.dim)).wrap());
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), control);
     });
 }
+
 
 /// Interrupteur façon macOS.
 fn toggle(ui: &mut Ui, c: &Colors, on: &mut bool) {
@@ -341,9 +343,10 @@ fn segmented<T: PartialEq + Copy>(ui: &mut Ui, c: &Colors, value: &mut T, option
     let w = 92.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w * options.len() as f32, 28.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::from(7.0), c.hover);
+    let salt = rect.min.y.to_bits();
     for (i, (v, label)) in options.iter().enumerate() {
         let r = Rect::from_min_size(rect.min + vec2(w * i as f32, 0.0), vec2(w, 28.0)).shrink(2.0);
-        let resp = ui.interact(r, ui.scope_id().with(("seg", i)), Sense::click());
+        let resp = ui.interact(r, ui.scope_id().with(("seg", salt, i)), Sense::click());
         let selected = *value == *v;
         if selected {
             ui.painter().rect(r, CornerRadius::from(5.5), c.card, Stroke::new(1.0, c.line), StrokeKind::Inside);
@@ -356,6 +359,7 @@ fn segmented<T: PartialEq + Copy>(ui: &mut Ui, c: &Colors, value: &mut T, option
     }
     changed
 }
+
 
 fn slider_f32(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, format: impl Fn(f64) -> String + 'static) {
     ui.add(egui::Slider::new(value, range).custom_formatter(move |v, _| format(v)).custom_parser(|s| s.trim().trim_end_matches(['%', 'p', 'x', ' ']).replace(',', ".").parse::<f64>().ok()));
@@ -461,7 +465,6 @@ fn edge_picker(ui: &mut Ui, c: &Colors, pos: &mut DockPosition, lang: Language) 
         let fill = if selected { c.accent } else if resp.hovered() { c.dim.gamma_multiply(0.55) } else { c.dim.gamma_multiply(0.28) };
         ui.painter().rect_filled(r, CornerRadius::from(7.0), fill);
         if selected {
-            // petites icônes dans la barre sélectionnée
             let horizontal = which.is_horizontal();
             for i in 0..5 {
                 let t = (i as f32 + 0.5) / 5.0;
@@ -506,9 +509,20 @@ fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
             );
         });
         divider(ui, c);
-        toggle_row(ui, c, s.label_window_list, Some(s.hint_window_list), &mut d.hover_window_preview);
+        row(ui, c, s.label_window_list, Some(s.hint_window_list), |ui| {
+            use dockcraft_core::config::HoverPreviewMode;
+            segmented(
+                ui,
+                c,
+                &mut d.hover_window_preview,
+                &[
+                    (HoverPreviewMode::Off, s.preview_off),
+                    (HoverPreviewMode::List, s.preview_list),
+                    (HoverPreviewMode::Thumbnails, s.preview_thumbnails),
+                ],
+            );
+        });
     });
-
 }
 
 fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset_confirm: &mut bool, ipc_alive: &mut (Instant, bool)) {
@@ -520,7 +534,7 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
         ui.horizontal(|ui| {
             if ui.button(s.btn_open_editor).clicked() {
                 if !env.config_path.exists() {
-                    let _ = cfg.save_atomic(&env.config_path); // xdg-open a besoin d'un fichier existant
+                    let _ = cfg.save_atomic(&env.config_path);
                 }
                 if let Err(e) = launch::open_path(&env.config_path) {
                     tracing::warn!("ouverture de {}: {e}", env.config_path.display());
@@ -538,7 +552,6 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
     section_title(ui, c, s.section_remote);
     card(ui, c, |ui| {
         if ipc_alive.0.elapsed() > Duration::from_secs(1) {
-            // Une vraie requête `dock.state` : fonctionne pareil avec un socket Unix ou un named pipe.
             let alive = env.socket_path.as_ref().is_some_and(|p| ipc_transport::request(p, &Command::State, Duration::from_millis(300)).is_ok());
             *ipc_alive = (Instant::now(), alive);
             ui.ctx().request_repaint_after(Duration::from_secs(1));

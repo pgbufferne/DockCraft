@@ -49,7 +49,6 @@ pub enum DockPosition {
     Right,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
@@ -124,7 +123,6 @@ impl DockPosition {
     }
 }
 
-
 impl HideMode {
     pub fn label(self, lang: Language) -> &'static str {
         let s = crate::i18n::strings(lang);
@@ -168,7 +166,6 @@ pub enum ThemeMode {
     Dark,
 }
 
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActiveClickAction {
@@ -188,6 +185,53 @@ impl ActiveClickAction {
             Self::None => s.click_none,
             Self::MinimizeActive => s.click_minimize_active,
             Self::MinimizeAll => s.click_minimize_all,
+        }
+    }
+}
+
+/// Mode de prévisualisation au survol d'une icône d'application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HoverPreviewMode {
+    /// Comportement macOS d'origine : simple étiquette du nom de l'application.
+    #[default]
+    Off,
+    /// Liste interactive des fenêtres ouvertes (clic pour activer, × pour fermer).
+    List,
+    /// Miniatures visuelles des fenêtres ouvertes.
+    Thumbnails,
+}
+
+// Désérialisation tolérante : accepte `true`/`false` (ancien format booléen) en plus des
+// variantes textuelles (`off`, `list`, `thumbnails`).
+impl<'de> Deserialize<'de> for HoverPreviewMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bool(bool),
+            Str(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Bool(false) => Ok(Self::Off),
+            Raw::Bool(true) => Ok(Self::List),
+            Raw::Str(s) => match s.as_str() {
+                "off" | "none" | "false" => Ok(Self::Off),
+                "list" | "true" => Ok(Self::List),
+                "thumbnails" | "thumbs" => Ok(Self::Thumbnails),
+                _ => Ok(Self::Off),
+            },
+        }
+    }
+}
+
+impl HoverPreviewMode {
+    pub fn label(self, lang: Language) -> &'static str {
+        let s = crate::i18n::strings(lang);
+        match self {
+            Self::Off => s.preview_off,
+            Self::List => s.preview_list,
+            Self::Thumbnails => s.preview_thumbnails,
         }
     }
 }
@@ -263,7 +307,6 @@ pub struct DockConfig {
     #[serde(default)]
     pub language: Language,
 
-
     // ── Fenêtres & zones ──
     pub active_click_action: ActiveClickAction,
 
@@ -271,8 +314,8 @@ pub struct DockConfig {
     pub show_recent_apps: bool,
     /// `true` : pas de miniature de fenêtre réduite en zone 3 (la fenêtre reste sur l'icône de son appli).
     pub minimize_to_app_icon: bool,
-    /// Liste des fenêtres de l'application sous l'icône survolée.
-    pub hover_window_preview: bool,
+    /// Mode de prévisualisation des fenêtres au survol d'une icône d'application.
+    pub hover_window_preview: HoverPreviewMode,
     /// `true` : séparateurs entre les trois zones (apps | récentes | contenus). `false` : les récentes
     /// se fondent avec les épinglées ; seul le séparateur avant piles et corbeille subsiste.
     pub strict_zones: bool,
@@ -306,7 +349,7 @@ impl Default for DockConfig {
             reveal_delay_ms: 150,
             show_recent_apps: true,
             minimize_to_app_icon: false,
-            hover_window_preview: false,
+            hover_window_preview: HoverPreviewMode::Off,
             strict_zones: true,
             spacing: 6.0,
             margin: 6.0,
@@ -633,7 +676,7 @@ mod tests {
         let d = DockConfig::default();
         assert_eq!((d.icon_size, d.magnification_enabled, d.magnification_scale, d.theme, d.opacity), (48.0, true, 1.6, ThemeMode::Auto, 0.85));
         assert_eq!((d.show_active_dots, d.show_badges, d.position, d.monitor_index, d.hide_mode, d.reveal_delay_ms), (true, true, DockPosition::Bottom, 0, HideMode::AlwaysVisible, 150));
-        assert_eq!((d.show_recent_apps, d.minimize_to_app_icon, d.hover_window_preview, d.strict_zones), (true, false, false, true));
+        assert_eq!((d.show_recent_apps, d.minimize_to_app_icon, d.hover_window_preview, d.strict_zones), (true, false, HoverPreviewMode::Off, true));
     }
 
     #[test]
@@ -648,8 +691,19 @@ mod tests {
         let mut c = Config::default();
         c.dock.hide_mode = HideMode::IntelligentDodge;
         c.dock.position = DockPosition::Right;
+        c.dock.hover_window_preview = HoverPreviewMode::Thumbnails;
         let text = c.to_toml().unwrap();
-        assert!(text.contains("hide_mode = \"intelligent_dodge\"") && text.contains("position = \"right\"") && text.contains("theme = \"auto\""), "{text}");
+        assert!(text.contains("hide_mode = \"intelligent_dodge\"") && text.contains("position = \"right\"") && text.contains("theme = \"auto\"") && text.contains("hover_window_preview = \"thumbnails\""), "{text}");
+    }
+
+    #[test]
+    fn hover_preview_accepts_legacy_bool() {
+        let c = Config::parse("[dock]\nhover_window_preview = true\n").unwrap();
+        assert_eq!(c.dock.hover_window_preview, HoverPreviewMode::List);
+        let c = Config::parse("[dock]\nhover_window_preview = false\n").unwrap();
+        assert_eq!(c.dock.hover_window_preview, HoverPreviewMode::Off);
+        let c = Config::parse("[dock]\nhover_window_preview = \"thumbnails\"\n").unwrap();
+        assert_eq!(c.dock.hover_window_preview, HoverPreviewMode::Thumbnails);
     }
 
     #[test]

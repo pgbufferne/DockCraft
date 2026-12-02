@@ -115,7 +115,6 @@ impl StrutReservation {
                 s.right_end_y = mb.saturating_sub(1);
             }
         }
-
         s
     }
 
@@ -143,7 +142,6 @@ pub struct DesktopSnapshot {
     /// Applications tournant en arrière-plan / systray sans fenêtre visible (ex. Discord, Spotify, Steam).
     pub background_apps: Vec<String>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {
@@ -193,11 +191,15 @@ pub trait DesktopBackend: Send + Sync {
     fn close_window(&self, id: WindowId) -> Result<()>;
     /// Icône embarquée par la fenêtre (repli quand le thème n'en fournit pas).
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>>;
+    /// Capture une miniature visuelle (RGBA prémultiplié) d'une fenêtre ouverte.
+    /// Par défaut : non pris en charge (retourne `Ok(None)`).
+    fn window_thumbnail(&self, _id: WindowId, _max_w: u32, _max_h: u32) -> Result<Option<IconImage>> {
+        Ok(None)
+    }
     /// Indique si un bouton de la souris est actuellement enfoncé (pour fermer les menus au clic extérieur).
     fn any_pointer_button_down(&self) -> bool {
         false
     }
-
 }
 
 #[cfg(test)]

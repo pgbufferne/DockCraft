@@ -56,7 +56,6 @@ use windows::Win32::{
         WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
         WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     },
-
 };
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 
@@ -180,7 +179,6 @@ impl DesktopBackend for WindowsBackend {
                 || (GetAsyncKeyState(VK_MBUTTON) as u16 & 0x8000 != 0)
         }
     }
-
 
     fn capabilities(&self) -> Capabilities {
         Capabilities { struts: true, input_region: true, window_list: true, minimize: true }
@@ -315,10 +313,88 @@ impl DesktopBackend for WindowsBackend {
         Ok(())
     }
 
-
-
-
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>> {
         Ok(icons::window_icon(hwnd(id.0), min_size))
+    }
+
+    fn window_thumbnail(&self, id: WindowId, max_w: u32, max_h: u32) -> Result<Option<IconImage>> {
+        use windows::Win32::{
+            Foundation::{HWND, RECT},
+            Graphics::Gdi::{
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, SelectObject,
+            },
+            Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
+            UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindowVisible},
+        };
+        let h = HWND(id.0 as usize as *mut _);
+        unsafe {
+            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+                return Ok(None);
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(h, &mut r).is_err() {
+                return Ok(None);
+            }
+            let sw = (r.right - r.left).max(0) as usize;
+            let sh = (r.bottom - r.top).max(0) as usize;
+            if sw == 0 || sh == 0 {
+                return Ok(None);
+            }
+            let hdc_mem = CreateCompatibleDC(None);
+            if hdc_mem.is_invalid() {
+                return Ok(None);
+            }
+            let hbmp = CreateCompatibleBitmap(hdc_mem, sw as i32, sh as i32);
+            if hbmp.is_invalid() {
+                let _ = DeleteDC(hdc_mem);
+                return Ok(None);
+            }
+            let old = SelectObject(hdc_mem, hbmp.into());
+            // PW_RENDERFULLCONTENT (2) permet de capturer les fenêtres DirectComposition / Chrome / Electron.
+            let ok = PrintWindow(h, hdc_mem, PRINT_WINDOW_FLAGS(2)).as_bool() || PrintWindow(h, hdc_mem, PRINT_WINDOW_FLAGS(0)).as_bool();
+            if !ok {
+                SelectObject(hdc_mem, old);
+                let _ = DeleteObject(hbmp.into());
+                let _ = DeleteDC(hdc_mem);
+                return Ok(None);
+            }
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: sw as i32,
+                    biHeight: -(sh as i32), // top-down
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bgra = vec![0u8; sw * sh * 4];
+            let lines = GetDIBits(hdc_mem, hbmp, 0, sh as u32, Some(bgra.as_mut_ptr() as *mut _), &mut bmi, DIB_RGB_COLORS);
+            SelectObject(hdc_mem, old);
+            let _ = DeleteObject(hbmp.into());
+            let _ = DeleteDC(hdc_mem);
+            if lines == 0 {
+                return Ok(None);
+            }
+            let scale = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32).min(1.0);
+            let dw = ((sw as f32 * scale).round() as usize).max(1);
+            let dh = ((sh as f32 * scale).round() as usize).max(1);
+            let mut rgba = vec![0u8; dw * dh * 4];
+            for y in 0..dh {
+                let sy = (y * sh / dh).min(sh - 1);
+                for x in 0..dw {
+                    let sx = (x * sw / dw).min(sw - 1);
+                    let si = (sy * sw + sx) * 4;
+                    let di = (y * dw + x) * 4;
+                    rgba[di] = bgra[si + 2];
+                    rgba[di + 1] = bgra[si + 1];
+                    rgba[di + 2] = bgra[si];
+                    rgba[di + 3] = 255;
+                }
+            }
+            Ok(Some(IconImage { width: dw as u32, height: dh as u32, rgba_premultiplied: rgba }))
+        }
     }
 }

@@ -119,6 +119,44 @@ impl DesktopBackend for X11Backend {
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>> {
         self.inner.window_icon(id.0 as u32, min_size)
     }
+
+    fn window_thumbnail(&self, id: WindowId, max_w: u32, max_h: u32) -> Result<Option<IconImage>> {
+        use x11rb::protocol::xproto::{GetImageReply, ImageFormat};
+        let win = id.0 as u32;
+        let Ok(geom_c) = self.inner.conn.get_geometry(win) else { return Ok(None) };
+        let Ok(geom) = geom_c.reply() else { return Ok(None) };
+        if geom.width == 0 || geom.height == 0 || geom.depth < 24 {
+            return Ok(None);
+        }
+        let Ok(img_c) = self.inner.conn.get_image(ImageFormat::Z_PIXMAP, win, 0, 0, geom.width, geom.height, !0) else {
+            return Ok(None);
+        };
+        let Ok(GetImageReply { data, .. }) = img_c.reply() else { return Ok(None) };
+        let sw = geom.width as usize;
+        let sh = geom.height as usize;
+        if data.len() < sw * sh * 4 {
+            return Ok(None);
+        }
+        let scale = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32).min(1.0);
+        let dw = ((sw as f32 * scale).round() as usize).max(1);
+        let dh = ((sh as f32 * scale).round() as usize).max(1);
+        let mut rgba = vec![0u8; dw * dh * 4];
+        for y in 0..dh {
+            let sy = (y * sh / dh).min(sh - 1);
+            for x in 0..dw {
+                let sx = (x * sw / dw).min(sw - 1);
+                let si = (sy * sw + sx) * 4;
+                let di = (y * dw + x) * 4;
+                // X11 ZPixmap 24/32-bit est en BGRX
+                rgba[di] = data[si + 2];
+                rgba[di + 1] = data[si + 1];
+                rgba[di + 2] = data[si];
+                rgba[di + 3] = 255;
+            }
+        }
+        Ok(Some(IconImage { width: dw as u32, height: dh as u32, rgba_premultiplied: rgba }))
+    }
+
     fn any_pointer_button_down(&self) -> bool {
         use x11rb::protocol::xproto::KeyButMask;
         let Ok(cookie) = self.inner.conn.query_pointer(self.inner.root) else {
@@ -130,5 +168,4 @@ impl DesktopBackend for X11Backend {
         let buttons = KeyButMask::BUTTON1 | KeyButMask::BUTTON2 | KeyButMask::BUTTON3 | KeyButMask::BUTTON4 | KeyButMask::BUTTON5;
         reply.mask.intersects(buttons)
     }
-
 }
