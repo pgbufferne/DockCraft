@@ -513,6 +513,52 @@ impl DesktopIndex {
         }
         classes.into_iter().find_map(|c| pick(&inner.by_name, c))
     }
+        /// Détecte les applications installées (`!no_display`) tournant actuellement pour l'utilisateur courant.
+    pub fn running_background_apps(&self) -> Vec<String> {
+        let Ok(inner) = self.inner.read() else { return Vec::new() };
+        let my_uid = std::fs::metadata("/proc/self").map(|m| {
+            use std::os::unix::fs::MetadataExt;
+            m.uid()
+        }).unwrap_or(u32::MAX);
+
+        let Ok(rd) = fs::read_dir("/proc") else { return Vec::new() };
+        let mut found = HashSet::new();
+        for entry in rd.flatten() {
+            let name = entry.file_name();
+            let Some(pid_str) = name.to_str() else { continue };
+            let Ok(pid) = pid_str.parse::<u32>() else { continue };
+            if pid == std::process::id() {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata() {
+                use std::os::unix::fs::MetadataExt;
+                if meta.uid() != my_uid {
+                    continue;
+                }
+            }
+            for cand in process_candidates(pid) {
+                let idx = inner.by_id.get(&cand).or_else(|| inner.by_exec.get(&cand));
+                if let Some(&i) = idx {
+                    let app = &inner.entries[i];
+                    if !app.no_display {
+                        let low = app.id.to_ascii_lowercase();
+                        if !low.starts_with("dockcraft")
+                            && !low.starts_with("xdg-desktop-portal")
+                            && !low.contains("portal-")
+                            && !low.contains("cinnamon")
+                            && !low.contains("nemo-desktop")
+                        {
+                            found.insert(app.id.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let mut out: Vec<String> = found.into_iter().collect();
+        out.sort();
+        out
+    }
+
 }
 
 impl Inner {

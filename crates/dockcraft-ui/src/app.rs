@@ -589,7 +589,7 @@ impl DockApp {
             match ev {
                 BackendEvent::Snapshot(s) => {
                     self.active_rect = s.active_geometry;
-                    self.model().apply_snapshot(s.windows, s.active);
+                    self.model().apply_snapshot_with_background(s.windows, s.active, s.background_apps);
                     self.layout_dirty = true;
                 }
                 BackendEvent::ActiveGeometry(g) => {
@@ -754,7 +754,8 @@ impl DockApp {
     fn show_stack(&mut self, ctx: &egui::Context) {
         let Some(mut popup) = self.stack_popup.take() else { return };
         let dark = self.dark_mode(ctx);
-        match popup.show(ctx, &mut self.icons, dark, ctx.pixels_per_point()) {
+        let pointer_down = ctx.input(|i| i.pointer.any_down()) || self.backend.any_pointer_button_down();
+        match popup.show(ctx, &mut self.icons, dark, ctx.pixels_per_point(), pointer_down) {
             StackOutcome::Keep => self.stack_popup = Some(popup),
             StackOutcome::Close => {
                 if ctx.input(|i| i.pointer.hover_pos().is_some()) {
@@ -921,8 +922,7 @@ impl DockApp {
     }
 
     // ── actions ─────────────────────────────────────────────────────────────
-
-    fn click(&mut self, item: &DockItem) {
+    fn click(&mut self, ctx: &egui::Context, item: &DockItem) {
         let result: Result<(), String> = match item.kind {
             ItemKind::Launcher => match dockcraft_platform::split_command(&self.cfg.dock.launcher_command) {
                 // Pas de commande configurée : lanceur intégré (bascule ouvert/fermé).
@@ -938,7 +938,11 @@ impl DockApp {
                 cmd => launch::spawn_detached(&cmd).map_err(|e| e.to_string()),
             },
 
-            ItemKind::App if item.windows.is_empty() => self.launch_app(item, &[]),
+            // Application en arrière-plan (systray) sans fenêtre : un clic la relance.
+            // On évite le log d'erreur si l'item n'a pas d'app_id associé.
+            ItemKind::App if item.windows.is_empty() => {
+                item.app_id.as_deref().map_or(Ok(()), |id| self.launch_app(&item, &[]))
+            }
             ItemKind::App | ItemKind::Minimized => {
                 use dockcraft_core::config::ActiveClickAction;
                 let action = self.cfg.dock.active_click_action;
@@ -1388,8 +1392,10 @@ impl DockApp {
             }
             if !files.is_empty() {
                 if let Some(item) = self.hovered.clone().filter(|i| i.kind == ItemKind::App) {
-                    if let Err(e) = self.launch_app(&item, &files) {
-                        tracing::warn!("ouverture de fichiers avec « {} »: {e}", item.label);
+                    if let Some(id) = item.app_id.as_deref() {
+                        if let Err(e) = self.launch_app(&item, &files) {
+                            tracing::warn!("ouverture de fichiers avec « {} »: {e}", item.label);
+                        }
                     }
                 }
             }
@@ -1417,7 +1423,7 @@ impl DockApp {
                 }
 
             } else {
-                self.click(&item);
+                    self.click(&ctx, &item);
             }
         }
 

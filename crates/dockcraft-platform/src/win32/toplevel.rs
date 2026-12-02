@@ -150,7 +150,40 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
 
 impl Inner {
     pub(super) fn snapshot(&self) -> Result<DesktopSnapshot> {
-        let mut windows: Vec<WindowInfo> = top_level_windows().into_iter().filter_map(|h| read_window(h, &self.index)).collect();
+        // On garde la liste brute : les fenêtres invisibles (systray) sont utiles pour détecter
+        // les applications en arrière-plan, même si `read_window` les rejette.
+        let all_hwnds = top_level_windows();
+        let mut windows: Vec<WindowInfo> = all_hwnds
+            .iter()
+            .filter_map(|&h| read_window(h, &self.index))
+            .collect();
+
+        // Applications tournant en arrière-plan / systray (fenêtre cachée ou sans fenêtre visible,
+        // mais dont l'exécutable est résolu dans le catalogue).
+        let visible_apps: std::collections::HashSet<String> =
+            windows.iter().filter_map(|w| w.app_id.clone()).collect();
+        let mut bg_set = std::collections::HashSet::new();
+        let self_pid = std::process::id();
+        let own = own_exe();
+        for &h in &all_hwnds {
+            let mut pid = 0u32;
+            // SAFETY : `pid` est valide pour l'écriture.
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            if pid == 0 || pid == self_pid {
+                continue;
+            }
+            let Some(exe) = process_exe(pid) else { continue };
+            if own.is_some_and(|b| exe.eq_ignore_ascii_case(b)) {
+                continue;
+            }
+            if let Some(entry) = self.index.resolve_exe(Path::new(&exe)) {
+                if !visible_apps.contains(&entry.id) {
+                    bg_set.insert(entry.id.clone());
+                }
+            }
+        }
+        let mut background_apps: Vec<String> = bg_set.into_iter().collect();
+        background_apps.sort();
 
         // Ordre stable : première apparition (et non ordre Z).
         {
@@ -172,6 +205,6 @@ impl Inner {
         };
         let active = [id_of(fg), id_of(root)].into_iter().find(|id| windows.iter().any(|w| w.id.0 == *id)).map(WindowId);
         let active_geometry = active.and_then(|id| windows.iter().find(|w| w.id == id)).and_then(|w| visible_frame(hwnd(w.id.0)));
-        Ok(DesktopSnapshot { windows, active, active_geometry })
+        Ok(DesktopSnapshot { windows, active, active_geometry, background_apps })
     }
 }

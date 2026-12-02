@@ -127,7 +127,24 @@ impl Inner {
         let active_geometry = active
             .filter(|a| windows.iter().any(|w| w.id.0 == u64::from(*a) && !w.minimized))
             .and_then(|a| self.window_geometry(a).ok());
-        Ok(DesktopSnapshot { windows, active: active.map(|w| WindowId(u64::from(w))), active_geometry })
+
+        // Applications tournant en arrière-plan / systray sans fenêtre visible (Discord, Spotify, Steam…).
+        // On retire celles qui ont déjà une fenêtre ouverte : le point « running » serait redondant.
+        let visible_apps: std::collections::HashSet<&str> =
+            windows.iter().filter_map(|w| w.app_id.as_deref()).collect();
+        let background_apps: Vec<String> = self
+            .index
+            .running_background_apps()
+            .into_iter()
+            .filter(|id| !visible_apps.contains(id.as_str()))
+            .collect();
+
+        Ok(DesktopSnapshot {
+            windows,
+            active: active.map(|w| WindowId(u64::from(w))),
+            active_geometry,
+            background_apps,
+        })
     }
 
     /// `_NET_WM_ICON` : suite de blocs `[largeur, hauteur, largeur×hauteur pixels ARGB]`.

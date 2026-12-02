@@ -140,7 +140,10 @@ pub struct DesktopSnapshot {
     pub active: Option<WindowId>,
     /// Position absolue et taille de la fenêtre active (si elle est visible) : sert au masquage intelligent.
     pub active_geometry: Option<PxRect>,
+    /// Applications tournant en arrière-plan / systray sans fenêtre visible (ex. Discord, Spotify, Steam).
+    pub background_apps: Vec<String>,
 }
+
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackendEvent {

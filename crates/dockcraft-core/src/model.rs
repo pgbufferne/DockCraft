@@ -115,6 +115,7 @@ pub struct DockModel {
     pub windows: Vec<WindowInfo>,
     pub active: Option<WindowId>,
     pub badges: HashMap<AppId, u32>,
+    pub background_apps: HashSet<AppId>,
     /// Clés de groupe actives, de la plus récemment focalisée à la plus ancienne.
     recent: Vec<String>,
     /// Applications récemment fermées (ayant un `.desktop`), de la plus récente à la plus ancienne.
@@ -145,26 +146,61 @@ impl DockModel {
     }
 
     pub fn apply_snapshot(&mut self, windows: Vec<WindowInfo>, active: Option<WindowId>) {
-        let prev_apps: HashSet<AppId> = self.windows.iter().filter_map(|w| w.app_id.clone()).collect();
-        let next_apps: HashSet<AppId> = windows.iter().filter_map(|w| w.app_id.clone()).collect();
-        
+        // Conserve la signature historique (utilisée par les tests et IPC) :
+        // aucun background_app n'est fourni.
+        self.apply_snapshot_with_background(windows, active, Vec::new())
+    }
 
-        // Toute application qui avait une fenêtre et n'en a plus rejoint les récentes fermées (hors portails système).
+    /// Variante de `apply_snapshot` qui reçoit en plus les applications tournant en
+    /// arrière-plan / systray (sans fenêtre visible). Ces applications ne rejoignent
+    /// pas `closed_recent` quand leur dernière fenêtre disparaît, et sont retirées
+    /// de `closed_recent` si elles y figuraient déjà.
+    pub fn apply_snapshot_with_background(
+        &mut self,
+        windows: Vec<WindowInfo>,
+        active: Option<WindowId>,
+        background: Vec<AppId>,
+    ) {
+        let next_apps: HashSet<AppId> = windows.iter().filter_map(|w| w.app_id.clone()).collect();
+        let next_bg: HashSet<AppId> = background
+            .into_iter()
+            .filter(|a| !next_apps.contains(a))
+            .collect();
+
+        let mut prev_apps: HashSet<AppId> = self.windows.iter().filter_map(|w| w.app_id.clone()).collect();
+        prev_apps.extend(self.background_apps.iter().cloned());
+
+        // Toute application qui était ouverte ou en systray et qui vient d'être complètement quittée
+        // rejoint les 3 dernières applications fermées (hors portails système et DockCraft).
         for app in prev_apps.difference(&next_apps) {
-            let low = app.to_ascii_lowercase();
-            if low.starts_with("xdg-desktop-portal") || low.contains("portal-gtk") || low.contains("portal-xapp") || low.contains("portal-kde") || low.contains("portal-gnome") {
+            if next_bg.contains(app) {
                 continue;
             }
-            if low.starts_with("dockcraft") || low.starts_with("xdg-desktop-portal") || low.contains("portal-gtk") || low.contains("portal-xapp") || low.contains("portal-kde") || low.contains("portal-gnome") {
+            let low = app.to_ascii_lowercase();
+            if low.starts_with("dockcraft")
+                || low.starts_with("xdg-desktop-portal")
+                || low.contains("portal-gtk")
+                || low.contains("portal-xapp")
+                || low.contains("portal-kde")
+                || low.contains("portal-gnome")
+            {
                 continue;
             }
             self.closed_recent.retain(|a| a != app);
             self.closed_recent.insert(0, app.clone());
         }
 
+        self.background_apps = next_bg;
 
-        // Toute application qui vient de s'ouvrir sort des fermées.
-        self.closed_recent.retain(|a| !next_apps.contains(a));
+        // Toute application ouverte ou en systray sort des fermées.
+        self.closed_recent
+            .retain(|a| !next_apps.contains(a) && !self.background_apps.contains(a));
+        self.closed_recent.truncate(10);
+
+
+        // Toute application ouverte ou en systray sort des fermées.
+        self.closed_recent
+            .retain(|a| !next_apps.contains(a) && !self.background_apps.contains(a));
         self.closed_recent.truncate(10);
 
         self.windows = windows;
@@ -269,20 +305,21 @@ impl DockModel {
                 continue;
             }
             let wins = group_of(app).map(ids).unwrap_or_default();
+            let is_bg = self.background_apps.contains(app);
             layout.zone1.push(DockItem {
                 key: format!("app:{app}"),
                 kind: ItemKind::App,
                 label: catalog.label(app).unwrap_or_else(|| app.trim_end_matches(".desktop").to_owned()),
                 app_id: Some(app.clone()),
                 icon: IconRef::Named(catalog.icon_name(app).unwrap_or_else(|| "application-x-executable".into())),
-                running: !wins.is_empty(),
+                running: !wins.is_empty() || is_bg,
                 active: active_key.as_deref() == Some(app.as_str()),
-badge: self.badges.get(app).copied().unwrap_or(0),
-windows: wins,
-folder: None,
-stack_display: None,
-});
-}
+                badge: self.badges.get(app).copied().unwrap_or(0),
+                windows: wins,
+                folder: None,
+                stack_display: None,
+            });
+        }
 // Zone 2 : toutes les applications actives non épinglées, suivies de max 3 récentes fermées.
 let pinned: HashSet<&str> = self.pinned.iter().map(String::as_str).collect();
 for key in &self.recent {
@@ -316,6 +353,30 @@ folder: None,
 stack_display: None,
 });
 }
+        // Applications en arrière-plan / systray (sans fenêtre visible) : zone 2,
+        // ni épinglées ni déjà présentes via une fenêtre. Cliquer dessus relancera
+        // (ou ramènera) l'application.
+        let mut bg_sorted: Vec<&AppId> = self
+            .background_apps
+            .iter()
+            .filter(|a| !pinned.contains(a.as_str()) && catalog.is_installed(a))
+            .collect();
+        bg_sorted.sort();
+        for app in bg_sorted {
+            layout.zone2.push(DockItem {
+                key: format!("bg:{app}"),
+                kind: ItemKind::App,
+                label: catalog.label(app).unwrap_or_else(|| app.trim_end_matches(".desktop").to_owned()),
+                app_id: Some(app.clone()),
+                icon: IconRef::Named(catalog.icon_name(app).unwrap_or_else(|| "application-x-executable".into())),
+                running: true,
+                active: false,
+                badge: self.badges.get(app).copied().unwrap_or(0),
+                windows: vec![],
+                folder: None,
+                stack_display: None,
+            });
+        }
 if cfg.dock.show_recent_apps {
 for app in self.closed_recent.iter().filter(|a| !pinned.contains(a.as_str()) && catalog.is_installed(a)).take(MAX_RECENT_APPS) {
 layout.zone2.push(DockItem {

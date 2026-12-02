@@ -56,7 +56,7 @@ impl StackPopup {
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, ppp: f32) -> StackOutcome {
+    pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, ppp: f32, outside_click: bool) -> StackOutcome {
         let mut outcome = StackOutcome::Keep;
         let mut focused = false;
         let mut clicked_inside = false;
@@ -69,40 +69,43 @@ impl StackPopup {
             .with_resizable(false)
             .with_taskbar(false)
             .with_always_on_top()
-            .with_window_type(egui::X11WindowType::PopupMenu)
+            .with_window_type(egui::X11WindowType::Utility)
             .with_inner_size(self.size)
             .with_position(self.pos);
 
 
-        ctx.show_viewport_immediate(ViewportId::from_hash_of("dockcraft-stack"), builder, |ui, _class| {
-            let vctx = ui.ctx().clone();
-            if !self.focus_requested {
-                self.focus_requested = true;
-                vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            }
-            focused = vctx.input(|i| i.viewport().focused) == Some(true);
-            if vctx.input(|i| i.pointer.any_pressed()) {
-                clicked_inside = true;
-            }
-            if vctx.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested()) {
-                outcome = StackOutcome::Close;
-            }
-            if let Some(path) = self.draw(ui, icons, dark, ppp) {
-                outcome = StackOutcome::OpenPath(path);
-            }
-        });
+            let mut hovered = false;
+            ctx.show_viewport_immediate(ViewportId::from_hash_of("dockcraft-stack"), builder, |ui, _class| {
+                let vctx = ui.ctx().clone();
+                if !self.focus_requested {
+                    self.focus_requested = true;
+                    vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                focused = vctx.input(|i| i.viewport().focused) == Some(true);
+                hovered = vctx.input(|i| i.pointer.hover_pos().is_some());
+                if vctx.input(|i| i.pointer.any_pressed()) {
+                    clicked_inside = true;
+                }
+                if vctx.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested()) {
+                    outcome = StackOutcome::Close;
+                }
+                if let Some(path) = self.draw(ui, icons, dark, ppp) {
+                    outcome = StackOutcome::OpenPath(path);
+                }
+            });
 
-        if matches!(outcome, StackOutcome::OpenPath(_) | StackOutcome::Close) {
-            return outcome;
-        }
+            if matches!(outcome, StackOutcome::OpenPath(_) | StackOutcome::Close) {
+                return outcome;
+            }
 
-        // Fermeture immédiate dès qu'on clique ailleurs (sur le bureau, le Dock ou une autre fenêtre).
-        if !clicked_inside && ctx.input(|i| i.pointer.any_pressed()) && self.opened.elapsed() > Duration::from_millis(120) {
-            return StackOutcome::Close;
-        }
-        if !focused && self.opened.elapsed() > Duration::from_millis(220) {
-            return StackOutcome::Close;
-        }
+            // Fermeture uniquement sur clic extérieur ou perte de focus après l'avoir eu (hors survol).
+            if outside_click && !hovered && self.opened.elapsed() > Duration::from_millis(180) {
+                return StackOutcome::Close;
+            }
+            if !clicked_inside && ctx.input(|i| i.pointer.any_pressed()) && self.opened.elapsed() > Duration::from_millis(180) {
+                return StackOutcome::Close;
+            }
+
 
         ctx.request_repaint_after(Duration::from_millis(40));
         outcome
