@@ -69,8 +69,10 @@ impl StackPopup {
             .with_resizable(false)
             .with_taskbar(false)
             .with_always_on_top()
+            .with_window_type(egui::X11WindowType::PopupMenu)
             .with_inner_size(self.size)
             .with_position(self.pos);
+
 
         ctx.show_viewport_immediate(ViewportId::from_hash_of("dockcraft-stack"), builder, |ui, _class| {
             let vctx = ui.ctx().clone();

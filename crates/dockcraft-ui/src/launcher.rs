@@ -65,8 +65,10 @@ impl Launcher {
             .with_resizable(false)
             .with_taskbar(false)
             .with_always_on_top()
+            .with_window_type(egui::X11WindowType::Utility)
             .with_inner_size([WIDTH, HEIGHT])
             .with_position([mx + (mw - WIDTH) / 2.0, my + (mh - HEIGHT) / 2.0 - 40.0]);
+
 
         let mut outcome = Outcome::Keep;
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("dockcraft-launcher"), builder, |ui, _class| {
