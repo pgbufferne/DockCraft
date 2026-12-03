@@ -243,17 +243,15 @@ impl Inner {
             }
 
             if let Some(entry) = self.index.resolve_exe(Path::new(&exe)) {
-                let id_low = entry.id.to_ascii_lowercase();
-                // Ignorer les exécutables bruts sans raccourci .lnk (ex. `C:\Program Files\...\bgapp.exe.desktop`)
-                // et les démons pilotes/système connus (`PhoneExperienceHost`, `RadeonSoftware`).
-                let is_raw_path = id_low.contains(":\\");
-                let is_daemon = ["phoneexperiencehost", "radeonsoftware", "bgapp", "storpsctl", "uninstall", "désinstaller", "diagnostic", "readme", "aide", "help"]
-                    .iter()
-                    .any(|kw| id_low.contains(kw));
-                if !visible_apps.contains(&entry.id) && !is_raw_path && !is_daemon {
+                // Règle générique : seules les applications disposant d'un vrai raccourci
+                // dans le Menu Démarrer (`.lnk.desktop`) peuvent être relancées au clic.
+                let is_start_menu_app = entry.id.ends_with(".lnk.desktop")
+                    || entry.id.eq_ignore_ascii_case("ms-teams.exe.desktop");
+                if !visible_apps.contains(&entry.id) && is_start_menu_app {
                     bg_set.insert(entry.id.clone());
                 }
             }
+
 
         }
 

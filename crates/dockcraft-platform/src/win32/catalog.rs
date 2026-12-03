@@ -95,15 +95,28 @@ fn packaged_launch_name(file: &str) -> String {
     }
 }
 
+
 /// Entrée pour un exécutable que le menu Démarrer ne connaît pas.
 fn synthesize(exe: &Path) -> Option<AppEntry> {
     let stem = exe.file_stem()?.to_string_lossy().into_owned();
     let file = exe.file_name()?.to_string_lossy().into_owned();
     // Application du Store : le dossier du paquet est versionné et ne se lance pas directement ;
     // on s'appuie sur l'alias d'exécution (dossier `WindowsApps` du PATH).
-    let launch = if path_key(exe).contains(r"\windowsapps\") { PathBuf::from(packaged_launch_name(&file)) } else { exe.to_path_buf() };
-    Some(AppEntry { id: synthetic_id(&launch), name: stem, link: launch.clone(), target: Some(launch), icon: Some(format!("{},0", exe.display())), ..Default::default() })
+    let is_store = path_key(exe).contains(r"\windowsapps\");
+    let launch = if is_store { PathBuf::from(packaged_launch_name(&file)) } else { exe.to_path_buf() };
+    let has_exe_icon = !is_store || file.eq_ignore_ascii_case("ms-teams.exe");
+    Some(AppEntry {
+        id: synthetic_id(&launch),
+        name: stem,
+        link: launch.clone(),
+        target: Some(launch),
+        icon: if has_exe_icon { Some(format!("{},0", exe.display())) } else { None },
+        ..Default::default()
+    })
+
+
 }
+
 
 /// Alias d'exécution du Store (`%LOCALAPPDATA%\Microsoft\WindowsApps\<nom>`), s'il existe.
 fn windowsapps_alias(name: &str) -> Option<PathBuf> {
@@ -149,9 +162,15 @@ impl State {
     /// Plusieurs raccourcis peuvent viser le même exécutable (`firefox.exe` : « Mozilla Firefox », mais aussi
     /// des applications web ou des profils avec arguments). Pour rattacher une fenêtre, on préfère le raccourci
     /// sans argument dont le nom contient celui de l'exécutable ; à égalité, le premier rencontré.
-    fn rank(e: &AppEntry, stem: &str) -> u8 {
-        u8::from(e.arguments.trim().is_empty()) * 2 + u8::from(e.name.to_lowercase().contains(stem))
-    }
+ fn rank(e: &AppEntry, stem: &str) -> u8 {
+     let args = e.arguments.trim();
+     let is_web_tab = args.contains("--taskbar-tab") || args.contains("--app=") || args.contains("http://") || args.contains("https://");
+     if is_web_tab {
+         return 0;
+     }
+     u8::from(args.is_empty()) * 4 + u8::from(e.name.to_lowercase().contains(stem)) * 2 + 1
+ }
+
 
     fn insert(&mut self, e: AppEntry) {
         let i = self.entries.len();
@@ -177,6 +196,7 @@ impl State {
     }
 }
 
+    /// Lit tous les raccourcis. À appeler sur un fil où COM peut être initialisé (voir `reload`).
 /// Lit tous les raccourcis. À appeler sur un fil où COM peut être initialisé (voir `reload`).
 fn scan(dirs: &[PathBuf]) -> State {
     let mut state = State::default();
@@ -184,6 +204,8 @@ fn scan(dirs: &[PathBuf]) -> State {
         tracing::warn!("COM indisponible : catalogue d'applications vide");
         return state;
     };
+
+
     let mut seen: HashSet<String> = HashSet::new();
     for dir in dirs {
         let mut links = Vec::new();
@@ -198,6 +220,10 @@ fn scan(dirs: &[PathBuf]) -> State {
             if sc.target.as_deref().is_some_and(|t| !is_launchable(t)) {
                 continue; // dossier, document, lien Internet…
             }
+            if sc.arguments.contains("--taskbar-tab") || sc.arguments.contains("--app=") {
+                continue;
+            }
+
             let icon = match (&sc.icon, &sc.target) {
                 (Some((f, i)), _) => Some(format!("{},{i}", f.display())),
                 (None, Some(t)) => Some(format!("{},0", t.display())),

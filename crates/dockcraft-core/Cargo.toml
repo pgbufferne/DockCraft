@@ -16,4 +16,4 @@ toml.workspace = true
 dirs.workspace = true
 notify.workspace = true
 thiserror.workspace = true
-tracing.workspace = true
+

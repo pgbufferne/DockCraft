@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=DockCraft
+GenericName=Application Dock
+Comment=macOS-inspired dock written in pure Rust
+Exec=dockcraft
+Icon=dockcraft
+Terminal=false
+Categories=Utility;DesktopSettings;
+Keywords=dock;launcher;panel;macos;

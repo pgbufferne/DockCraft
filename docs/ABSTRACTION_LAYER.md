@@ -1,3 +1,6 @@
+Voici la mise à jour de `ABSTRACTION_LAYER.md` avec les ajouts demandés : `background_apps` dans `DesktopSnapshot`, `any_pointer_button_down()`, `window_thumbnail()` et le nouveau module `dockcraft_platform::autostart`.
+
+```markdown
 # DockCraft — Platform Abstraction Layer Reference
 
 Public API of `dockcraft-platform` that UI code (`dockcraft-ui`) is allowed to use, **verified against the code**.
@@ -21,7 +24,7 @@ let backend: Arc<dyn DesktopBackend> = dockcraft_platform::create_backend(index.
 ```rust
 pub trait DesktopBackend: Send + Sync {
     fn name(&self) -> &'static str;
-    fn capabilities(&self) -> Capabilities;                       // struts / input_region / window_list / minimize
+    fn capabilities(&self) -> Capabilities;                       // struts / input_region / window_list / minimize / pointer / thumbnails
 
     fn screen_info(&self) -> Result<ScreenInfo>;                  // monitors + virtual screen size, physical px
     fn setup_dock_window(&self, window: NativeWindowId, edge: DockPosition) -> Result<()>;
@@ -30,13 +33,21 @@ pub trait DesktopBackend: Send + Sync {
     fn reserve_space(&self, window: NativeWindowId, strut: Option<StrutReservation>) -> Result<()>; // None = release
     fn set_input_region(&self, window: NativeWindowId, region: Option<&[PxRect]>) -> Result<()>;    // None = whole window
 
-    fn snapshot(&self) -> Result<DesktopSnapshot>;                // windows + active window (+ its geometry)
+    fn snapshot(&self) -> Result<DesktopSnapshot>;                // windows + active window (+ its geometry) + background apps
     fn start_event_stream(&self, tx: Sender<BackendEvent>, wake: WakeFn) -> Result<()>;
 
     fn activate_window(&self, id: WindowId) -> Result<()>;        // also restores a minimized window
     fn minimize_window(&self, id: WindowId) -> Result<()>;
     fn close_window(&self, id: WindowId) -> Result<()>;           // polite close (X11: _NET_CLOSE_WINDOW)
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>>;
+
+    /// Live thumbnail of a window's content (X11: XComposite / Windows: DWM thumbnail).
+    /// Returns `None` when the backend reports `capabilities().thumbnails == false` or the window is gone.
+    fn window_thumbnail(&self, id: WindowId, size: ThumbnailSize) -> Result<Option<IconImage>>;
+
+    /// Global "is any mouse button currently pressed?" probe, polled by the UI's magnifier loop.
+    /// Always `false` on backends that report `capabilities().pointer == false`.
+    fn any_pointer_button_down(&self) -> bool;
 }
 ```
 
@@ -48,9 +59,10 @@ pub trait DesktopBackend: Send + Sync {
 | `WakeFn = Arc<dyn Fn() + Send + Sync>` | Called by the event thread after pushing an event, to request a repaint. |
 | `ScreenInfo { size, monitors }` | `monitors: Vec<MonitorInfo { name, rect: PxRect, primary }>`; `.primary()`. |
 | `StrutReservation` | Build with `StrutReservation::for_edge(edge, thickness, monitor, screen)` — values are measured from the **virtual-screen** edge, not the monitor's. |
-| `DesktopSnapshot` | `{ windows: Vec<WindowInfo>, active: Option<WindowId>, active_geometry: Option<PxRect> }`. `active_geometry` feeds the `IntelligentDodge` hide mode. |
+| `DesktopSnapshot` | `{ windows: Vec<WindowInfo>, active: Option<WindowId>, active_geometry: Option<PxRect>, background_apps: Vec<WindowId> }`. `active_geometry` feeds the `IntelligentDodge` hide mode; `background_apps` lists windows that are alive but neither visible nor minimized (systray / tray-only processes such as Discord, Steam, Spotify, Teams, Claude…). The UI uses it to keep their icons in the "running" zone with a subdued dot. |
 | `BackendEvent` | `Snapshot(DesktopSnapshot)` · `ActiveGeometry(Option<PxRect>)` (light path: the active window moved/resized) · `ScreenChanged`. |
-| `Capabilities` | `{ struts, input_region, window_list, minimize }` — lets the UI degrade gracefully (Wayland stub reports all `false`). |
+| `Capabilities` | `{ struts, input_region, window_list, minimize, pointer, thumbnails }` — lets the UI degrade gracefully (Wayland stub reports all `false`). |
+| `ThumbnailSize` | `{ width: u32, height: u32 }`, in physical pixels. The backend scales the live capture to fit while preserving aspect ratio. |
 | `IconImage` | RGBA 8-bit, **premultiplied alpha**. |
 | `BackendError` | `Connection` · `Protocol` · `Unsupported { backend, feature }` · `NoSuchWindow` · `Io`. |
 
@@ -62,10 +74,13 @@ pub trait DesktopBackend: Send + Sync {
 - All coordinates are **physical pixels**, absolute (virtual screen). The UI converts from egui points.
 - `snapshot()` / events list only "normal" top-level windows, in mapping order, and **must exclude the dock's own windows**
   (menus, launcher, preferences) — X11 does it by `_NET_WM_PID == our pid`.
+- `background_apps` is a **subset** of the IDs the UI already tracks: the backend only reports windows it can positively identify as tray-only / background (no mapped top-level, no minimized state, but a live process and a matching `WM_CLASS` or `.desktop`). It never invents IDs.
 - `start_event_stream` coalesces bursts (≈25 ms) and sends a `Snapshot` only if it differs from the previous one.
 - `place_window` is a *request*: the WM may move or resize the window. The UI therefore measures `window_geometry` for a few
   seconds after each placement, re-asks if needed, and centres the strip on the monitor from the **measured** position.
-- Methods are cheap and may be called from any thread (`Send + Sync`); the UI calls them from its main thread and from the icon worker (`window_icon`).
+- `any_pointer_button_down` must be **non-blocking** and side-effect free; the UI calls it at frame rate while a magnification animation is in flight. On Wayland (stub) it returns `false`.
+- `window_thumbnail` is best-effort: it returns `Ok(None)` rather than an error when the window disappeared between the snapshot and the call. The UI caches the last good thumbnail and shows a placeholder if the call fails twice in a row.
+- Methods are cheap and may be called from any thread (`Send + Sync`); the UI calls them from its main thread and from the icon/thumbnail worker (`window_icon`, `window_thumbnail`).
 
 ---
 
@@ -120,10 +135,10 @@ The UI uses it unconditionally (`ipc_transport::serve` in `DockApp::new`, `ipc_t
 
 ---
 
-## 4. Launch & utilities (same API on both platforms)
+## 4. Launch, icons, trash & autostart (same API on both platforms)
 
 ```rust
-use dockcraft_platform::{launch, split_command, icons, trash};
+use dockcraft_platform::{launch, split_command, icons, trash, autostart};
 
 launch::launch_entry(&entry, action: Option<&str>, files: &[PathBuf]) -> io::Result<()>;  // action = Desktop Action id
 launch::spawn_detached(argv: &[String]) -> io::Result<()>;
@@ -133,6 +148,23 @@ split_command(line: &str) -> Vec<String>;                     // Exec= / launche
 icons::detect_icon_theme() -> String;
 icons::resolve_icon(name: &str, size_px: u32, theme: &str) -> Option<IconImage>;
 ```
+
+**`autostart` module** — native "launch DockCraft at login" support, toggled from the Preferences window:
+
+```rust
+pub fn is_enabled() -> bool;                                  // cheap; reads the file / registry value
+pub fn enable() -> io::Result<()>;                            // creates the entry if missing
+pub fn disable() -> io::Result<()>;                           // removes it; Ok(()) if already absent
+pub fn current_exe_entry() -> io::Result<PathBuf>;            // Linux: ~/.config/autostart/dockcraft.desktop
+                                                              // Windows: path to the value under
+                                                              //   HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+```
+
+Implementation notes:
+- **Linux**: writes/removes `~/.config/autostart/dockcraft.desktop` (XDG Autostart spec, `Hidden=true` handled). Honors `$XDG_CONFIG_HOME`.
+- **Windows**: writes/removes the `DockCraft` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, quoting the exe path.
+- **Wayland stub**: all functions are present; `enable` / `disable` return `io::ErrorKind::Unsupported` and `is_enabled` returns `false`, so the Preferences toggle is disabled with a tooltip.
+- Calls are idempotent and safe to run from the UI thread (they touch the filesystem/registry once per call).
 
 **Windows-only stubs** (so shared UI code compiles without `#[cfg]`): `desktop_entry::split_exec` (returns `[]` — call `split_command` instead),
 `trash::is_empty() -> bool` (`true`), `trash::empty() -> Result<(), String>` (no-op).
@@ -145,7 +177,8 @@ On Linux `trash::empty()` returns `io::Result<()>`: callers must only rely on `D
 ### Do
 
 ```rust
-use dockcraft_platform::{AppIndex, DesktopBackend, BackendEvent, StrutReservation, WakeFn, ipc_transport, launch, split_command};
+use dockcraft_platform::{AppIndex, DesktopBackend, BackendEvent, StrutReservation, WakeFn,
+                         ThumbnailSize, ipc_transport, launch, split_command, autostart};
 use dockcraft_core::ipc::{Command, Handler};
 
 let index = AppIndex::load();
@@ -155,6 +188,17 @@ backend.setup_dock_window(native_id, position)?;            // native_id from ra
 backend.reserve_space(native_id, Some(strut))?;             // None when the dock auto-hides
 ipc_transport::serve(&path, handler)?;
 launch::launch_entry(&entry, None, &[])?;
+
+// Hover preview (dual-mode)
+if backend.capabilities().thumbnails {
+    if let Some(img) = backend.window_thumbnail(id, ThumbnailSize { width: 320, height: 180 })? { /* show it */ }
+}
+
+// Magnifier loop
+let pressed = backend.any_pointer_button_down();
+
+// Preferences > "Launch at login"
+if autostart::is_enabled() { autostart::disable()?; } else { autostart::enable()?; }
 ```
 
 ### Don't
@@ -164,19 +208,21 @@ use dockcraft_platform::x11::X11Backend;                    // direct backend
 use dockcraft_platform::win32::catalog::WindowsCatalog;     // platform type
 use dockcraft_platform::desktop_entry::DesktopIndex;        // use AppIndex
 x11rb::connection::Connection::connect(..);                 // raw syscalls
+std::process::Command::new("xdg-open")                      // bypasses launch::open_path
+    .arg("~/.config/autostart/dockcraft.desktop");          // bypasses autostart::
 ```
 
 ---
 
 ## 6. Adding a platform — checklist
 
-1. Implement `DesktopBackend` (whole trait, including `window_geometry`, `place_window`, `reserve_space`, `set_input_region`, `snapshot`, `window_icon`) in `src/<platform>/mod.rs`; report honest `capabilities()`.
+1. Implement `DesktopBackend` (whole trait, including `window_geometry`, `place_window`, `reserve_space`, `set_input_region`, `snapshot`, `window_icon`, `window_thumbnail`, `any_pointer_button_down`) in `src/<platform>/mod.rs`; report honest `capabilities()`.
 2. Implement `AppCatalog` and the inherent methods of §2 on your catalog; define a `MainCategory` with `label()`.
 3. Add `pub mod <platform>;` in `lib.rs` under `#[cfg(..)]`; extend `create_backend`.
-4. Re-export the catalog as `AppIndex` and the entry as `AppEntry`; provide `launch`, `icons`, `split_command`, `trash` with the signatures of §4 (stubs are fine).
+4. Re-export the catalog as `AppIndex` and the entry as `AppEntry`; provide `launch`, `icons`, `split_command`, `trash`, `autostart` with the signatures of §4 (stubs are fine — `Unsupported` is the expected error kind for `autostart` on Wayland).
 5. Provide `ipc_transport` with the signatures of §3.
-6. Ensure windows of the dock's own process are excluded from `snapshot()` / events.
-7. `cargo check --workspace` on every supported target, and run the backend smoke test (`tests/x11_smoke.rs` is the model: a fake WM + assertions on what the backend sends).
+6. Ensure windows of the dock's own process are excluded from `snapshot()` / events, and that `background_apps` only contains IDs the backend can positively identify.
+7. `cargo check --workspace` on every supported target, and run the backend smoke test (`tests/x11_smoke.rs` is the model: a fake WM + assertions on what the backend sends, including `background_apps` population and `any_pointer_button_down` toggling).
 
 ## 7. Cargo features
 
@@ -185,3 +231,4 @@ x11rb::connection::Connection::connect(..);                 // raw syscalls
 | `x11` (default) | `dockcraft-platform` | `x11` module, Linux. |
 | `wayland` | `dockcraft-platform` | `wayland` module (stub). |
 | `wgpu` (default) / `glow` | `dockcraft-ui` | Renderer for `eframe`. |
+```

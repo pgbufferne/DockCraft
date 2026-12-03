@@ -183,15 +183,16 @@ impl DockModel {
                 continue;
             }
             let low = app.to_ascii_lowercase();
+            // Ignorer DockCraft, les portails Linux et les hôtes UWP Windows sans raccourci lançable.
+            let is_unlaunchable_uwp = low.ends_with(".exe.desktop") && !low.contains(":\\");
             if low.starts_with("dockcraft")
                 || low.starts_with("xdg-desktop-portal")
-                || low.contains("portal-gtk")
-                || low.contains("portal-xapp")
-                || low.contains("portal-kde")
-                || low.contains("portal-gnome")
+                || low.contains("portal-")
+                || is_unlaunchable_uwp
             {
                 continue;
             }
+
             self.closed_recent.retain(|a| a != app);
             self.closed_recent.insert(0, app.clone());
         }

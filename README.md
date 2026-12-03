@@ -1,6 +1,17 @@
 # DockCraft
 
-DockCraft is a lightweight, high-performance, and customizable dock for Linux (X11/Wayland) and Windows 10/11. Built with Rust and `egui`, it provides a native-feeling experience with Gaussian magnification, intelligent hiding, and a unified architecture for cross-platform app management.
+DockCraft is a lightweight, high-performance, and customizable macOS-style dock for **Linux (X11/Wayland)** and **Windows 10/11**. Built in pure Rust with `eframe` / `egui`, it provides a native-feeling experience with Gaussian magnification, intelligent hiding, interactive folder stacks, systray background tracking, and a unified cross-platform architecture.
+
+## Key Features
+
+- **3-Zone macOS Architecture**: Pinned applications (Zone 1), active & recently closed applications (Zone 2), and minimized windows, folder stacks & Trash (Zone 3) with adaptive window grouping.
+- **4 Screen Edges**: Place the dock on the **Top**, **Bottom**, **Left**, or **Right** edge of any monitor (`always_visible`, `auto_hide`, or `intelligent_dodge`).
+- **Interactive Folder Stacks**: Drag and drop folders onto the dock and browse them in **Fan**, **Grid**, or **List** mode.
+- **Window Hover Preview (3 Modes)**: Classic macOS label (`off`), clickable window list with close buttons (`list`), or live window thumbnails (`thumbnails`).
+- **Background / Systray Tracking**: Keeps active indicator dots for applications minimized to the notification area (Discord, Steam, Spotify, Teams, etc.) and restores them on click.
+- **Customizable Active-Icon Click**: Choose between classic macOS behavior (`none`), minimizing the active window (`minimize_active`), or minimizing all windows of the app (`minimize_all`).
+- **Native Autostart & Built-in App Launcher**: One-click login startup (XDG autostart on Linux, Registry on Windows) and fast categorized application launcher.
+- **Remote Control (CLI & MCP)**: Built-in JSON-RPC 2.0 server (Unix socket on Linux, named pipe on Windows) for scripting and AI agent integration.
 
 ## Project Architecture
 
@@ -8,17 +19,12 @@ DockCraft is organized into a modular Cargo workspace:
 
 ```mermaid
 graph TD
-    A[dockcraft-ui] -->|Render & Interaction| B[dockcraft-platform]
-    A -->|IPC / Protocol| C[dockcraft-core]
-    B -->|Platform Abstraction| C
-    B -->|Win32 API| D[Windows]
-    B -->|X11 / Wayland| E[Linux]
-    
-    subgraph "Core Workspace"
-        C
-        B
-        A
-    end
+    A[dockcraft] -->|Entrypoint & CLI| B[dockcraft-ui]
+    B -->|Render & Interaction| C[dockcraft-platform]
+    B -->|IPC / Protocol| D[dockcraft-core]
+    C -->|Platform Abstraction| D
+    C -->|Win32 API| E[Windows]
+    C -->|X11 / Wayland| F[Linux]
 ```
 
 ### Repository Structure
@@ -26,62 +32,58 @@ graph TD
 ```text
 dockcraft/
 ├── Cargo.toml
-├── crates/
-│   ├── dockcraft-core/       # Shared logic & IPC definitions
-│   │   └── src/
-│   ├── dockcraft-platform/   # Abstraction & platform-specific backends
-│   │   ├── src/
-│   │   │   ├── win32/        # Windows implementation
-│   │   │   ├── x11/          # X11 implementation
-│   │   │   └── wayland/      # Wayland implementation
-│   │   └── tests/
-│   └── dockcraft-ui/         # egui application
-│       └── src/
-└── README.md
+├── LICENSE                   # GNU General Public License v3.0
+├── README.md
+└── crates/
+    ├── dockcraft/            # Main binary, CLI flags & panic handler
+    ├── dockcraft-core/       # Shared data models, config, i18n & JSON-RPC / MCP
+    ├── dockcraft-platform/   # OS abstraction & backends (Win32, X11, Wayland)
+    └── dockcraft-ui/         # egui interface, magnification, menus, stacks & previews
 ```
-
-### Crates
-
-- **`dockcraft-core`**: The brain of the application. Contains shared data models (`DockItem`, `Config`), IPC communication protocols (JSON-RPC 2.0), and core business logic (magnification math, layout management).
-- **`dockcraft-platform`**: The abstraction layer. Defines the `DesktopBackend` and `AppCatalog` traits, implementing them for each platform (Win32 API for Windows, X11/Wayland for Linux).
-- **`dockcraft-ui`**: The GUI layer using `eframe`/`egui`. Handles rendering, input, and user preferences.
-
-## File Breakdown
-
-- **`crates/dockcraft-platform/src/`**:
-  - `lib.rs`: Platform entry point; defines unified traits.
-  - `win32/`: Windows backend (API hooks, named pipe IPC, catalog of `.lnk` files).
-  - `x11/` / `wayland/`: Linux backend (EWMH/NetWM protocols).
-- **`crates/dockcraft-ui/src/`**:
-  - `app.rs`: Main application loop.
-  - `settings_ui.rs`: Preference window and configuration management.
-  - `menu_ui.rs`: Cascading context-menu engine (one panel = one window).
-  - `menu_builders.rs`: Content of each context menu (pure functions, unit-tested).
-  - `visibility.rs`: Auto-hide / intelligent-dodge state machine.
-  - `launcher.rs`, `icons.rs`, `render.rs`: Built-in app launcher, async icon loading, palette & drawing helpers.
-- **`crates/dockcraft-core/src/`**:
-  - `ipc.rs`: Protocol definition (JSON-RPC) for CLI/MCP interaction.
-  - `model.rs`: Dock state (pinned apps, active windows).
 
 ## Usage
 
+### Build & Run
+
+```bash
+cargo run --release
+```
+
 ### Configuration
-The dock is configured via a `config.toml` file.
+
+DockCraft is configured via `config.toml` (hot-reloaded on save):
 - **Linux**: `$XDG_CONFIG_HOME/dockcraft/config.toml` (defaults to `~/.config/dockcraft/config.toml`).
 - **Windows**: `%APPDATA%\dockcraft\config.toml`.
 
-### Key Features & Parameters
-- **Intelligent Hiding**: Set `hide_mode` to `always_visible`, `auto_hide` or `intelligent_dodge` (snake_case in the TOML file).
-- **Magnification**: Enable Gaussian magnification (`magnification_enabled`) and tune `magnification_scale` (1.0–2.5) and `magnification_sigma` (width of the bell curve, in icon steps).
-- **Remote Control**: The dock exposes a local socket (Unix socket on Linux, named pipe on Windows).
-  - Use `dockcraft --state` to check status.
-  - Use `dockcraft --pin <app>`, `--badge <app> <count>`, `--bounce <app>`, `--reload` or `--prefs [tab]` for integration with other scripts or MCP clients.
+### CLI & Remote Control
+
+- `dockcraft --state`: Inspect current dock state, open windows, background apps, and display geometry (JSON).
+- `dockcraft --pin <app>` / `--unpin <app>`: Pin or unpin an application.
+- `dockcraft --badge <app> <count>`: Display a notification badge counter on an icon (`0` to clear).
+- `dockcraft --bounce <app>`: Trigger an attention bounce animation.
+- `dockcraft --prefs [tab]`: Open settings (`appearance`, `position`, `windows`, `advanced`).
+- `dockcraft --reload` / `--quit`: Hot-reload configuration or exit gracefully.
+
+## License
+
+DockCraft is free software licensed under the **GNU General Public License v3.0 (GPL-3.0-or-later)**. See [`LICENSE`](LICENSE) for details.
 
 ---
 
-# DockCraft
+# DockCraft (Français)
 
-DockCraft est un dock léger, performant et personnalisable pour Linux (X11/Wayland) et Windows 10/11. Développé en Rust avec `egui`, il offre une expérience native avec magnification gaussienne, masquage intelligent et une architecture unifiée pour la gestion multiplateforme des applications.
+DockCraft est un dock léger, performant et personnalisable inspiré de macOS pour **Linux (X11/Wayland)** et **Windows 10/11**. Développé en Rust pur avec `eframe` / `egui`, il offre une expérience native avec magnification gaussienne, masquage intelligent, piles de dossiers interactives, suivi des applications en zone de notification (systray) et une architecture multiplateforme unifiée.
+
+## Fonctionnalités principales
+
+- **Architecture macOS en 3 zones** : Applications épinglées (Zone 1), applications actives et récemment fermées (Zone 2), fenêtres réduites, piles de dossiers et Corbeille (Zone 3) avec regroupement adaptatif avant réduction de taille.
+- **4 bords d'écran** : Positionnement en **Haut**, **Bas**, **Gauche** ou **Droite** sur le moniteur de votre choix (`always_visible`, `auto_hide` ou `intelligent_dodge`).
+- **Piles de dossiers interactives (Stacks)** : Glissez-déposez n'importe quel dossier sur le dock et parcourez-le en mode **Éventail**, **Grille** ou **Liste**.
+- **Aperçu des fenêtres au survol (3 modes)** : Étiquette macOS classique (`off`), liste interactive avec bouton de fermeture (`list`) ou miniatures visuelles en direct (`thumbnails`).
+- **Suivi des applications en arrière-plan (Systray)** : Conserve le point d'activité des applications réduites dans la zone de notification (Discord, Steam, Spotify, Teams, Claude…) et les réouvre au clic.
+- **Action personnalisable au clic sur l'icône active** : Comportement macOS classique (`none`), réduction de la fenêtre active (`minimize_active`) ou de toutes les fenêtres de l'application (`minimize_all`).
+- **Démarrage automatique & lanceur intégré** : Activation en un clic au démarrage de la session (XDG autostart sous Linux, Registre sous Windows) et lanceur d'applications rapide par catégories.
+- **Contrôle à distance (CLI & MCP)** : Serveur JSON-RPC 2.0 intégré (socket Unix sous Linux, named pipe sous Windows) pour les scripts et agents IA.
 
 ## Architecture du Projet
 
@@ -89,52 +91,51 @@ DockCraft est organisé en un espace de travail (workspace) Cargo modulaire :
 
 ```mermaid
 graph TD
-    A[dockcraft-ui] -->|Rendu & Interaction| B[dockcraft-platform]
-    A -->|IPC / Protocole| C[dockcraft-core]
-    B -->|Abstraction Plateforme| C
-    B -->|API Win32| D[Windows]
-    B -->|X11 / Wayland| E[Linux]
-    
-    subgraph "Core Workspace"
-        C
-        B
-        A
-    end
+    A[dockcraft] -->|Point d'entrée & CLI| B[dockcraft-ui]
+    B -->|Rendu & Interaction| C[dockcraft-platform]
+    B -->|IPC / Protocole| D[dockcraft-core]
+    C -->|Abstraction Plateforme| D
+    C -->|API Win32| E[Windows]
+    C -->|X11 / Wayland| F[Linux]
 ```
 
-### Crates (Bibliothèques)
+### Structure du dépôt
 
-- **`dockcraft-core`**: Le cerveau de l'application. Contient les modèles de données partagés (`DockItem`, `Config`), les protocoles de communication IPC (JSON-RPC 2.0), et la logique métier (calculs de magnification, gestion du layout).
-- **`dockcraft-platform`**: La couche d'abstraction. Définit les traits `DesktopBackend` et `AppCatalog`, implémentés pour chaque plateforme (API Win32 pour Windows, X11/Wayland pour Linux).
-- **`dockcraft-ui`**: La couche graphique utilisant `eframe`/`egui`. Gère le rendu, les entrées utilisateurs et les préférences.
-
-## Résumé des Fichiers
-
-- **`crates/dockcraft-platform/src/`**:
-  - `lib.rs`: Point d'entrée plateforme ; définit les traits unifiés.
-  - `win32/`: Backend Windows (hooks API, IPC via named pipes, catalogue de fichiers `.lnk`).
-  - `x11/` / `wayland/`: Backend Linux (protocoles EWMH/NetWM).
-- **`crates/dockcraft-ui/src/`**:
-  - `app.rs`: Boucle principale de l'application.
-  - `settings_ui.rs`: Fenêtre de préférences et gestion de la configuration.
-  - `menu_ui.rs`: Moteur de menus contextuels en cascade (un panneau = une fenêtre).
-  - `menu_builders.rs`: Contenu de chaque menu contextuel (fonctions pures, testées).
-  - `visibility.rs`: Machine à états du masquage automatique / esquive intelligente.
-  - `launcher.rs`, `icons.rs`, `render.rs`: Lanceur d'applications intégré, chargement asynchrone des icônes, palette et utilitaires de dessin.
-- **`crates/dockcraft-core/src/`**:
-  - `ipc.rs`: Définition du protocole (JSON-RPC) pour l'interaction CLI/MCP.
-  - `model.rs`: État du dock (applications épinglées, fenêtres actives).
+```text
+dockcraft/
+├── Cargo.toml
+├── LICENSE                   # Licence publique générale GNU v3.0
+├── README.md
+└── crates/
+    ├── dockcraft/            # Binaire principal, options CLI & gestionnaire de panique
+    ├── dockcraft-core/       # Modèles partagés, configuration, i18n & JSON-RPC / MCP
+    ├── dockcraft-platform/   # Abstraction OS & backends (Win32, X11, Wayland)
+    └── dockcraft-ui/         # Interface egui, magnification, menus, piles & aperçus
+```
 
 ## Utilisation
 
-### Configuration
-Le dock se configure via un fichier `config.toml`.
-- **Linux**: `$XDG_CONFIG_HOME/dockcraft/config.toml` (par défaut `~/.config/dockcraft/config.toml`).
-- **Windows**: `%APPDATA%\dockcraft\config.toml`.
+### Compilation et lancement
 
-### Fonctionnalités & Paramètres clés
-- **Masquage intelligent**: Réglez `hide_mode` sur `always_visible`, `auto_hide` ou `intelligent_dodge` (snake_case dans le fichier TOML).
-- **Magnification**: Activez la magnification gaussienne (`magnification_enabled`) et réglez `magnification_scale` (1,0–2,5) et `magnification_sigma` (largeur de la courbe, en pas d'icône).
-- **Contrôle à distance**: Le dock expose un socket local (Unix socket sous Linux, named pipe sous Windows).
-  - Utilisez `dockcraft --state` pour vérifier l'état.
-  - Utilisez `dockcraft --pin <app>`, `--badge <app> <n>`, `--bounce <app>`, `--reload` ou `--prefs [onglet]` pour l'intégration avec d'autres scripts ou clients MCP.
+```bash
+cargo run --release
+```
+
+### Configuration
+
+DockCraft se configure via un fichier `config.toml` (rechargé à chaud à chaque sauvegarde) :
+- **Linux** : `$XDG_CONFIG_HOME/dockcraft/config.toml` (par défaut `~/.config/dockcraft/config.toml`).
+- **Windows** : `%APPDATA%\dockcraft\config.toml`.
+
+### Ligne de commande (CLI) et contrôle à distance
+
+- `dockcraft --state` : Affiche l'état complet du dock, les fenêtres ouvertes, les applis en systray et la géométrie d'affichage (JSON).
+- `dockcraft --pin <app>` / `--unpin <app>` : Épingle ou désépingle une application.
+- `dockcraft --badge <app> <n>` : Affiche une pastille de compteur sur une icône (`0` pour masquer).
+- `dockcraft --bounce <app>` : Déclenche un rebond d'attention sur une icône.
+- `dockcraft --prefs [onglet]` : Ouvre les réglages (`appearance`, `position`, `windows`, `advanced`).
+- `dockcraft --reload` / `--quit` : Recharge la configuration à chaud ou quitte proprement.
+
+## Licence
+
+DockCraft est un logiciel libre distribué sous licence **GNU General Public License v3.0 (GPL-3.0-or-later)**. Voir le fichier [`LICENSE`](LICENSE) pour plus de détails.

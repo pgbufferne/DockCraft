@@ -22,3 +22,27 @@ clap.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
+
+[package.metadata.deb]
+maintainer = "Pierre-Gilles Bufferne"
+copyright = "2026, Pierre-Gilles Bufferne"
+license-file = ["../../LICENSE", "0"]
+extended-description = "A lightweight, high-performance macOS-style dock for Linux and Windows."
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/dockcraft", "usr/bin/", "755"],
+    ["../../assets/dockcraft.png", "usr/share/icons/hicolor/256x256/apps/dockcraft.png", "644"],
+    ["../../assets/dockcraft.desktop", "usr/share/applications/dockcraft.desktop", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/dockcraft", dest = "/usr/bin/dockcraft", mode = "755" },
+    { source = "../../assets/dockcraft.png", dest = "/usr/share/icons/hicolor/256x256/apps/dockcraft.png", mode = "644" },
+    { source = "../../assets/dockcraft.desktop", dest = "/usr/share/applications/dockcraft.desktop", mode = "644" },
+]

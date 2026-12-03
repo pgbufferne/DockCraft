@@ -50,6 +50,8 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
 .lang button[aria-pressed=true]{color:#042f3a;background:var(--cy)}
 @media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 </style>
+<link rel="icon" type="image/png" href="dockcraft.png" />
+<link rel="apple-touch-icon" href="dockcraft.png" />
 </head>
 <body>
 
@@ -57,8 +59,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
 <header class="sticky top-0 z-50" style="background:rgba(9,9,11,.7);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)">
   <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
     <a href="#top" class="flex items-center gap-2.5 font-extrabold text-lg tracking-tight" aria-label="DockCraft">
-      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#67e8f9"/><stop offset="1" stop-color="#3b82f6"/></linearGradient></defs><rect width="32" height="32" rx="9" fill="#12141a" stroke="rgba(255,255,255,.14)"/><rect x="8" y="6.5" width="6.5" height="10" rx="2.2" fill="url(#lg)"/><rect x="17.5" y="9" width="6.5" height="7.5" rx="2.2" fill="url(#lg)" opacity=".55"/><rect x="4.5" y="20" width="23" height="6" rx="3" fill="url(#lg)"/></svg>
-      DockCraft
+ <img src="dockcraft.png" alt="DockCraft" width="28" height="28" style="border-radius: 7px;" />      DockCraft
     </a>
     <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-zinc-400">
       <a class="hover:text-white transition" href="#features" data-i18n="nav_features">Features</a>
@@ -125,6 +126,49 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
 <section id="features" class="max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-24">
   <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight max-w-2xl" data-i18n="f_title">Everything a dock should do. Nothing it shouldn’t.</h2>
   <div class="mt-10 grid grid-cols-1 md:grid-cols-3 gap-4">
+    <!-- New feature 1: 4 Screen Edges -->
+    <article class="glass hov p-6 md:col-span-2">
+      <h3 class="text-xl font-bold" data-i18n="f7t">Four Screen Edges</h3>
+      <p class="mt-2 text-zinc-400 max-w-lg" data-i18n="f7d">Place the dock on the Top, Bottom, Left, or Right edge of your screen. The dock adapts its orientation and layout automatically.</p>
+      <div class="mt-6 flex items-center justify-center gap-3 h-14" aria-hidden="true">
+        <div class="flex items-center justify-center rounded-xl" style="width:72px;height:52px;border:2px solid rgba(34,211,238,.4);background:rgba(34,211,238,.06)">
+          <div class="flex flex-col gap-0.5">
+            <div class="w-8 h-2 rounded-sm" style="background:rgba(34,211,238,.4)"></div>
+            <div class="w-8 h-2 rounded-sm" style="background:rgba(34,211,238,.2)"></div>
+          </div>
+        </div>
+        <div class="flex items-center justify-center rounded-xl" style="width:72px;height:52px;border:2px solid rgba(96,165,250,.4);background:rgba(96,165,250,.06)">
+          <div class="flex gap-0.5">
+            <div class="w-2 h-8 rounded-sm" style="background:rgba(96,165,250,.4)"></div>
+            <div class="w-2 h-8 rounded-sm" style="background:rgba(96,165,250,.2)"></div>
+          </div>
+        </div>
+        <div class="flex items-center justify-center rounded-xl" style="width:72px;height:52px;border:2px solid rgba(255,255,255,.15);background:rgba(255,255,255,.04)">
+          <span class="text-xs text-zinc-500 font-mono">+ more</span>
+        </div>
+      </div>
+    </article>
+    <!-- New feature 2: Dual-mode hover preview -->
+    <article class="glass hov p-6">
+      <h3 class="text-xl font-bold" data-i18n="f8t">Dual-Mode Hover Preview</h3>
+      <p class="mt-2 text-zinc-400" data-i18n="f8d">Hover any icon to see a clickable interactive list OR live window thumbnails — switch between modes on the fly.</p>
+    </article>
+    <!-- New feature 3: Systray background tracking -->
+    <article class="glass hov p-6">
+      <h3 class="text-xl font-bold" data-i18n="f9t">Background App &amp; Systray Tracking</h3>
+      <p class="mt-2 text-zinc-400" data-i18n="f9d">Discord, Steam, Spotify, Teams, Claude… the dock detects background apps and systray icons so you never lose track of them.</p>
+    </article>
+    <!-- New feature 4: Interactive Stacks & Autostart -->
+    <article class="glass hov p-6 md:col-span-2">
+      <h3 class="text-xl font-bold" data-i18n="f10t">Interactive Stacks &amp; Native Autostart</h3>
+      <p class="mt-2 text-zinc-400 max-w-lg" data-i18n="f10d">Fan, Grid, or List stacks for folders. Add items via drag-and-drop or native picker. Native autostart support so DockCraft is always ready when you log in.</p>
+      <div class="mt-5 flex gap-2" aria-hidden="true">
+        <div class="flex-1 h-10 rounded-lg" style="background:rgba(34,211,238,.12);border:1px solid rgba(34,211,238,.3)"></div>
+        <div class="flex-1 h-10 rounded-lg" style="background:rgba(96,165,250,.12);border:1px solid rgba(96,165,250,.3)"></div>
+        <div class="flex-1 h-10 rounded-lg" style="background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12)"></div>
+      </div>
+    </article>
+    <!-- Existing features -->
     <article class="glass hov p-6 md:col-span-2">
       <h3 class="text-xl font-bold" data-i18n="f1t">Three-Zone Architecture</h3>
       <p class="mt-2 text-zinc-400 max-w-lg" data-i18n="f1d">Launcher and pinned apps, running apps, then minimized windows and the Trash — each in its own zone, separated by a clean divider.</p>
@@ -226,16 +270,20 @@ dockcraft --state</pre>
   <div class="tl mt-10 space-y-8 pl-12">
     <div class="relative"><span class="node done" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.1</div><h3 class="font-bold text-lg" data-i18n="r1t">X11 Foundations</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r1">Three-zone dock, Gaussian magnification, built-in launcher, TOML hot-reload.</p></div>
     <div class="relative"><span class="node done" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.2</div><h3 class="font-bold text-lg" data-i18n="r2t">Windows 10/11 &amp; Context Menus</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r2">Native Win32 backend (AppBar, .lnk shortcuts, Shell icons, UIPI close), cascading context menus, drag-and-drop of pinned icons, smart hiding and lightweight OpenGL rendering (glow ~40–70 MB).</p></div>
-    <div class="relative"><span class="node now" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.3.0</div><h3 class="font-bold text-lg" data-i18n="r3t">Interactive Stacks &amp; Multi-language</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r3">Folder stacks (Fan, Grid, List), add via drag-and-drop or native picker, window previews on hover, smart grouping of minimized windows and multilingual UI (French / English).</p></div>
-    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v0.4</div><h3 class="font-bold text-lg" data-i18n="r5t">System Tray &amp; Top Edge</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r5">Minimized apps tracked in the system tray and dock placement at the top of the screen.</p></div>
-    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v0.5</div><h3 class="font-bold text-lg" data-i18n="r4t">Wayland</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r4">Full Wayland support (wlr-layer-shell).</p></div>
+    <div class="relative"><span class="node done" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.3.0</div><h3 class="font-bold text-lg" data-i18n="r3t">Interactive Stacks &amp; Multi-language</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r3">Folder stacks (Fan, Grid, List), add via drag-and-drop or native picker, window previews on hover, smart grouping of minimized windows and multilingual UI (French / English).</p></div>
+    <!-- v0.4 now DONE -->
+    <div class="relative"><span class="node done" style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v0.4</div><h3 class="font-bold text-lg" data-i18n="r5t">System Tray &amp; Top Edge <span class="text-cyan-300">✅</span></h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r5">System tray tracking of minimized apps, dock placement on all four screen edges, hover window thumbnails (dual-mode preview), active-icon click actions, and native autostart support.</p></div>
+    <!-- Upcoming -->
+    <div class="relative"><span class="node now"  style="left:-43px"></span><div class="mono text-cyan-300 text-sm">v1.0</div><h3 class="font-bold text-lg" data-i18n="r4t">Packaging &amp; Polish</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r6">Distribution packaging (AUR, .deb, MSI), final UI polish, performance tuning, and documentation.</p></div>
+    <div class="relative"><span class="node" style="left:-43px"></span><div class="mono text-zinc-500 text-sm">v1.1</div><h3 class="font-bold text-lg" data-i18n="r6t">Wayland Layer-Shell</h3><p class="text-zinc-400 text-sm mt-1" data-i18n="r4">Full Wayland support via wlr-layer-shell.</p></div>
+
   </div>
 </section>
 </main>
 
 <footer class="border-t mt-10" style="border-color:var(--line)">
   <div class="max-w-6xl mx-auto px-4 sm:px-6 py-10 flex flex-col sm:flex-row gap-6 sm:items-center justify-between text-sm text-zinc-400">
-    <div><div class="font-extrabold text-white">DockCraft</div><div class="mt-1" data-i18n="foot_lic">Open source · MIT / Apache-2.0</div></div>
+    <div><div class="font-extrabold text-white">DockCraft</div><div class="mt-1" data-i18n="foot_lic">Open source · GPL-3.0</div></div>
     <div class="flex gap-6">
       <a class="hover:text-white" data-gh="" target="_blank" rel="noopener">GitHub</a>
       <a class="hover:text-white" data-gh="/issues" target="_blank" rel="noopener">Issues</a>
@@ -263,6 +311,11 @@ const I18N = {
   f4t:'Smart Context Menus',f4d:'Right-click any icon to pin, unpin, close windows or jump to app actions. The menu adapts to the app’s state.',
   f5t:'Hot-Reload TOML Config',f5d:'Edit your config file and watch the dock update instantly. No restart.',
   f6t:'CLI & IPC Controllable',f6d:'Script the running dock from your shell or any tool that can send a command.',
+  /* New feature strings */
+  f7t:'Four Screen Edges',f7d:'Place the dock on the Top, Bottom, Left, or Right edge of your screen. The dock adapts its orientation and layout automatically.',
+  f8t:'Dual-Mode Hover Preview',f8d:'Hover any icon to see a clickable interactive list OR live window thumbnails — switch between modes on the fly.',
+  f9t:'Background App & Systray Tracking',f9d:'Discord, Steam, Spotify, Teams, Claude… the dock detects background apps and systray icons so you never lose track of them.',
+  f10t:'Interactive Stacks & Native Autostart',f10d:'Fan, Grid, or List stacks for folders. Add items via drag-and-drop or native picker. Native autostart support so DockCraft is always ready when you log in.',
   a_title:'Four crates, one clear boundary.',a_sub:'Platform code stays out of the UI and the core logic, so each backend can evolve on its own.',
   a_bin:'binary · wires everything together',a_core:'config · model · IPC · no OS code',
   t_plat:'Platform',t_stat:'Status',t_ok:'Fully working',t_ok_win:'Fully working',t_wip:'In progress',
@@ -272,9 +325,10 @@ const I18N = {
   r1t:'X11 Foundations',r1:'Three-zone dock, Gaussian magnification, built-in launcher, TOML hot-reload.',
   r2t:'Windows 10/11 & Context Menus',r2:'Native Win32 backend (AppBar, .lnk shortcuts, Shell icons, UIPI close), cascading context menus, drag-and-drop of pinned icons, smart hiding and lightweight OpenGL rendering (glow ~40–70 MB).',
   r3t:'Interactive Stacks & Multi-language',r3:'Folder stacks (Fan, Grid, List), add via drag-and-drop or native picker, window previews on hover, smart grouping of minimized windows and multilingual UI (French / English).',
-  r4t:'Wayland',r4:'Full Wayland support (wlr-layer-shell).',
-  r5t:'System Tray & Top Edge',r5:'Minimized apps tracked in the system tray and dock placement at the top of the screen.',
-  foot_lic:'Open source · MIT / Apache-2.0',
+  r4t:'Wayland Layer-Shell',r4:'Full Wayland support via wlr-layer-shell.',
+  r5t:'System Tray & Top Edge ✅',r5:'System tray tracking of minimized apps, dock placement on all four screen edges, hover window thumbnails (dual-mode preview), active-icon click actions, and native autostart support.',
+  r6t:'Packaging & Polish',r6:'Distribution packaging (AUR, .deb, MSI), final UI polish, performance tuning, and documentation.',
+  foot_lic:'Open source · GPL-3.0',
   tp_launcher:'Show applications',tp_files:'Files',tp_browser:'Firefox',tp_mail:'Mail',tp_code:'Visual Studio Code',tp_term:'Terminal',tp_chromium:'Chromium',tp_trash:'Trash',tp_term2:'Terminal — DockCraft Cargo Workspace',tp_min:'Minimized: Visual Studio Code'},
  fr:{nav_features:'Fonctionnalités',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'Voir sur GitHub',
   badge:'100 % Rust pur • Zéro Electron • Accéléré par GPU',h1:'L’élégance du Dock macOS, la vitesse brute de Rust.',
@@ -289,6 +343,11 @@ const I18N = {
   f4t:'Menus contextuels intelligents',f4d:'Clic droit sur une icône pour épingler, désépingler, fermer des fenêtres ou lancer une action de l’app. Le menu s’adapte à son état.',
   f5t:'Configuration TOML à chaud',f5d:'Modifiez votre fichier de config et le dock se met à jour instantanément. Sans redémarrage.',
   f6t:'Pilotable par CLI & IPC',f6d:'Pilotez le dock en cours d’exécution depuis votre shell ou tout outil capable d’envoyer une commande.',
+  /* Nouvelles fonctionnalités */
+  f7t:'Quatre bords d’écran',f7d:'Placez le dock en Haut, en Bas, à Gauche ou à Droite de votre écran. Le dock adapte automatiquement son orientation et sa disposition.',
+  f8t:'Aperçu double-mode au survol',f8d:'Survolez une icône pour voir une liste interactive cliquable OU des miniatures live des fenêtres — basculez entre les modes à la volée.',
+  f9t:'Suivi des apps en arrière-plan & systray',f9d:'Discord, Steam, Spotify, Teams, Claude… le dock détecte les applications en arrière-plan et les icônes de la zone de notification pour ne jamais les perdre de vue.',
+  f10t:'Piles interactives & démarrage automatique natif',f10d:'Piles de dossiers en Éventail, Grille ou Liste. Ajout par glisser-déposer ou sélecteur natif. Prise en charge du démarrage automatique natif pour que DockCraft soit toujours prêt à la connexion.',
   a_title:'Quatre crates, une frontière claire.',a_sub:'Le code spécifique à la plateforme reste à l’écart de l’interface et de la logique, pour que chaque backend évolue seul.',
   a_bin:'binaire · assemble le tout',a_core:'config · modèle · IPC · aucun code OS',
   t_plat:'Plateforme',t_stat:'Statut',t_ok:'Pleinement fonctionnel',t_ok_win:'Fonctionnel',t_wip:'En cours',
@@ -298,9 +357,10 @@ const I18N = {
   r1t:'Fondations X11',r1:'Dock en trois zones, magnification gaussienne, lanceur intégré, rechargement à chaud TOML.',
   r2t:'Windows 10/11 & Menus contextuels',r2:'Backend natif Win32 (AppBar, raccourcis .lnk, icônes Shell, fermeture UIPI), menus contextuels en cascade, glisser-déposer des icônes épinglées, masquage intelligent et rendu léger OpenGL (glow ~40–70 Mo).',
   r3t:'Piles interactives & Multilingue',r3:'Piles de dossiers (Éventail, Grille, Liste), ajout par glisser-déposer ou sélecteur natif, aperçu des fenêtres au survol, regroupement intelligent des fenêtres réduites et interface multilingue (français / anglais).',
-  r4t:'Wayland',r4:'Prise en charge complète de Wayland (wlr-layer-shell).',
-  r5t:'Zone de notification & Bord supérieur',r5:'Suivi des applications réduites dans la zone de notification et placement du Dock en haut de l’écran.',
-  foot_lic:'Open source · MIT / Apache-2.0',
+  r4t:'Wayland Layer-Shell',r4:'Prise en charge complète de Wayland via wlr-layer-shell.',
+  r5t:'Zone de notification & Bord supérieur ✅',r5:'Suivi des applications réduites dans la zone de notification, placement du dock sur les quatre bords de l’écran, miniatures des fenêtres au survol (aperçu double-mode), actions au clic sur l’icône active et prise en charge du démarrage automatique natif.',
+  r6t:'Packaging & Finitions',r6:'Packaging pour la distribution (AUR, .deb, MSI), finitions de l’interface, optimisation des performances et documentation.',
+  foot_lic:'Open source · GPL-3.0',
   tp_launcher:'Afficher les applications',tp_files:'Fichiers',tp_browser:'Firefox',tp_mail:'Courriel',tp_code:'Visual Studio Code',tp_term:'Terminal',tp_chromium:'Chromium',tp_trash:'Corbeille',tp_term2:'Terminal — DockCraft Cargo Workspace',tp_min:'Réduite : Visual Studio Code'}
 };
 let lang = 'en';

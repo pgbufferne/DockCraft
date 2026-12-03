@@ -56,7 +56,7 @@ fn set_region(window: u64, rects: Option<&[PxRect]>) -> bool {
     // SAFETY : les régions créées ici sont soit données au système (qui les possède alors), soit supprimées.
     unsafe {
         let rgn = rects.map(|rects| {
-            let mut acc = CreateRectRgn(0, 0, 0, 0);
+            let acc = CreateRectRgn(0, 0, 0, 0);
             for r in rects.iter().filter(|r| r.w > 0 && r.h > 0) {
                 let one = CreateRectRgn(r.x, r.y, r.right(), r.bottom());
                 CombineRgn(Some(acc), Some(acc), Some(one), RGN_OR);
