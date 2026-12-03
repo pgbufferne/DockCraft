@@ -15,7 +15,7 @@ pub mod icons;
 pub mod launch;
 #[cfg(unix)]
 pub mod trash;
-
+pub mod autostart;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 pub mod x11;
 #[cfg(all(target_os = "linux", feature = "wayland"))]

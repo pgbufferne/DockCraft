@@ -82,6 +82,11 @@ pub struct Strings {
     pub label_badges: &'static str,
     pub hint_badges: &'static str,
 
+    pub section_startup: &'static str,
+    pub label_autostart: &'static str,
+    pub hint_autostart: &'static str,
+
+
     pub section_edge: &'static str,
     pub section_monitor: &'static str,
     pub label_monitor: &'static str,
@@ -126,6 +131,14 @@ pub struct Strings {
     pub lang_auto: &'static str,
     pub lang_fr: &'static str,
     pub lang_en: &'static str,
+
+    pub section_about: &'static str,
+    pub about_desc: &'static str,
+    pub label_author: &'static str,
+    pub label_version: &'static str,
+    pub btn_github: &'static str,
+    pub btn_report_bug: &'static str,
+    pub btn_copy_sysinfo: &'static str,
 
     // ── Lanceur ──
     pub search_hint: &'static str,
@@ -220,6 +233,11 @@ pub const FR: Strings = Strings {
     label_badges: "Pastilles de notification",
     hint_badges: "Compteur rouge (dockcraft --badge <app> <n>)",
 
+
+    section_startup: "Démarrage",
+    label_autostart: "Lancer DockCraft au démarrage",
+    hint_autostart: "Démarre automatiquement le Dock à l'ouverture de votre session",
+
     section_edge: "Bord de l'écran",
     section_monitor: "Écran",
     label_monitor: "Moniteur",
@@ -251,6 +269,14 @@ pub const FR: Strings = Strings {
     btn_reset: "Réinitialiser par défaut…",
     btn_confirm_reset: "Confirmer la réinitialisation",
     btn_cancel: "Annuler",
+
+    section_about: "À propos",
+    about_desc: "Dock inspiré de macOS en Rust pur pour Linux et Windows.",
+    label_author: "Auteur",
+    label_version: "Version",
+    btn_github: "Dépôt GitHub",
+    btn_report_bug: "Signaler un bug…",
+    btn_copy_sysinfo: "Copier les infos système",
 
     label_language: "Langue",
     lang_auto: "Auto",
@@ -326,6 +352,11 @@ pub const EN: Strings = Strings {
     tab_windows: "Windows & Zones",
     tab_advanced: "Advanced & CLI",
 
+
+    section_startup: "Startup",
+    label_autostart: "Launch DockCraft at login",
+    hint_autostart: "Automatically start the Dock when you log in",
+
     section_icons: "Icons",
     label_icon_size: "Icon size",
     hint_icon_size: "Rest size, in points",
@@ -341,6 +372,14 @@ pub const EN: Strings = Strings {
     hint_active_dots: "Small dot under an open application's icon",
     label_badges: "Notification badges",
     hint_badges: "Red counter (dockcraft --badge <app> <n>)",
+
+    section_about: "About",
+    about_desc: "macOS-inspired dock written in pure Rust for Linux and Windows.",
+    label_author: "Author",
+    label_version: "Version",
+    btn_github: "GitHub Repository",
+    btn_report_bug: "Report a bug…",
+    btn_copy_sysinfo: "Copy system info",
 
     label_window_list: "Window preview on hover",
     hint_window_list: "Show an interactive list or live thumbnails of open windows when hovering",

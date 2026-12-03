@@ -16,7 +16,8 @@ use dockcraft_core::{
     config::{ICON_SIZE_RANGE, MAGNIFICATION_RANGE, MAX_RECENT_APPS, OPACITY_RANGE, REVEAL_DELAY_RANGE},
     ipc::Command,
 };
-use dockcraft_platform::{ipc_transport, launch};
+use dockcraft_platform::{autostart, ipc_transport, launch};
+
 use egui::{Align, Color32, CornerRadius, FontId, Layout, Margin, Painter, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 // ───────────────────────────── couleurs ─────────────────────────────
@@ -527,6 +528,19 @@ fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
 
 fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset_confirm: &mut bool, ipc_alive: &mut (Instant, bool)) {
     let s = dockcraft_core::i18n::strings(cfg.dock.language);
+
+    section_title(ui, c, s.section_startup);
+    card(ui, c, |ui| {
+        let mut enabled = autostart::is_enabled();
+        let before = enabled;
+        toggle_row(ui, c, s.label_autostart, Some(s.hint_autostart), &mut enabled);
+        if enabled != before {
+            if let Err(e) = autostart::set_enabled(enabled) {
+                tracing::warn!("démarrage automatique: {e}");
+            }
+        }
+    });
+
     section_title(ui, c, s.section_config_file);
     card(ui, c, |ui| {
         ui.add(egui::Label::new(RichText::new(env.config_path.display().to_string()).monospace().size(12.5).color(c.text)).selectable(true));
@@ -586,4 +600,37 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             *reset_confirm = true;
         }
     });
+        section_title(ui, c, s.section_about);
+    card(ui, c, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("DockCraft").size(15.0).color(c.text).strong());
+            ui.label(RichText::new(format!("v{} · GPL-3.0", env!("CARGO_PKG_VERSION"))).size(12.5).color(c.accent).strong());
+
+        });
+        ui.label(RichText::new(s.about_desc).size(12.0).color(c.dim));
+        divider(ui, c);
+        row(ui, c, s.label_author, None, |ui| {
+            ui.label(RichText::new("Pierre-Gilles Bufferne").size(13.0).color(c.text));
+        });
+        divider(ui, c);
+        ui.horizontal(|ui| {
+            if ui.button(s.btn_github).clicked() {
+                let _ = launch::open_path(std::path::Path::new("https://github.com"));
+            }
+            if ui.button(s.btn_report_bug).clicked() {
+                let _ = launch::open_path(std::path::Path::new("https://github.com/issues/new"));
+            }
+            if ui.button(s.btn_copy_sysinfo).clicked() {
+                let info = format!(
+                    "DockCraft v{} ({} / {}, backend: {})",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS,
+                    std::env::consts::ARCH,
+                    env.backend
+                );
+                ui.ctx().copy_text(info);
+            }
+        });
+    });
+
 }
