@@ -321,11 +321,14 @@ impl DesktopBackend for WindowsBackend {
         use windows::Win32::{
             Foundation::{HWND, RECT},
             Graphics::Gdi::{
-                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDIBits, SelectObject,
+                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HDC, ReleaseDC, SelectObject,
             },
-            Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
             UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindowVisible},
         };
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn PrintWindow(hwnd: HWND, hdcblt: HDC, nflags: u32) -> i32;
+        }
         let h = HWND(id.0 as usize as *mut _);
         unsafe {
             if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
@@ -340,18 +343,23 @@ impl DesktopBackend for WindowsBackend {
             if sw == 0 || sh == 0 {
                 return Ok(None);
             }
-            let hdc_mem = CreateCompatibleDC(None);
+            let hdc_screen = GetDC(None);
+            let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
             if hdc_mem.is_invalid() {
+                let _ = ReleaseDC(None, hdc_screen);
                 return Ok(None);
             }
-            let hbmp = CreateCompatibleBitmap(hdc_mem, sw as i32, sh as i32);
+            let hbmp = CreateCompatibleBitmap(hdc_screen, sw as i32, sh as i32);
+            let _ = ReleaseDC(None, hdc_screen);
             if hbmp.is_invalid() {
                 let _ = DeleteDC(hdc_mem);
                 return Ok(None);
             }
+
             let old = SelectObject(hdc_mem, hbmp.into());
             // PW_RENDERFULLCONTENT (2) permet de capturer les fenêtres DirectComposition / Chrome / Electron.
-            let ok = PrintWindow(h, hdc_mem, PRINT_WINDOW_FLAGS(2)).as_bool() || PrintWindow(h, hdc_mem, PRINT_WINDOW_FLAGS(0)).as_bool();
+            let ok = PrintWindow(h, hdc_mem, 2) != 0 || PrintWindow(h, hdc_mem, 0) != 0;
+
             if !ok {
                 SelectObject(hdc_mem, old);
                 let _ = DeleteObject(hbmp.into());
