@@ -1,6 +1,13 @@
 //! Fenêtres de premier niveau : `EnumWindows` + filtre « façon Alt-Tab ».
 
-use std::{ffi::c_void, mem::size_of, path::Path, sync::OnceLock};
+use std::{
+    collections::HashMap,
+    ffi::c_void,
+    mem::size_of,
+    path::Path,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
 
 use dockcraft_core::{WindowId, WindowInfo};
 use windows::{
@@ -16,7 +23,7 @@ use windows::{
     core::{BOOL, PWSTR},
 };
 
-use super::{Inner, WindowsCatalog, hwnd, id_of, lock, px};
+use super::{Inner, WindowsCatalog, hwnd, icons, id_of, lock, px};
 use dockcraft_core::PxRect;
 
 use crate::backend::{DesktopSnapshot, Result};
@@ -103,6 +110,88 @@ fn exe_has_icon(exe: &str) -> bool {
 }
 
 
+/// Verdicts booléens coûteux à calculer (`ExtractIconExW` ouvre et parcourt le PE), mémorisés par clé.
+/// Un « oui » est définitif ; un « non » expire vite (exécutable en cours de mise à jour, par exemple).
+fn cached_verdict(key: &str, compute: impl FnOnce() -> bool) -> bool {
+    static CACHE: OnceLock<Mutex<HashMap<String, (bool, Instant)>>> = OnceLock::new();
+    const NEGATIVE_TTL: Duration = Duration::from_secs(30);
+    let cache = CACHE.get_or_init(Default::default);
+    let hit = lock(cache).get(key).copied();
+    if let Some((verdict, at)) = hit {
+        if verdict || at.elapsed() < NEGATIVE_TTL {
+            return verdict;
+        }
+    }
+    let verdict = compute();
+    lock(cache).insert(key.to_owned(), (verdict, Instant::now()));
+    verdict
+}
+
+/// `exe_has_icon` avec cache par chemin (appelé à chaque snapshot, pour chaque exécutable concerné).
+fn exe_has_icon_cached(exe: &str) -> bool {
+    cached_verdict(&exe.to_ascii_lowercase(), || exe_has_icon(exe))
+}
+
+/// Hôtes de console : leur exécutable a une icône, mais ce n'est pas celle de l'outil qu'ils affichent
+/// (ex. `cargo-wix` lancé sans terminal ouvre une console `conhost`). Pour eux, seule l'icône posée
+/// sur la fenêtre elle-même compte.
+const CONSOLE_HOSTS: [&str; 2] = ["conhost", "openconsole"];
+
+/// Une fenêtre sans entrée de catalogue n'a sa place dans le Dock que si on saura lui afficher une vraie
+/// icône (sinon : icône générique blanche, puis fantôme dans les « dernières applications fermées »).
+/// Les applications UWP / Store sont exemptées : leur icône ne vient pas de l'exécutable mais de l'AUMID
+/// (cf. `icons.rs`), et l'exécutable de la Calculatrice ou de Photos n'embarque aucune icône.
+fn has_own_icon(h: HWND, exe: Option<&str>) -> bool {
+    let Some(exe) = exe else { return icons::has_window_icon(h) };
+    let low = exe.to_ascii_lowercase();
+    // 1. Hôte UWP (Calculatrice, Photos, Paramètres…) : icône résolue par AUMID.
+    if low.ends_with("\\applicationframehost.exe") {
+        return true;
+    }
+    // 2. Application empaquetée MSIX / Store / WinUI 3 (Terminal, Bloc-notes, Paint…) : icône dans le manifeste Appx.
+    if low.contains("\\windowsapps\\") {
+        return true;
+    }
+    // 3. Icône embarquée dans l'exécutable (verdict en cache), sauf pour les hôtes de console.
+    let stem = Path::new(&low).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    if !CONSOLE_HOSTS.iter().any(|host| *host == stem) && exe_has_icon_cached(exe) {
+        return true;
+    }
+    // 4. Dernier recours : l'application (ou la console) pose elle-même une icône sur sa fenêtre.
+    icons::has_window_icon(h)
+}
+
+/// Clé stable d'une application UWP / Store d'après son AUMID (`Paquet_hash!App` → `Paquet`). On ne garde
+/// que le nom du paquet : les deux sources d'AUMID de `icons.rs` s'accordent dessus, alors que la partie
+/// après `!` peut différer (`App` par défaut quand seul le nom de famille du paquet est connu).
+fn uwp_app_key(aumid: &str) -> String {
+    let family = aumid.split('!').next().unwrap_or(aumid);
+    family.rsplit_once('_').map_or(family, |(name, _publisher)| name).to_owned()
+}
+
+/// `wm_class` d'une fenêtre hébergée par `ApplicationFrameHost.exe`. Sans cela, Paramètres, Calculatrice,
+/// Photos… partagent le même `wm_class` (« ApplicationFrameHost ») et l'UI les fusionne en un seul groupe.
+/// Le résultat est mémorisé par fenêtre : l'identité d'une application ne change pas pendant la vie de son
+/// cadre, et un `HWND` embarque un compteur d'unicité (pas de collision en pratique).
+fn uwp_wm_class(h: HWND) -> Option<String> {
+    static CACHE: OnceLock<Mutex<HashMap<u64, String>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    let key = id_of(h);
+    if let Some(known) = lock(cache).get(&key) {
+        return Some(known.clone());
+    }
+    let class = uwp_app_key(&icons::window_aumid(h)?);
+    if class.is_empty() {
+        return None;
+    }
+    let mut map = lock(cache);
+    if map.len() > 512 {
+        map.clear();
+    }
+    map.insert(key, class.clone());
+    Some(class)
+}
+
 /// Chemin de notre propre exécutable : toute fenêtre d'un processus `dockcraft` (même autre que le nôtre,
 /// ex. un panneau de menu lancé à part) est exclue du Dock.
 fn own_exe() -> Option<&'static str> {
@@ -112,7 +201,7 @@ fn own_exe() -> Option<&'static str> {
 
 /// `None` pour les fenêtres qui n'ont pas leur place dans un Dock : invisibles, « cloaked » (autre
 /// bureau virtuel, application UWP suspendue), fenêtres outil, fenêtres possédées, sans titre,
-/// ou appartenant à DockCraft lui-même.
+/// appartenant à DockCraft lui-même, ou sans icône propre (cf. `has_own_icon`).
 fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
     // SAFETY : appels Win32 sur des valeurs ; `pid` est valide pour l'écriture.
     unsafe {
@@ -146,8 +235,18 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
 
         // Les fenêtres de dossiers appartiennent à `explorer.exe` (un hôte) : on les reconnaît à leur classe.
         let entry = if window_class(h) == "CabinetWClass" { catalog.file_explorer() } else { exe.as_deref().and_then(|p| catalog.resolve_exe(Path::new(p))) };
+
+        // Sans entrée de catalogue, on n'affiche la fenêtre que si le Dock saura en tirer une vraie icône.
+        if entry.is_none() && !has_own_icon(h, exe.as_deref()) {
+            tracing::debug!("fenêtre ignorée (aucune icône propre) : {title:?} — {exe:?}");
+            return None;
+        }
         let app_id = entry.map(|e| e.id.clone());
-        let wm_class = exe.as_deref().and_then(|p| Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()));
+        let exe_stem = exe.as_deref().and_then(|p| Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()));
+        // Les applications UWP partagent toutes l'hôte `ApplicationFrameHost` : on les distingue par leur paquet,
+        // sinon l'UI les regroupe sous une seule icône (Calculatrice jumelée avec Paramètres).
+        let is_frame_host = exe.as_deref().is_some_and(|p| p.to_ascii_lowercase().ends_with("\\applicationframehost.exe"));
+        let wm_class = if is_frame_host { uwp_wm_class(h).or(exe_stem) } else { exe_stem };
         Some(WindowInfo {
             id: WindowId(id_of(h)),
             title,
@@ -238,7 +337,7 @@ impl Inner {
                 continue;
             }
 
-            if !exe_has_icon(&exe) {
+            if !exe_has_icon_cached(&exe) {
                 continue;
             }
 

@@ -57,6 +57,11 @@ fn aumid_to_icon(aumid: &str) -> Option<IconImage> {
 }
 
 fn hwnd_aumid_icon(h: HWND) -> Option<IconImage> {
+    aumid_to_icon(&hwnd_aumid(h)?)
+}
+
+/// AUMID lu sur la fenêtre elle-même ou, à défaut, sur l'une de ses fenêtres enfants.
+fn hwnd_aumid(h: HWND) -> Option<String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
@@ -89,7 +94,7 @@ fn hwnd_aumid_icon(h: HWND) -> Option<IconImage> {
         }
         let _ = unsafe { EnumChildWindows(Some(h), Some(enum_child), LPARAM(&mut aumid as *mut Option<String> as isize)) };
     }
-    aumid_to_icon(&aumid?)
+    aumid
 }
 
 fn pid_exe(pid: u32) -> Option<PathBuf> {
@@ -107,6 +112,11 @@ fn pid_exe(pid: u32) -> Option<PathBuf> {
 }
 
 fn uwp_pid_aumid_icon(h: HWND) -> Option<IconImage> {
+    aumid_to_icon(&uwp_pid_aumid(h)?)
+}
+
+/// AUMID (ou nom de famille de paquet + `!App`) du vrai processus derrière une fenêtre `ApplicationFrameHost`.
+fn uwp_pid_aumid(h: HWND) -> Option<String> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetApplicationUserModelId(hprocess: windows::Win32::Foundation::HANDLE, applicationusermodelidlength: *mut u32, applicationusermodelid: *mut u16) -> i32;
@@ -174,7 +184,7 @@ fn uwp_pid_aumid_icon(h: HWND) -> Option<IconImage> {
         res?
     };
 
-    aumid_to_icon(&aumid)
+    Some(aumid)
 }
 
 fn icon_handle(h: HWND) -> Option<HICON> {
@@ -246,6 +256,18 @@ pub(super) fn hicon_to_image(icon: HICON) -> Option<IconImage> {
         }
         image
     }
+}
+
+/// Vrai si la fenêtre pose elle-même une icône (`WM_SETICON` ou icône de classe) : sert à `toplevel.rs`
+/// pour écarter les fenêtres dont le Dock n'aurait que l'icône générique à afficher.
+pub(super) fn has_window_icon(h: HWND) -> bool {
+    icon_handle(h).is_some()
+}
+
+/// AUMID de l'application d'une fenêtre (mêmes sources, dans le même ordre, que `window_icon`) : sert à
+/// `toplevel.rs` pour distinguer les applications UWP, toutes hébergées par `ApplicationFrameHost.exe`.
+pub(super) fn window_aumid(h: HWND) -> Option<String> {
+    hwnd_aumid(h).or_else(|| uwp_pid_aumid(h))
 }
 
 pub(super) fn window_icon(h: HWND, _min_size: u32) -> Option<IconImage> {
