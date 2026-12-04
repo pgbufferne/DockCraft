@@ -5,6 +5,8 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+authors = ["Pierre-Gilles Bufferne"]
+
 
 [lints]
 workspace = true
@@ -34,10 +36,11 @@ license-file = ["../../LICENSE", "0"]
 extended-description = "A lightweight, high-performance macOS-style dock for Linux and Windows."
 section = "utils"
 priority = "optional"
+[package.metadata.generate-rpm]
 assets = [
-    ["target/release/dockcraft", "usr/bin/", "755"],
-    ["../../assets/dockcraft.png", "usr/share/icons/hicolor/256x256/apps/dockcraft.png", "644"],
-    ["../../assets/dockcraft.desktop", "usr/share/applications/dockcraft.desktop", "644"],
+    { source = "../../target/release/dockcraft", dest = "/usr/bin/dockcraft", mode = "755" },
+    { source = "../../assets/dockcraft.png", dest = "/usr/share/icons/hicolor/256x256/apps/dockcraft.png", mode = "644" },
+    { source = "../../assets/dockcraft.desktop", dest = "/usr/share/applications/dockcraft.desktop", mode = "644" },
 ]
 
 [package.metadata.generate-rpm]

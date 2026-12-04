@@ -58,7 +58,7 @@ jobs:
         shell: pwsh
         run: |
           cargo build --release
-          cargo wix init crates/dockcraft/Cargo.toml --icon assets/dockcraft.ico --license LICENSE --force
+          cargo wix init crates/dockcraft/Cargo.toml --icon assets/dockcraft.ico --force
           cargo wix -p dockcraft --no-build --nocapture
           New-Item -ItemType Directory -Force -Path dist/dockcraft-windows-x86_64
           Copy-Item target/release/dockcraft.exe, LICENSE, README.md, assets/dockcraft.png dist/dockcraft-windows-x86_64/
