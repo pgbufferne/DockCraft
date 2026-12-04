@@ -56,7 +56,7 @@ jobs:
 
       - name: Build release & MSI installer
         shell: pwsh
-         run: |
+        run: |
           $ErrorActionPreference = "Stop"
           cargo build --release
           cargo wix init -p dockcraft --force
