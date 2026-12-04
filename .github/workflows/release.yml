@@ -13,14 +13,15 @@ jobs:
   build-linux:
     name: Build Linux (.deb, .rpm, .tar.gz)
     runs-on: ubuntu-latest
+    container: ubuntu:22.04
     steps:
       - uses: actions/checkout@v4
 
       - name: Install system dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev libvulkan-dev
-
+          apt-get update
+          apt-get install -y curl git build-essential pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev libvulkan-dev
+          
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
