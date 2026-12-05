@@ -233,6 +233,44 @@ impl DesktopBackend for WindowsBackend {
         }
         Ok(())
     }
+    fn setup_popup_window(&self, window: NativeWindowId) -> Result<()> {
+        let h = hwnd(window);
+        // SAFETY : `h` est un viewport secondaire créé par egui dans ce processus.
+        unsafe {
+            let style = GetWindowLongPtrW(h, GWL_STYLE) as u32;
+            let style_new = (style & !FRAME_STYLES) | WS_POPUP.0;
+            SetWindowLongPtrW(h, GWL_STYLE, style_new as isize);
+
+            let dwm = |attribute: i32, value: u32| {
+                let _ = DwmSetWindowAttribute(
+                    h,
+                    DWMWINDOWATTRIBUTE(attribute),
+                    &value as *const u32 as *const c_void,
+                    size_of::<u32>() as u32,
+                );
+            };
+            dwm(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
+            dwm(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
+            dwm(DWMWA_NCRENDERING_POLICY, DWMNCRP_DISABLED);
+
+            let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            frame_guard::install(h);
+        }
+        Ok(())
+    }
+    fn setup_popup_window_by_title(&self, title: &str) -> Result<bool> {
+        use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+        use windows::core::PCWSTR;
+
+        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY : `wide` est une chaîne UTF-16 terminée par un zéro valide.
+        let h = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) }?;
+        if h.is_invalid() {
+            return Ok(false);
+        }
+        self.setup_popup_window(id_of(h))?;
+        Ok(true)
+    }
 
     fn window_geometry(&self, window: NativeWindowId) -> Result<PxRect> {
         let mut r = RECT::default();

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use dockcraft_core::{DockPosition, IconRef, WindowId, config::HoverPreviewMode};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
+use dockcraft_platform::DesktopBackend;
 
 use crate::{icons::IconLoader, render::palette};
 
@@ -33,7 +34,9 @@ pub struct WindowPreviewPopup {
     pub monitor: Rect,
     opened: Instant,
     last_hovered: Instant,
+    styled: bool,
 }
+
 
 impl WindowPreviewPopup {
     pub fn new(
@@ -56,6 +59,7 @@ impl WindowPreviewPopup {
             monitor,
             opened: now,
             last_hovered: now,
+            styled: false,
         }
     }
 
@@ -102,6 +106,7 @@ impl WindowPreviewPopup {
     pub fn show(
         &mut self,
         ctx: &egui::Context,
+        backend: &dyn DesktopBackend,
         icons: &mut IconLoader,
         dark: bool,
         ppp: f32,
@@ -131,9 +136,13 @@ impl WindowPreviewPopup {
 
         ctx.show_viewport_immediate(ViewportId::from_hash_of("dockcraft-preview"), builder, |ui, _class| {
             let vctx = ui.ctx().clone();
+            if !self.styled && backend.setup_popup_window_by_title("DockCraft preview").unwrap_or(false) {
+                self.styled = true;
+            }
             popup_hovered = vctx.input(|i| i.pointer.hover_pos().is_some());
             outcome = self.draw(ui, icons, dark, ppp);
         });
+
 
         if matches!(outcome, PreviewOutcome::Activate(_) | PreviewOutcome::CloseWindow(_) | PreviewOutcome::Close) {
             return outcome;

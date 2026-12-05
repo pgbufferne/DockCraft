@@ -7,6 +7,7 @@ use std::{
 };
 
 use dockcraft_core::{DockPosition, IconRef, Language, config::StackDisplay};
+use dockcraft_platform::DesktopBackend;
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 use crate::icons::IconLoader;
@@ -35,6 +36,7 @@ pub struct StackPopup {
     size: Vec2,
     opened: Instant,
     focus_requested: bool,
+    styled: bool,
     lang: Language,
 }
 
@@ -52,13 +54,13 @@ impl StackPopup {
             size,
             opened: Instant::now(),
             focus_requested: false,
+            styled: false,
             lang,
         }
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, ppp: f32, outside_click: bool) -> StackOutcome {
+    pub fn show(&mut self, ctx: &egui::Context, backend: &dyn DesktopBackend, icons: &mut IconLoader, dark: bool, ppp: f32, outside_click: bool) -> StackOutcome {
         let mut outcome = StackOutcome::Keep;
-        let mut focused = false;
         let mut clicked_inside = false;
 
         let builder = ViewportBuilder::default()
@@ -73,39 +75,38 @@ impl StackPopup {
             .with_inner_size(self.size)
             .with_position(self.pos);
 
-
-            let mut hovered = false;
-            ctx.show_viewport_immediate(ViewportId::from_hash_of("dockcraft-stack"), builder, |ui, _class| {
-                let vctx = ui.ctx().clone();
-                if !self.focus_requested {
-                    self.focus_requested = true;
-                    vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                }
-                focused = vctx.input(|i| i.viewport().focused) == Some(true);
-                hovered = vctx.input(|i| i.pointer.hover_pos().is_some());
-                if vctx.input(|i| i.pointer.any_pressed()) {
-                    clicked_inside = true;
-                }
-                if vctx.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested()) {
-                    outcome = StackOutcome::Close;
-                }
-                if let Some(path) = self.draw(ui, icons, dark, ppp) {
-                    outcome = StackOutcome::OpenPath(path);
-                }
-            });
-
-            if matches!(outcome, StackOutcome::OpenPath(_) | StackOutcome::Close) {
-                return outcome;
+        let mut hovered = false;
+        ctx.show_viewport_immediate(ViewportId::from_hash_of("dockcraft-stack"), builder, |ui, _class| {
+            let vctx = ui.ctx().clone();
+            if !self.styled && backend.setup_popup_window_by_title(&self.title).unwrap_or(false) {
+                self.styled = true;
             }
-
-            // Fermeture uniquement sur clic extérieur ou perte de focus après l'avoir eu (hors survol).
-            if outside_click && !hovered && self.opened.elapsed() > Duration::from_millis(180) {
-                return StackOutcome::Close;
+            if !self.focus_requested {
+                self.focus_requested = true;
+                vctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
-            if !clicked_inside && ctx.input(|i| i.pointer.any_pressed()) && self.opened.elapsed() > Duration::from_millis(180) {
-                return StackOutcome::Close;
+            hovered = vctx.input(|i| i.pointer.hover_pos().is_some());
+            if vctx.input(|i| i.pointer.any_pressed()) {
+                clicked_inside = true;
             }
+            if vctx.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested()) {
+                outcome = StackOutcome::Close;
+            }
+            if let Some(path) = self.draw(ui, icons, dark, ppp) {
+                outcome = StackOutcome::OpenPath(path);
+            }
+        });
 
+        if matches!(outcome, StackOutcome::OpenPath(_) | StackOutcome::Close) {
+            return outcome;
+        }
+
+        if outside_click && !hovered && self.opened.elapsed() > Duration::from_millis(180) {
+            return StackOutcome::Close;
+        }
+        if !clicked_inside && ctx.input(|i| i.pointer.any_pressed()) && self.opened.elapsed() > Duration::from_millis(180) {
+            return StackOutcome::Close;
+        }
 
         ctx.request_repaint_after(Duration::from_millis(40));
         outcome
@@ -137,7 +138,6 @@ impl StackPopup {
         let tex_px = (40.0 * ppp).ceil() as u32;
 
         egui::Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
-            // En-tête : nom du dossier
             let s = dockcraft_core::i18n::strings(self.lang);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&self.title).strong().size(13.5).color(fg));
@@ -147,10 +147,14 @@ impl StackPopup {
             });
             ui.add_space(6.0);
 
-            let footer_h = 32.0;
+            let footer_h = 34.0;
             let scroll_h = (ui.available_height() - footer_h).max(40.0);
+            let (scroll_rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), scroll_h), Sense::hover());
 
-            egui::ScrollArea::vertical().max_height(scroll_h).auto_shrink([false, false]).show(ui, |ui| {
+            let mut scroll_ui = ui.new_child(egui::UiBuilder::new().max_rect(scroll_rect));
+            scroll_ui.set_clip_rect(scroll_rect);
+            egui::ScrollArea::vertical().max_height(scroll_h).auto_shrink([false, false]).show(&mut scroll_ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
                 if self.entries.is_empty() {
                     ui.add_space(24.0);
                     ui.centered_and_justified(|ui| {
@@ -209,6 +213,7 @@ impl StackPopup {
             });
 
             ui.add_space(4.0);
+
             let (btn_rect, btn_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
             ui.painter().rect_filled(btn_rect, CornerRadius::from(7.0), hover_bg);
             let footer_label = if self.display == StackDisplay::Fan && self.entries.len() > 8 {
@@ -218,21 +223,19 @@ impl StackPopup {
             };
 
             ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, footer_label, FontId::proportional(12.0), fg);
-            if btn_resp.clicked() {
-                chosen = Some(self.folder.clone());
-            }
-        });
-
-        chosen
-    }
+if btn_resp.clicked() {
+chosen = Some(self.folder.clone());
 }
-
+});
+chosen
+}
+}
 fn draw_entry_icon(painter: &egui::Painter, icons: &mut IconLoader, entry: &StackEntry, rect: Rect, tex_px: u32, fg: Color32) {
-    let tex = icons.texture(&entry.native_icon, tex_px).or_else(|| icons.texture(&entry.fallback_icon, tex_px));
-    if let Some(tex) = tex {
-        painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    } else {
-        let fill = if entry.is_dir { Color32::from_rgb(76, 154, 245) } else { Color32::from_rgb(130, 140, 158) };
+let tex = icons.texture(&entry.native_icon, tex_px).or_else(|| icons.texture(&entry.fallback_icon, tex_px));
+if let Some(tex) = tex {
+painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+} else {
+let fill = if entry.is_dir { Color32::from_rgb(76, 154, 245) } else { Color32::from_rgb(130, 140, 158) };
 painter.rect_filled(rect.shrink(3.0), CornerRadius::from(6.0), fill);
 let tag = if entry.is_dir { "D" } else { "F" };
 painter.text(rect.center(), Align2::CENTER_CENTER, tag, FontId::proportional(rect.width() * 0.42), fg);
@@ -242,7 +245,7 @@ fn truncate_label(s: &str, max_chars: usize) -> String {
 if s.chars().count() <= max_chars {
 s.to_owned()
 } else {
-        s.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…"
+s.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…"
 
 }
 }
@@ -252,42 +255,37 @@ name.strip_suffix(".lnk").or_else(|| name.strip_suffix(".desktop")).unwrap_or(na
 fn read_entries(folder: &Path) -> Vec<StackEntry> {
     let Ok(rd) = fs::read_dir(folder) else { return Vec::new() };
     let mut out: Vec<StackEntry> = rd
-        .flatten()
-        .filter_map(|e| {
-            let raw_name = e.file_name().to_string_lossy().into_owned();
-            if raw_name.starts_with('.') || raw_name.eq_ignore_ascii_case("desktop.ini") {
-                return None;
-            }
-            let path = e.path();
-            // `symlink_metadata` lit les attributs du lien/jonction lui-même (sans le suivre vers Videos/Pictures).
-            let link_meta = fs::symlink_metadata(&path).ok()?;
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                // Ignore les fichiers/jonctions système ou cachés Windows (0x2 = HIDDEN, 0x4 = SYSTEM).
-                if link_meta.file_attributes() & (0x2 | 0x4) != 0 {
-                    return None;
-                }
-            }
-            let meta = fs::metadata(&path).ok()?;
-            let is_dir = meta.is_dir();
-            let modified = meta.modified().ok().unwrap_or(SystemTime::UNIX_EPOCH);
-            let fallback_icon = IconRef::Named(icon_name_for(&path, is_dir).to_owned());
-            #[cfg(windows)]
-            let native_icon = IconRef::Named(path.to_string_lossy().into_owned());
-            #[cfg(not(windows))]
-            let native_icon = fallback_icon.clone();
 
-            let name = strip_shortcut_ext(&raw_name);
-            Some(StackEntry { name, path, native_icon, fallback_icon, is_dir, modified })
-        })
-        .collect();
-    // Plus récents en premier (idéal pour Téléchargements / Documents).
-    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-    out
+.flatten()
+.filter_map(|e| {
+let raw_name = e.file_name().to_string_lossy().into_owned();
+if raw_name.starts_with('.') || raw_name.eq_ignore_ascii_case("desktop.ini") {
+return None;
 }
-
-
+let path = e.path();
+let link_meta = fs::symlink_metadata(&path).ok()?;
+#[cfg(windows)]
+{
+use std::os::windows::fs::MetadataExt;
+if link_meta.file_attributes() & (0x2 | 0x4) != 0 {
+return None;
+}
+}
+let meta = fs::metadata(&path).ok()?;
+let is_dir = meta.is_dir();
+let modified = meta.modified().ok().unwrap_or(SystemTime::UNIX_EPOCH);
+let fallback_icon = IconRef::Named(icon_name_for(&path, is_dir).to_owned());
+#[cfg(windows)]
+let native_icon = IconRef::Named(path.to_string_lossy().into_owned());
+#[cfg(not(windows))]
+let native_icon = fallback_icon.clone();
+let name = strip_shortcut_ext(&raw_name);
+Some(StackEntry { name, path, native_icon, fallback_icon, is_dir, modified })
+})
+.collect();
+out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+out
+}
 fn icon_name_for(path: &Path, is_dir: bool) -> &'static str {
 if is_dir {
 return "folder";
@@ -303,34 +301,35 @@ _ => "text-x-generic",
 }
 }
 fn popup_size(display: StackDisplay, count: usize) -> Vec2 {
-if count == 0 {
-return vec2(260.0, 130.0);
-}
-match display {
+    if count == 0 {
+        return vec2(260.0, 130.0);
+    }
+    match display {
         StackDisplay::Grid => {
             let rows = count.div_ceil(4).clamp(1, 4) as f32;
-            vec2(340.0, 88.0 + rows * 82.0)
+            vec2(340.0, 96.0 + rows * 82.0)
         }
+        StackDisplay::Fan => {
+            let rows = count.clamp(1, 8) as f32;
+            vec2(270.0, 84.0 + rows * 40.0)
+        }
+        StackDisplay::List => {
+            let rows = count.clamp(1, 10) as f32;
+            vec2(280.0, 84.0 + rows * 30.0)
+        }
+    }
+}
 
-StackDisplay::Fan => {
-let rows = count.clamp(1, 8) as f32;
-vec2(270.0, 68.0 + rows * 40.0)
-}
-StackDisplay::List => {
-let rows = count.clamp(1, 10) as f32;
-vec2(280.0, 68.0 + rows * 30.0)
-}
-}
-}
+
 fn popup_origin(anchor: Pos2, size: Vec2, dock_pos: DockPosition, monitor: Rect) -> Pos2 {
-    let raw = match dock_pos {
-        DockPosition::Top => pos2(anchor.x - size.x / 2.0, anchor.y + 8.0),
-        DockPosition::Bottom => pos2(anchor.x - size.x / 2.0, anchor.y - size.y - 8.0),
-        DockPosition::Left => pos2(anchor.x + 8.0, anchor.y - size.y / 2.0),
-        DockPosition::Right => pos2(anchor.x - size.x - 8.0, anchor.y - size.y / 2.0),
-    };
-    pos2(
-        raw.x.clamp(monitor.left() + 8.0, (monitor.right() - size.x - 8.0).max(monitor.left() + 8.0)),
-        raw.y.clamp(monitor.top() + 8.0, (monitor.bottom() - size.y - 8.0).max(monitor.top() + 8.0)),
-    )
+let raw = match dock_pos {
+DockPosition::Top => pos2(anchor.x - size.x / 2.0, anchor.y + 8.0),
+DockPosition::Bottom => pos2(anchor.x - size.x / 2.0, anchor.y - size.y - 8.0),
+DockPosition::Left => pos2(anchor.x + 8.0, anchor.y - size.y / 2.0),
+DockPosition::Right => pos2(anchor.x - size.x - 8.0, anchor.y - size.y / 2.0),
+};
+pos2(
+raw.x.clamp(monitor.left() + 8.0, (monitor.right() - size.x - 8.0).max(monitor.left() + 8.0)),
+raw.y.clamp(monitor.top() + 8.0, (monitor.bottom() - size.y - 8.0).max(monitor.top() + 8.0)),
+)
 }

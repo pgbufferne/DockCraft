@@ -759,7 +759,7 @@ impl DockApp {
         let Some(mut popup) = self.stack_popup.take() else { return };
         let dark = self.dark_mode(ctx);
         let pointer_down = ctx.input(|i| i.pointer.any_down()) || self.backend.any_pointer_button_down();
-        match popup.show(ctx, &mut self.icons, dark, ctx.pixels_per_point(), pointer_down) {
+        match popup.show(ctx, &*self.backend, &mut self.icons, dark, ctx.pixels_per_point(), pointer_down) {
             StackOutcome::Keep => self.stack_popup = Some(popup),
             StackOutcome::Close => {
                 if ctx.input(|i| i.pointer.hover_pos().is_some()) {
@@ -781,7 +781,8 @@ impl DockApp {
         let dark = self.dark_mode(ctx);
         let dock_icon_hovered = self.hovered.as_ref().is_some_and(|h| h.key == popup.item_key && !h.windows.is_empty());
         let pointer_down = ctx.input(|i| i.pointer.any_down()) || self.backend.any_pointer_button_down();
-        match popup.show(ctx, &mut self.icons, dark, ctx.pixels_per_point(), dock_icon_hovered, pointer_down) {
+        match popup.show(ctx, &*self.backend, &mut self.icons, dark, ctx.pixels_per_point(), dock_icon_hovered, pointer_down) {
+
             PreviewOutcome::Keep => self.preview_popup = Some(popup),
             PreviewOutcome::Close => {}
             PreviewOutcome::Activate(w) => {
@@ -934,7 +935,7 @@ impl DockApp {
         let Some(mut launcher) = self.launcher.take() else { return };
         let dark = self.dark_mode(ctx);
         let lang = self.cfg.dock.language;
-        match launcher.show(ctx, &mut self.icons, dark, self.monitor, ctx.pixels_per_point(), lang) {
+        match launcher.show(ctx, &*self.backend,&mut self.icons, dark, self.monitor, ctx.pixels_per_point(), lang) {
             Outcome::Keep => self.launcher = Some(launcher),
             Outcome::Close => {
                 self.launcher_closed_at = Some(Instant::now());

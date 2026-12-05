@@ -171,6 +171,15 @@ pub trait DesktopBackend: Send + Sync {
 
     /// Type « dock », état « sticky / au-dessus / hors barre des tâches », tous bureaux virtuels.
     fn setup_dock_window(&self, window: NativeWindowId, edge: DockPosition) -> Result<()>;
+
+    /// Retire les bordures et coins arrondis natifs du WM (ex. Windows 11 DWM) sur une fenêtre secondaire.
+    fn setup_popup_window(&self, _window: NativeWindowId) -> Result<()> {
+        Ok(())
+    }
+    /// Variante par titre de fenêtre (utile pour les viewports secondaires egui sous Windows).
+    fn setup_popup_window_by_title(&self, _title: &str) -> Result<bool> {
+        Ok(false)
+    }
     /// Position absolue (racine) et taille réelles de la fenêtre, telles que le gestionnaire de
     /// fenêtres les a appliquées — qui peuvent différer de la demande.
     fn window_geometry(&self, window: NativeWindowId) -> Result<PxRect>;

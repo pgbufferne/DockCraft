@@ -7,14 +7,15 @@
 
 use windows::{
     Win32::{
-        Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
+        Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES},
         UI::{
-            Shell::{SHDefExtractIconW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW},
+            Shell::{SHDefExtractIconW, SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW},
             WindowsAndMessaging::{DestroyIcon, HICON},
         },
     },
     core::PCWSTR,
 };
+
 
 use super::{icons::{aumid_icon, hicon_to_image}, shortcut::{expand_env, wide}};
 use crate::backend::IconImage;
@@ -99,24 +100,41 @@ pub fn resolve_icon(name: &str, size_px: u32, _theme: &str) -> Option<IconImage>
     let (file, index) = split_location(&expand_env(name));
     let wfile = wide(file.as_ref());
     // SAFETY : `wfile` est terminé par un NUL et vit pendant les appels ; toute icône obtenue est détruite.
+    let ext = std::path::Path::new(&file)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let is_binary_or_link = matches!(ext.as_str(), "exe" | "dll" | "ico" | "icl" | "cpl" | "scr" | "lnk");
+
+    // SAFETY : `wfile` est terminé par un NUL et vit pendant les appels ; toute icône obtenue est détruite.
     unsafe {
-        let mut large = HICON::default();
-        if SHDefExtractIconW(PCWSTR(wfile.as_ptr()), index, 0, Some(&mut large as *mut HICON), None, size_px).is_ok() && !large.is_invalid() {
-            let image = hicon_to_image(large);
-            let _ = DestroyIcon(large);
-            if image.is_some() {
-                return image;
+        if is_binary_or_link {
+            let mut large = HICON::default();
+            if SHDefExtractIconW(PCWSTR(wfile.as_ptr()), index, 0, Some(&mut large as *mut HICON), None, size_px).is_ok() && !large.is_invalid() {
+                let image = hicon_to_image(large);
+                let _ = DestroyIcon(large);
+                if image.is_some() {
+                    return image;
+                }
             }
         }
-        // Repli : l'icône que l'Explorateur associe au fichier (raccourci, document…).
+        // Pour les documents (.jpg, .pdf, etc.), `SHGFI_USEFILEATTRIBUTES` lit l'icône associée à
+        // l'extension depuis le registre sans jamais ouvrir le fichier (évite les alertes anti-ransomware).
+        let (attrs, flags) = if !is_binary_or_link && !ext.is_empty() {
+            (FILE_ATTRIBUTE_NORMAL, SHGFI_ICON | SHGFI_LARGEICON | SHGFI_USEFILEATTRIBUTES)
+        } else {
+            (FILE_FLAGS_AND_ATTRIBUTES(0), SHGFI_ICON | SHGFI_LARGEICON)
+        };
         let mut info = SHFILEINFOW::default();
-        let got = SHGetFileInfoW(PCWSTR(wfile.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut info as *mut SHFILEINFOW), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON);
+        let got = SHGetFileInfoW(PCWSTR(wfile.as_ptr()), attrs, Some(&mut info as *mut SHFILEINFOW), std::mem::size_of::<SHFILEINFOW>() as u32, flags);
         if got != 0 && !info.hIcon.is_invalid() {
             let image = hicon_to_image(info.hIcon);
             let _ = DestroyIcon(info.hIcon);
             return image;
         }
     }
+
     tracing::debug!("icône introuvable : « {name} »");
     None
 }

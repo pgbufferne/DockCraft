@@ -4,7 +4,7 @@
 use std::{sync::Arc, time::Instant};
 
 use dockcraft_core::{IconRef, Language, PxRect};
-use dockcraft_platform::{AppEntry, AppIndex};
+use dockcraft_platform::{AppEntry, AppIndex, DesktopBackend};
 use egui::{Color32, CornerRadius, FontId, Key, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::icons::IconLoader;
@@ -29,6 +29,7 @@ pub struct Launcher {
     scroll_to_selected: bool,
     focus_search: bool,
     had_focus: bool,
+    styled: bool,
     opened: Instant,
 }
 
@@ -44,7 +45,16 @@ impl Launcher {
             })
             .collect();
         entries.sort_by_key(|(_, e)| e.name.to_lowercase());
-        Self { query: String::new(), entries, selected: 0, scroll_to_selected: false, focus_search: true, had_focus: false, opened: Instant::now() }
+        Self {
+            query: String::new(),
+            entries,
+            selected: 0,
+            scroll_to_selected: false,
+            focus_search: true,
+            had_focus: false,
+            styled: false,
+            opened: Instant::now(),
+        }
     }
 
     /// Entrées correspondant à tous les mots de la requête (copie de simples `Arc`).
@@ -54,7 +64,16 @@ impl Launcher {
     }
 
     /// Dessine la fenêtre (à appeler à chaque image tant qu'elle doit rester ouverte).
-    pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, monitor: PxRect, ppp: f32, lang: Language) -> Outcome {
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        backend: &dyn DesktopBackend,
+        icons: &mut IconLoader,
+        dark: bool,
+        monitor: PxRect,
+        ppp: f32,
+        lang: Language,
+    ) -> Outcome {
         let s = dockcraft_core::i18n::strings(lang);
         let (mx, my, mw, mh) = (monitor.x as f32 / ppp, monitor.y as f32 / ppp, monitor.w as f32 / ppp, monitor.h as f32 / ppp);
         let builder = egui::ViewportBuilder::default()
@@ -69,10 +88,19 @@ impl Launcher {
             .with_inner_size([WIDTH, HEIGHT])
             .with_position([mx + (mw - WIDTH) / 2.0, my + (mh - HEIGHT) / 2.0 - 40.0]);
 
-
         let mut outcome = Outcome::Keep;
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("dockcraft-launcher"), builder, |ui, _class| {
             let ctx = ui.ctx().clone();
+            #[cfg(target_os = "windows")]
+            if !self.styled {
+                let title = s.applications.to_owned() + " — DockCraft";
+                if backend.setup_popup_window_by_title(&title).unwrap_or(false) {
+                    self.styled = true;
+                }
+            }
+
+
+
             let (bg, fg, dim, accent, border) = if dark {
                 (Color32::from_rgba_unmultiplied(30, 32, 40, 242), Color32::from_rgb(236, 238, 244), Color32::from_rgb(150, 156, 170), Color32::from_rgba_unmultiplied(120, 150, 255, 70), Color32::from_rgba_unmultiplied(255, 255, 255, 40))
             } else {
@@ -117,11 +145,19 @@ impl Launcher {
 
                 let list = self.filtered();
                 if list.is_empty() {
-                    ui.add_space(60.0);
-                    ui.vertical_centered(|ui| ui.label(egui::RichText::new(s.no_apps).color(dim).size(16.0)));
+                    let available = ui.available_size();
+                    ui.allocate_ui_with_layout(
+                        available,
+                        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+
+                        |ui| {
+                            ui.label(egui::RichText::new(s.no_apps).color(dim).size(16.0));
+                        },
+                    );
                     return;
                 }
                 self.selected = self.selected.min(list.len() - 1);
+
                 let rows = list.len().div_ceil(COLUMNS);
                 let cell_w = (ui.available_width() - 14.0) / COLUMNS as f32;
                 let px = (ICON * ppp).ceil() as u32;
@@ -165,14 +201,15 @@ impl Launcher {
                             }
                         });
                     }
-                });
-                if enter {
-                    if let Some(e) = list.get(self.selected) {
+                    });
+                    if enter {
+                        if let Some(e) = list.get(self.selected) {
                         outcome = Outcome::Launch(Arc::clone(e));
+                        }
                     }
-                }
+                });
             });
-        });
         outcome
     }
 }
+
