@@ -260,8 +260,8 @@ pub enum StackDisplay {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RenderBackend {
-    #[default]
     Wgpu,
+    #[default]
     Glow,
 }
 
