@@ -10,14 +10,14 @@ use windows::{
             BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
         },
         System::{
-            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx},
+            Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree},
             Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
         },
         UI::{
             Shell::{
-                IShellItemImageFactory,
+                IShellItem, IShellItemImageFactory,
                 PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
-                SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT,
+                SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, SIIGBF_RESIZETOFIT,
             },
             WindowsAndMessaging::{
                 EnumChildWindows, GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, GetIconInfo, GetWindowThreadProcessId, HICON, ICONINFO, SMTO_ABORTIFHUNG,
@@ -34,17 +34,17 @@ const ICON_BIG: usize = 1;
 const ICON_SMALL2: usize = 2;
 const MAX_SIDE: i32 = 512;
 
-fn aumid_to_icon(aumid: &str) -> Option<IconImage> {
+fn aumid_to_icon(aumid: &str, size: i32) -> Option<IconImage> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     let uri = HSTRING::from(format!("shell:AppsFolder\\{aumid}"));
     let factory: IShellItemImageFactory = unsafe { SHCreateItemFromParsingName(PCWSTR(uri.as_ptr()), None).ok()? };
-    let hbmp = unsafe { factory.GetImage(SIZE { cx: 64, cy: 64 }, SIIGBF_RESIZETOFIT).ok()? };
+    let hbmp = unsafe { factory.GetImage(SIZE { cx: size, cy: size }, SIIGBF_RESIZETOFIT).ok()? };
 
     let mut bm = BITMAP::default();
     let got = unsafe { GetObjectW(HGDIOBJ(hbmp.0), size_of::<BITMAP>() as i32, Some(&mut bm as *mut BITMAP as *mut c_void)) };
-    let (bw, bh) = if got != 0 && bm.bmWidth > 0 && bm.bmHeight > 0 { (bm.bmWidth, bm.bmHeight) } else { (64, 64) };
+    let (bw, bh) = if got != 0 && bm.bmWidth > 0 && bm.bmHeight > 0 { (bm.bmWidth, bm.bmHeight) } else { (size, size) };
 
     let px = unsafe {
         let hdc = GetDC(None);
@@ -57,7 +57,7 @@ fn aumid_to_icon(aumid: &str) -> Option<IconImage> {
 }
 
 fn hwnd_aumid_icon(h: HWND) -> Option<IconImage> {
-    aumid_to_icon(&hwnd_aumid(h)?)
+    aumid_to_icon(&hwnd_aumid(h)?, 64)
 }
 
 /// AUMID lu sur la fenêtre elle-même ou, à défaut, sur l'une de ses fenêtres enfants.
@@ -112,11 +112,12 @@ fn pid_exe(pid: u32) -> Option<PathBuf> {
 }
 
 fn uwp_pid_aumid_icon(h: HWND) -> Option<IconImage> {
-    aumid_to_icon(&uwp_pid_aumid(h)?)
+    aumid_to_icon(&uwp_pid_aumid(h, true)?, 64)
 }
 
-/// AUMID (ou nom de famille de paquet + `!App`) du vrai processus derrière une fenêtre `ApplicationFrameHost`.
-fn uwp_pid_aumid(h: HWND) -> Option<String> {
+/// AUMID du vrai processus derrière une fenêtre `ApplicationFrameHost`. Avec `allow_guess`, à défaut d'AUMID,
+/// on déduit `Famille!App` du nom de famille du paquet : suffisant pour une icône, pas pour lancer l'application.
+fn uwp_pid_aumid(h: HWND, allow_guess: bool) -> Option<String> {
     #[link(name = "kernel32")]
     unsafe extern "system" {
         fn GetApplicationUserModelId(hprocess: windows::Win32::Foundation::HANDLE, applicationusermodelidlength: *mut u32, applicationusermodelid: *mut u16) -> i32;
@@ -168,7 +169,7 @@ fn uwp_pid_aumid(h: HWND) -> Option<String> {
         } else {
             None
         };
-        let res = res.or_else(|| {
+        let res = if !allow_guess { res } else { res.or_else(|| {
             let mut plen = 0u32;
             let _ = GetPackageFamilyName(hproc, &mut plen, std::ptr::null_mut());
             if plen > 0 {
@@ -179,7 +180,7 @@ fn uwp_pid_aumid(h: HWND) -> Option<String> {
                 }
             }
             None
-        });
+        }) };
         let _ = CloseHandle(hproc);
         res?
     };
@@ -264,10 +265,31 @@ pub(super) fn has_window_icon(h: HWND) -> bool {
     icon_handle(h).is_some()
 }
 
-/// AUMID de l'application d'une fenêtre (mêmes sources, dans le même ordre, que `window_icon`) : sert à
-/// `toplevel.rs` pour distinguer les applications UWP, toutes hébergées par `ApplicationFrameHost.exe`.
+/// Icône d'une application UWP / Store d'après son AUMID (`shell:AppsFolder\<AUMID>`), à la taille demandée.
+pub(super) fn aumid_icon(aumid: &str, size_px: u32) -> Option<IconImage> {
+    aumid_to_icon(aumid, size_px.clamp(16, 256) as i32)
+}
+
+/// Nom d'affichage d'une application UWP / Store (« Calculatrice »), tel que le shell le montre dans le menu
+/// Démarrer ; `None` si le shell ne connaît pas cet AUMID (application désinstallée, par exemple).
+pub(super) fn app_display_name(aumid: &str) -> Option<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let uri = HSTRING::from(format!("shell:AppsFolder\\{aumid}"));
+    let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(uri.as_ptr()), None).ok()? };
+    let name = unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()? };
+    // SAFETY : `name` est une chaîne COM terminée par un NUL, libérée juste après la copie.
+    let text = unsafe { name.to_string().ok() };
+    unsafe { CoTaskMemFree(Some(name.0 as *const c_void)) };
+    text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+}
+
+/// AUMID **exact** de l'application d'une fenêtre (mêmes sources, dans le même ordre, que `window_icon`, sans
+/// la déduction à partir du nom de famille) : sert à `toplevel.rs` pour identifier les applications UWP,
+/// toutes hébergées par `ApplicationFrameHost.exe`, et à les lancer/épingler via `shell:AppsFolder`.
 pub(super) fn window_aumid(h: HWND) -> Option<String> {
-    hwnd_aumid(h).or_else(|| uwp_pid_aumid(h))
+    hwnd_aumid(h).or_else(|| uwp_pid_aumid(h, false))
 }
 
 pub(super) fn window_icon(h: HWND, _min_size: u32) -> Option<IconImage> {

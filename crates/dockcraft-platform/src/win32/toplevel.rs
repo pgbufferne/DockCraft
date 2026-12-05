@@ -23,7 +23,7 @@ use windows::{
     core::{BOOL, PWSTR},
 };
 
-use super::{Inner, WindowsCatalog, hwnd, icons, id_of, lock, px};
+use super::{APP_ID_SUFFIX, Inner, WindowsCatalog, hwnd, icons, id_of, lock, px};
 use dockcraft_core::PxRect;
 
 use crate::backend::{DesktopSnapshot, Result};
@@ -169,27 +169,30 @@ fn uwp_app_key(aumid: &str) -> String {
     family.rsplit_once('_').map_or(family, |(name, _publisher)| name).to_owned()
 }
 
-/// `wm_class` d'une fenêtre hébergée par `ApplicationFrameHost.exe`. Sans cela, Paramètres, Calculatrice,
-/// Photos… partagent le même `wm_class` (« ApplicationFrameHost ») et l'UI les fusionne en un seul groupe.
+/// AUMID exact de l'application d'une fenêtre hébergée par `ApplicationFrameHost.exe`. Sans lui, Paramètres,
+/// Calculatrice, Photos… partagent le même exécutable (« ApplicationFrameHost ») et l'UI les fusionne en un seul
+/// groupe, sans nom ni icône propres, impossible à épingler.
 /// Le résultat est mémorisé par fenêtre : l'identité d'une application ne change pas pendant la vie de son
-/// cadre, et un `HWND` embarque un compteur d'unicité (pas de collision en pratique).
-fn uwp_wm_class(h: HWND) -> Option<String> {
+/// cadre (le groupe ne doit pas changer d'identifiant quand la fenêtre est réduite), et un `HWND` embarque un
+/// compteur d'unicité (pas de collision en pratique).
+fn uwp_aumid(h: HWND) -> Option<String> {
     static CACHE: OnceLock<Mutex<HashMap<u64, String>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
     let key = id_of(h);
     if let Some(known) = lock(cache).get(&key) {
         return Some(known.clone());
     }
-    let class = uwp_app_key(&icons::window_aumid(h)?);
-    if class.is_empty() {
-        return None;
-    }
+    let aumid = icons::window_aumid(h)?;
     let mut map = lock(cache);
     if map.len() > 512 {
         map.clear();
     }
-    map.insert(key, class.clone());
-    Some(class)
+    map.insert(key, aumid.clone());
+    Some(aumid)
+}
+
+fn is_frame_host(exe: &str) -> bool {
+    exe.to_ascii_lowercase().ends_with("\\applicationframehost.exe")
 }
 
 /// Chemin de notre propre exécutable : toute fenêtre d'un processus `dockcraft` (même autre que le nôtre,
@@ -201,7 +204,7 @@ fn own_exe() -> Option<&'static str> {
 
 /// `None` pour les fenêtres qui n'ont pas leur place dans un Dock : invisibles, « cloaked » (autre
 /// bureau virtuel, application UWP suspendue), fenêtres outil, fenêtres possédées, sans titre,
-/// appartenant à DockCraft lui-même, ou sans icône propre (cf. `has_own_icon`).
+/// appartenant à DockCraft lui-même, ou sans icône propre hors menu Démarrer (cf. `has_own_icon`).
 fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
     // SAFETY : appels Win32 sur des valeurs ; `pid` est valide pour l'écriture.
     unsafe {
@@ -234,19 +237,31 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
         }
 
         // Les fenêtres de dossiers appartiennent à `explorer.exe` (un hôte) : on les reconnaît à leur classe.
-        let entry = if window_class(h) == "CabinetWClass" { catalog.file_explorer() } else { exe.as_deref().and_then(|p| catalog.resolve_exe(Path::new(p))) };
+        // Les applications UWP partagent toutes l'hôte `ApplicationFrameHost` : on les distingue par leur AUMID.
+        let uwp = if exe.as_deref().is_some_and(is_frame_host) { uwp_aumid(h) } else { None };
+        let entry = if window_class(h) == "CabinetWClass" {
+            catalog.file_explorer()
+        } else if let Some(aumid) = uwp.as_deref() {
+            catalog.uwp_entry(aumid)
+        } else {
+            exe.as_deref().and_then(|p| catalog.resolve_exe(Path::new(p)))
+        };
 
-        // Sans entrée de catalogue, on n'affiche la fenêtre que si le Dock saura en tirer une vraie icône.
-        if entry.is_none() && !has_own_icon(h, exe.as_deref()) {
+        // Sauf les raccourcis du menu Démarrer (icône du raccourci), on n'affiche la fenêtre que si le Dock saura en
+        // tirer une vraie icône. `resolve_exe` fabrique une entrée synthétique pour tout exécutable inconnu : tester
+        // seulement `entry.is_none()` ne couvrirait que les hôtes, pas un outil sans icône comme `cargo-wix`.
+        let from_start_menu = entry.as_ref().is_some_and(|e| e.id.ends_with(APP_ID_SUFFIX));
+        if !from_start_menu && !has_own_icon(h, exe.as_deref()) {
             tracing::debug!("fenêtre ignorée (aucune icône propre) : {title:?} — {exe:?}");
             return None;
         }
         let app_id = entry.map(|e| e.id.clone());
         let exe_stem = exe.as_deref().and_then(|p| Path::new(p).file_stem().map(|s| s.to_string_lossy().into_owned()));
-        // Les applications UWP partagent toutes l'hôte `ApplicationFrameHost` : on les distingue par leur paquet,
-        // sinon l'UI les regroupe sous une seule icône (Calculatrice jumelée avec Paramètres).
-        let is_frame_host = exe.as_deref().is_some_and(|p| p.to_ascii_lowercase().ends_with("\\applicationframehost.exe"));
-        let wm_class = if is_frame_host { uwp_wm_class(h).or(exe_stem) } else { exe_stem };
+        // UWP sans entrée (AUMID inconnu du shell) : au moins un `wm_class` propre au paquet, pour ne pas fusionner les groupes.
+        let wm_class = match uwp.as_deref() {
+            Some(aumid) => Some(uwp_app_key(aumid)),
+            None => exe_stem,
+        };
         Some(WindowInfo {
             id: WindowId(id_of(h)),
             title,
@@ -379,5 +394,23 @@ impl Inner {
         let active = [id_of(fg), id_of(root)].into_iter().find(|id| windows.iter().any(|w| w.id.0 == *id)).map(WindowId);
         let active_geometry = active.and_then(|id| windows.iter().find(|w| w.id == id)).and_then(|w| visible_frame(hwnd(w.id.0)));
         Ok(DesktopSnapshot { windows, active, active_geometry, background_apps })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uwp_keys_keep_only_the_package_name() {
+        assert_eq!(uwp_app_key("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), "Microsoft.WindowsCalculator");
+        assert_eq!(uwp_app_key("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel"), "windows.immersivecontrolpanel");
+        assert_eq!(uwp_app_key("SansEditeur"), "SansEditeur");
+    }
+
+    #[test]
+    fn frame_host_is_recognised_by_path() {
+        assert!(is_frame_host(r"C:\Windows\System32\ApplicationFrameHost.exe"));
+        assert!(!is_frame_host(r"C:\Windows\explorer.exe"));
     }
 }

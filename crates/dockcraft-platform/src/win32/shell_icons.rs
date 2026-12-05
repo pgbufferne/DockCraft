@@ -16,7 +16,7 @@ use windows::{
     core::PCWSTR,
 };
 
-use super::{icons::hicon_to_image, shortcut::{expand_env, wide}};
+use super::{icons::{aumid_icon, hicon_to_image}, shortcut::{expand_env, wide}};
 use crate::backend::IconImage;
 
 /// Noms Freedesktop de l'icône « toutes les applications » (grille 3×3) : Windows n'a pas d'équivalent.
@@ -57,6 +57,9 @@ fn app_grid_icon(size_px: u32) -> IconImage {
     IconImage { width: n, height: n, rgba_premultiplied: px }
 }
 
+/// Préfixe des « noms d'icône » désignant une application UWP / Store par son AUMID.
+pub(super) const UWP_ICON_PREFIX: &str = r"shell:AppsFolder\";
+
 /// Pas de thèmes d'icônes sous Windows ; la valeur n'est qu'un témoin.
 pub fn detect_icon_theme() -> String {
     "windows".to_owned()
@@ -87,6 +90,10 @@ fn split_location(name: &str) -> (String, i32) {
 pub fn resolve_icon(name: &str, size_px: u32, _theme: &str) -> Option<IconImage> {
     if is_app_grid(name) {
         return Some(app_grid_icon(size_px));
+    }
+    // Application UWP / Store : `shell:AppsFolder\<AUMID>` (cf. `catalog::uwp_entry`), pas un fichier.
+    if let Some(aumid) = name.strip_prefix(UWP_ICON_PREFIX) {
+        return aumid_icon(aumid, size_px);
     }
     let name = system_alias(name).unwrap_or(name);
     let (file, index) = split_location(&expand_env(name));
@@ -127,6 +134,13 @@ mod tests {
         assert_eq!(alpha(0, 0), 0, "coin transparent");
         assert_eq!(alpha(32, 32), 255, "centre du carré du milieu");
         assert_eq!(alpha(32, 24), 0, "l'espace entre deux rangées reste transparent");
+    }
+
+    #[test]
+    fn uwp_icon_names_are_recognised() {
+        let name = r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+        assert_eq!(name.strip_prefix(UWP_ICON_PREFIX), Some("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert_eq!(r"C:\a\b.exe,0".strip_prefix(UWP_ICON_PREFIX), None);
     }
 
     #[test]

@@ -7,13 +7,17 @@
 //! * une fenêtre dont l'exécutable n'est dans aucun raccourci (application maison, portable, du Store…) reçoit
 //!   une entrée « synthétique » : son identifiant est le chemin de l'exécutable + `.desktop` (pour une application
 //!   du Store, le nom du fichier seul, car le dossier du paquet change à chaque mise à jour). Elle peut ainsi
-//!   être épinglée, et l'identifiant épinglé suffit à la reconstruire au démarrage suivant.
+//!   être épinglée, et l'identifiant épinglé suffit à la reconstruire au démarrage suivant ;
+//! * une application UWP / Store (Calculatrice, Photos, Paramètres…) n'a ni raccourci ni exécutable utilisable, et
+//!   toutes ses fenêtres sont hébergées par `ApplicationFrameHost.exe` : elle est identifiée par son AUMID
+//!   (identifiant `<AUMID>.uwp.desktop`), nommée, illustrée et lancée via `shell:AppsFolder\<AUMID>`.
 
 use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, RwLock},
+    sync::{Arc, Mutex, OnceLock, RwLock},
+    time::{Duration, Instant},
 };
 
 use dockcraft_core::AppCatalog;
@@ -85,6 +89,31 @@ fn is_host(stem: &str) -> bool {
 /// Identifiant d'une application absente du menu Démarrer : chemin (ou nom) de ce qu'on lance + `.desktop`.
 fn synthetic_id(launch: &Path) -> String {
     format!("{}.desktop", launch.display())
+}
+
+/// Suffixe des identifiants d'application UWP / Store : `<AUMID>.uwp.desktop`. Distinct de `.exe.desktop`, que le
+/// modèle écarte des applications fermées récentes (hôtes UWP sans raccourci lançable), et de `.lnk.desktop`.
+const UWP_ID_SUFFIX: &str = ".uwp.desktop";
+
+fn uwp_id(aumid: &str) -> String {
+    format!("{aumid}{UWP_ID_SUFFIX}")
+}
+
+/// AUMID (`Famille_éditeur!Application`) contenu dans un identifiant d'application UWP.
+fn uwp_aumid_of(id: &str) -> Option<&str> {
+    id.trim().strip_suffix(UWP_ID_SUFFIX).filter(|a| a.contains('!'))
+}
+
+/// Nom d'affichage d'une application UWP, lu par le shell. Le travail se fait sur un fil dédié, comme pour
+/// `reload` : le fil appelant (l'UI) peut avoir initialisé COM/OLE dans un autre mode (winit).
+fn uwp_display_name(aumid: &str) -> Option<String> {
+    let aumid = aumid.to_owned();
+    std::thread::Builder::new()
+        .name("dockcraft-uwp-name".into())
+        .spawn(move || super::icons::app_display_name(&aumid))
+        .ok()?
+        .join()
+        .ok()?
 }
 
 /// Alias d'exécution du Store dont le nom diffère de celui de l'exécutable du paquet.
@@ -394,6 +423,9 @@ impl WindowsCatalog {
         if let Some(e) = self.extra.read().ok()?.get(&key(id)) {
             return Some(Arc::clone(e));
         }
+        if let Some(aumid) = uwp_aumid_of(id) {
+            return self.uwp_entry(aumid);
+        }
         let raw = id.trim();
         let raw = raw.strip_suffix(".desktop").unwrap_or(raw);
         let p = Path::new(raw);
@@ -419,6 +451,35 @@ impl WindowsCatalog {
         }
         let mut w = self.extra.write().ok()?;
         Some(Arc::clone(w.entry(k).or_insert_with(|| Arc::new(entry))))
+    }
+
+    /// Entrée synthétique d'une application UWP / Store, d'après son AUMID exact. `None` si le shell ne la connaît
+    /// pas (désinstallée) : l'échec est mémorisé une minute, car `get` est appelé à chaque image par l'UI.
+    pub(super) fn uwp_entry(&self, aumid: &str) -> Option<Arc<AppEntry>> {
+        if !aumid.contains('!') {
+            return None;
+        }
+        let id = uwp_id(aumid);
+        if let Some(e) = self.extra.read().ok()?.get(&key(&id)) {
+            return Some(Arc::clone(e));
+        }
+        static MISSING: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+        let missing = MISSING.get_or_init(Default::default);
+        if let Ok(m) = missing.lock() {
+            if m.get(aumid).is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+                return None;
+            }
+        }
+        let Some(name) = uwp_display_name(aumid) else {
+            if let Ok(mut m) = missing.lock() {
+                m.insert(aumid.to_owned(), Instant::now());
+            }
+            tracing::debug!("application UWP inconnue du shell : {aumid}");
+            return None;
+        };
+        let link = PathBuf::from(format!("{}{aumid}", super::shell_icons::UWP_ICON_PREFIX));
+        let icon = Some(link.display().to_string());
+        self.insert_synthetic(AppEntry { id, name, link, icon, ..Default::default() })
     }
 
     /// Application à laquelle appartient un processus, d'après le chemin de son exécutable. Un exécutable
@@ -532,6 +593,19 @@ mod tests {
         assert!(cat.resolve_exe(Path::new(r"C:\Windows\System32\conhost.exe")).is_none(), "hôte de console");
         let store = cat.resolve_exe(Path::new(r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_1.0_x64__8wekyb3d8bbwe\SnippingTool\SnippingTool.exe")).unwrap();
         assert_eq!(store.id, "SnippingTool.exe.desktop", "application du Store : nom de fichier seul");
+    }
+
+    #[test]
+    fn uwp_ids_roundtrip_and_stay_out_of_the_other_families() {
+        let aumid = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+        let id = uwp_id(aumid);
+        assert_eq!(id, "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App.uwp.desktop");
+        assert_eq!(uwp_aumid_of(&id), Some(aumid));
+        assert_eq!(uwp_aumid_of("Foo.uwp.desktop"), None, "pas un AUMID de paquet (pas de « ! »)");
+        assert_eq!(uwp_aumid_of("Firefox.lnk.desktop"), None);
+        assert!(!id.ends_with(".exe.desktop") && !id.ends_with(APP_ID_SUFFIX));
+        // `get` retrouve l'entrée quelle que soit la casse de l'identifiant épinglé.
+        assert_eq!(key(&id), key(&id.to_uppercase()));
     }
 
     #[test]
