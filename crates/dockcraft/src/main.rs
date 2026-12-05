@@ -4,6 +4,8 @@
 
 use std::{path::PathBuf, time::Duration};
 
+mod first_run;
+
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use dockcraft_core::{Config, ipc::Command};
@@ -14,7 +16,7 @@ use tracing_subscriber::EnvFilter;
 #[derive(Parser, Debug)]
 #[command(name = "dockcraft", version, about = "Dock de bureau en Rust pur (Linux X11 en V1)")]
 struct Cli {
-    /// Épingle une application (ex. `firefox` ou `firefox.desktop`).
+    /// Épingle une application (ex. `firefox` ou `firefox.desktop` sous Linux, `Firefox.lnk` sous Windows).
     #[arg(long, value_name = "APP")]
     pin: Option<String>,
     /// Retire une application épinglée.
@@ -94,8 +96,18 @@ fn main() -> Result<()> {
 
     // Mode serveur : le Dock lui-même.
     let config_path = cli.config.unwrap_or_else(Config::default_path);
-    let config = Config::load_or_default(&config_path).with_context(|| format!("lecture de {}", config_path.display()))?;
+    let first_launch = first_run::is_first_run(&config_path);
+    let mut config = Config::load_or_default(&config_path).with_context(|| format!("lecture de {}", config_path.display()))?;
     let index = AppIndex::load();
+    if first_launch {
+        // Pas encore de configuration : on épingle ce que le système désigne par défaut (navigateur, gestionnaire
+        // de fichiers…), pas une liste figée qui ne conviendrait qu'à certaines distributions.
+        let detected = first_run::default_pinned(&index);
+        tracing::info!("premier lancement : applications épinglées {detected:?}");
+        if !detected.is_empty() {
+            config.pinned = detected;
+        }
+    }
     let backend = create_backend(index.clone()).context("connexion au serveur d'affichage")?;
     tracing::info!("backend « {} », configuration {}", backend.name(), config_path.display());
 

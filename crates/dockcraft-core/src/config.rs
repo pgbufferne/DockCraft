@@ -399,21 +399,43 @@ pub struct StackConfig {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Identifiants de fichiers `.desktop` épinglés, dans l'ordre d'affichage.
+    /// Identifiants d'applications épinglées, dans l'ordre d'affichage (cf. `normalize_app_id` : `firefox.desktop`
+    /// sous Linux, `Firefox.lnk` sous Windows).
     pub pinned: Vec<AppId>,
     pub render: RenderConfig,
     pub dock: DockConfig,
     pub stacks: Vec<StackConfig>,
 }
 
+/// Écrit `path` avec un `~` initial s'il est sous `home` : lisible, et valable d'une machine à l'autre.
+fn with_tilde(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rel) if rel.as_os_str().is_empty() => "~".to_owned(),
+        Some(rel) => format!("~/{}", rel.to_string_lossy().replace('\\', "/")),
+        None => path.to_string_lossy().into_owned(),
+    }
+}
+
+/// Dossier des téléchargements de cette machine, quelle que soit la langue du système (`~/Téléchargements` sous
+/// un Linux en français : `dirs` lit `XDG_DOWNLOAD_DIR` ; le dossier connu « Téléchargements » sous Windows).
+/// À défaut de dossier dédié (ou s'il n'existe pas), le dossier personnel.
+fn default_downloads_path() -> String {
+    let home = dirs::home_dir();
+    match dirs::download_dir().filter(|d| d.is_dir()) {
+        Some(dir) => with_tilde(&dir, home.as_deref()),
+        None => "~".to_owned(),
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
-            // Les entrées absentes du système sont ignorées à l'affichage.
+            // Valeurs de repli (fichier présent mais sans `pinned`) : au premier lancement, le binaire choisit les
+            // applications par défaut du système (`first_run`). Les entrées absentes sont ignorées à l'affichage.
             pinned: ["nemo.desktop", "firefox.desktop", "org.gnome.Terminal.desktop"].map(String::from).to_vec(),
             render: RenderConfig::default(),
             dock: DockConfig::default(),
-            stacks: vec![StackConfig { path: "~/Downloads".into(), label: None, display: StackDisplay::Fan }],
+            stacks: vec![StackConfig { path: default_downloads_path(), label: None, display: StackDisplay::Fan }],
         }
     }
 }
@@ -677,6 +699,25 @@ mod tests {
         assert_eq!((d.icon_size, d.magnification_enabled, d.magnification_scale, d.theme, d.opacity), (48.0, true, 1.6, ThemeMode::Auto, 0.85));
         assert_eq!((d.show_active_dots, d.show_badges, d.position, d.monitor_index, d.hide_mode, d.reveal_delay_ms), (true, true, DockPosition::Bottom, 0, HideMode::AlwaysVisible, 150));
         assert_eq!((d.show_recent_apps, d.minimize_to_app_icon, d.hover_window_preview, d.strict_zones), (true, false, HoverPreviewMode::Off, true));
+    }
+
+    #[test]
+    fn paths_under_home_are_written_with_a_tilde() {
+        let home = Path::new("/home/p-g");
+        assert_eq!(with_tilde(Path::new("/home/p-g/Téléchargements"), Some(home)), "~/Téléchargements");
+        assert_eq!(with_tilde(Path::new("/home/p-g/a/b"), Some(home)), "~/a/b");
+        assert_eq!(with_tilde(Path::new("/home/p-g"), Some(home)), "~", "dossier dédié absent : le dossier personnel lui-même");
+        assert_eq!(with_tilde(Path::new("/mnt/data/dl"), Some(home)), "/mnt/data/dl");
+        assert_eq!(with_tilde(Path::new("/home/p-g/dl"), None), "/home/p-g/dl");
+    }
+
+    #[test]
+    fn default_stack_points_to_an_existing_folder() {
+        if dirs::home_dir().is_none() {
+            return; // environnement sans dossier personnel (intégration continue) : rien à vérifier
+        }
+        let stack = &Config::default().stacks[0];
+        assert!(expand_tilde(&stack.path).is_dir(), "« {} » doit exister, sinon la pile est vide", stack.path);
     }
 
     #[test]
