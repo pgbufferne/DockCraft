@@ -358,9 +358,9 @@ impl Inner {
 
             if let Some(entry) = self.index.resolve_exe(Path::new(&exe)) {
                 // Règle générique : seules les applications disposant d'un vrai raccourci
-                // dans le Menu Démarrer (`.lnk.desktop`) peuvent être relancées au clic.
-                let is_start_menu_app = entry.id.ends_with(".lnk.desktop")
-                    || entry.id.eq_ignore_ascii_case("ms-teams.exe.desktop");
+                // dans le Menu Démarrer (`.lnk`) peuvent être relancées au clic.
+                let is_start_menu_app = entry.id.ends_with(APP_ID_SUFFIX)
+                    || entry.id.eq_ignore_ascii_case("ms-teams.exe");
                 if !visible_apps.contains(&entry.id) && is_start_menu_app {
                     bg_set.insert(entry.id.clone());
                 }

@@ -125,10 +125,18 @@ pub struct DockModel {
     pub trash_full: bool,
 }
 
-/// `firefox` → `firefox.desktop` ; un chemin ou un identifiant complet est conservé.
+/// Identifiant canonique d'une application. Freedesktop : `firefox` → `firefox.desktop` (un identifiant complet est
+/// conservé). Windows : l'identifiant est celui du catalogue (`Firefox.lnk`, chemin d'exécutable, `shell:AppsFolder\…`),
+/// gardé tel quel ; un suffixe `.desktop` hérité d'une ancienne configuration est simplement retiré.
 pub fn normalize_app_id(app: &str) -> AppId {
     let app = app.trim();
-    if app.ends_with(".desktop") { app.to_owned() } else { format!("{app}.desktop") }
+    if cfg!(windows) {
+        app.strip_suffix(".desktop").unwrap_or(app).to_owned()
+    } else if app.ends_with(".desktop") {
+        app.to_owned()
+    } else {
+        format!("{app}.desktop")
+    }
 }
 
 fn group_key(w: &WindowInfo) -> String {
@@ -184,7 +192,8 @@ impl DockModel {
             }
             let low = app.to_ascii_lowercase();
             // Ignorer DockCraft, les portails Linux et les hôtes UWP Windows sans raccourci lançable.
-            let is_unlaunchable_uwp = low.ends_with(".exe.desktop") && !low.contains(":\\");
+            let bare = low.strip_suffix(".desktop").unwrap_or(&low);
+            let is_unlaunchable_uwp = bare.ends_with(".exe") && !bare.contains(":\\") && !bare.starts_with("shell:");
             if low.starts_with("dockcraft")
                 || low.starts_with("xdg-desktop-portal")
                 || low.contains("portal-")
@@ -526,11 +535,11 @@ fn icon_name(&self, a: &str) -> Option<String> {
 Some(a.trim_end_matches(".desktop").into())
 }
 fn is_installed(&self, a: &str) -> bool {
-a != "ghost.desktop"
+a != normalize_app_id("ghost")
 }
 }
 fn win(id: u64, app: Option<&str>, minimized: bool) -> WindowInfo {
-WindowInfo { id: WindowId(id), app_id: app.map(String::from), wm_class: app.map(|a| a.trim_end_matches(".desktop").to_string()), minimized, ..Default::default() }
+WindowInfo { id: WindowId(id), app_id: app.map(normalize_app_id), wm_class: app.map(|a| a.trim_end_matches(".desktop").to_string()), minimized, ..Default::default() }
 }
 fn cfg() -> Config {
 let mut c = Config::default();
@@ -545,7 +554,8 @@ let mut m = DockModel::new(&c);
 m.apply_snapshot(vec![win(1, Some("firefox.desktop"), false), win(2, Some("gimp.desktop"), false), win(3, Some("vlc.desktop"), true)], Some(WindowId(2)));
 let l = m.build_layout(&c, &Cat, Language::En);
 let z1: Vec<&str> = l.zone1.iter().map(|i| i.key.as_str()).collect();
-assert_eq!(z1, ["launcher", "app:firefox.desktop"], "ghost.desktop non installée est ignorée");
+let firefox_key = format!("app:{}", normalize_app_id("firefox"));
+assert_eq!(z1, ["launcher", firefox_key.as_str()], "ghost non installée est ignorée");
 assert!(l.zone1.get(1).unwrap().running);
 assert_eq!(l.zone2.iter().map(|i| i.label.as_str()).collect::<Vec<&str>>(), ["GIMP", "VLC"]);
 assert!(l.zone2.first().unwrap().active);
@@ -606,10 +616,10 @@ let mut m = DockModel::new(&cfg());
 assert!(m.pin("gimp"));
 assert!(!m.pin("gimp.desktop"));
 m.move_pinned(2, 0);
-assert_eq!(m.pinned.first().map(String::as_str), Some("gimp.desktop"));
+assert_eq!(m.pinned.first(), Some(&normalize_app_id("gimp")));
 assert!(m.unpin("gimp"));
 m.set_badge("firefox", 3);
-assert_eq!(m.badges["firefox.desktop"], 3);
+assert_eq!(m.badges[&normalize_app_id("firefox")], 3);
 m.set_badge("firefox", 0);
 assert!(m.badges.is_empty());
 }

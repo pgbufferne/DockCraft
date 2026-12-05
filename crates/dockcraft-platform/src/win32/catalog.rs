@@ -1,16 +1,16 @@
 //! Catalogue d'applications Windows : les raccourcis `.lnk` du menu Démarrer.
 //!
 //! * identifiant d'application = nom du raccourci + `.lnk` (`Mozilla Firefox.lnk`) ; `get` accepte aussi
-//!   la forme sans suffixe (`mozilla firefox`) et la forme `.desktop` (compatibilité avec la config actuelle) ;
+//!   la forme sans suffixe (`mozilla firefox`) et la forme `.desktop` (anciennes configurations, héritées de la version Linux) ;
 //! * une fenêtre est rattachée à une application par le chemin de son exécutable (cible du raccourci),
 //!   puis par le nom de l'exécutable, puis par le nom du raccourci ;
 //! * une fenêtre dont l'exécutable n'est dans aucun raccourci (application maison, portable, du Store…) reçoit
-//!   une entrée « synthétique » : son identifiant est le chemin de l'exécutable + `.desktop` (pour une application
+//!   une entrée « synthétique » : son identifiant est le chemin de l'exécutable (pour une application
 //!   du Store, le nom du fichier seul, car le dossier du paquet change à chaque mise à jour). Elle peut ainsi
 //!   être épinglée, et l'identifiant épinglé suffit à la reconstruire au démarrage suivant ;
 //! * une application UWP / Store (Calculatrice, Photos, Paramètres…) n'a ni raccourci ni exécutable utilisable, et
 //!   toutes ses fenêtres sont hébergées par `ApplicationFrameHost.exe` : elle est identifiée par son AUMID
-//!   (identifiant `<AUMID>.uwp.desktop`), nommée, illustrée et lancée via `shell:AppsFolder\<AUMID>`. Celles que le shell
+//!   (identifiant `shell:AppsFolder\<AUMID>`, qui est aussi ce qu'on lance et ce dont on tire l'icône). Celles que le shell
 //!   liste dans « Applications » sont aussi proposées dans les menus (`scan`), mais ne servent jamais à rattacher une
 //!   fenêtre à un exécutable : elles restent hors de `by_exe`, `by_stem` et `by_name`.
 
@@ -26,10 +26,10 @@ use dockcraft_core::AppCatalog;
 
 use super::shortcut::{self, ComGuard};
 
-/// Suffixe des identifiants d'application sous Windows. Il se termine par `.desktop` : le cœur de DockCraft
-/// ajoute ce suffixe à tout identifiant qui ne l'a pas (`Firefox.lnk` → `Firefox.lnk.desktop`) ; un identifiant
-/// qui l'a déjà reste identique, donc l'épinglage et le rattachement des fenêtres comparent la même chaîne.
-pub const APP_ID_SUFFIX: &str = ".lnk.desktop";
+/// Suffixe des identifiants des applications du menu Démarrer (`Firefox.lnk`). Les identifiants sont ceux du
+/// catalogue, tels quels : le cœur n'y ajoute plus le suffixe `.desktop` de Freedesktop (cf. `normalize_app_id`),
+/// donc l'épinglage et le rattachement des fenêtres comparent la même chaîne.
+pub const APP_ID_SUFFIX: &str = ".lnk";
 
 /// Programmes « hôtes » : leur exécutable ne désigne pas une application précise.
 const HOSTS: [&str; 4] = ["explorer", "msiexec", "rundll32", "applicationframehost"];
@@ -88,22 +88,23 @@ fn is_host(stem: &str) -> bool {
     HOSTS.contains(&stem)
 }
 
-/// Identifiant d'une application absente du menu Démarrer : chemin (ou nom) de ce qu'on lance + `.desktop`.
+/// Identifiant d'une application absente du menu Démarrer : le chemin (ou le nom) de ce qu'on lance.
 fn synthetic_id(launch: &Path) -> String {
-    format!("{}.desktop", launch.display())
+    launch.display().to_string()
 }
 
-/// Suffixe des identifiants d'application UWP / Store : `<AUMID>.uwp.desktop`. Distinct de `.exe.desktop`, que le
-/// modèle écarte des applications fermées récentes (hôtes UWP sans raccourci lançable), et de `.lnk.desktop`.
-const UWP_ID_SUFFIX: &str = ".uwp.desktop";
-
+/// Identifiant d'une application UWP / Store : `shell:AppsFolder\<AUMID>`, c'est-à-dire ce que Windows sait
+/// lancer et illustrer (le même texte sert de lien et de nom d'icône). Aucune ambiguïté avec un chemin de fichier.
 fn uwp_id(aumid: &str) -> String {
-    format!("{aumid}{UWP_ID_SUFFIX}")
+    format!("{}{aumid}", super::shell_icons::UWP_ICON_PREFIX)
 }
 
-/// AUMID (`Famille_éditeur!Application`) contenu dans un identifiant d'application UWP.
+/// AUMID (`Famille_éditeur!Application`) contenu dans un identifiant d'application UWP (préfixe insensible à la casse).
 fn uwp_aumid_of(id: &str) -> Option<&str> {
-    id.trim().strip_suffix(UWP_ID_SUFFIX).filter(|a| a.contains('!'))
+    let id = id.trim();
+    let prefix = super::shell_icons::UWP_ICON_PREFIX;
+    let head = id.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &id[prefix.len()..]).filter(|a| a.contains('!'))
 }
 
 /// Nom d'affichage d'une application UWP, lu par le shell. Le travail se fait sur un fil dédié, comme pour
@@ -231,6 +232,8 @@ impl State {
     fn insert_listed(&mut self, e: AppEntry) {
         let i = self.entries.len();
         self.by_key.entry(key(&e.id)).or_insert(i);
+        // `get("calculatrice")` : utile pour une configuration écrite à la main ; un raccourci du même nom a la priorité.
+        self.by_key.entry(key(&e.name)).or_insert(i);
         self.entries.push(Arc::new(e));
     }
 }
@@ -287,9 +290,9 @@ fn scan(dirs: &[PathBuf], store_apps: bool) -> State {
             if is_noise(&name) || !seen.insert(key(&name)) {
                 continue; // désinstallateur, ou même nom qu'un raccourci du menu Démarrer (qui a la priorité)
             }
-            let link = PathBuf::from(format!("{}{aumid}", super::shell_icons::UWP_ICON_PREFIX));
-            let icon = Some(link.display().to_string());
-            state.insert_listed(AppEntry { id: uwp_id(&aumid), name, link, icon, ..Default::default() });
+            let id = uwp_id(&aumid);
+            let (link, icon) = (PathBuf::from(&id), Some(id.clone()));
+            state.insert_listed(AppEntry { id, name, link, icon, ..Default::default() });
         }
     }
     tracing::debug!("{} applications indexées", state.entries.len());
@@ -508,8 +511,7 @@ impl WindowsCatalog {
             tracing::debug!("application UWP inconnue du shell : {aumid}");
             return None;
         };
-        let link = PathBuf::from(format!("{}{aumid}", super::shell_icons::UWP_ICON_PREFIX));
-        let icon = Some(link.display().to_string());
+        let (link, icon) = (PathBuf::from(&id), Some(id.clone()));
         self.insert_synthetic(AppEntry { id, name, link, icon, ..Default::default() })
     }
 
@@ -600,7 +602,7 @@ mod tests {
         assert_eq!(cat.resolve_exe(Path::new(r"C:\x\Firefox.exe")).unwrap().name, "Firefox");
         assert!(cat.resolve_exe(Path::new(r"C:\Windows\explorer.exe")).is_none(), "hôte : jamais rattaché par l'exécutable");
         assert!(cat.get("firefox.desktop").is_some());
-        assert_eq!(cat.get("firefox.lnk").unwrap().id, "Firefox.lnk.desktop");
+        assert_eq!(cat.get("firefox.lnk").unwrap().id, "Firefox.lnk");
     }
 
     #[test]
@@ -619,22 +621,24 @@ mod tests {
     fn unknown_executables_get_a_stable_synthetic_id() {
         let cat = WindowsCatalog { dirs: vec![], store_apps: false, state: RwLock::default(), extra: RwLock::default() };
         let e = cat.resolve_exe(Path::new(r"C:\Apps\MailCraft\MailCraft.exe")).unwrap();
-        assert_eq!(e.id, r"C:\Apps\MailCraft\MailCraft.exe.desktop");
+        assert_eq!(e.id, r"C:\Apps\MailCraft\MailCraft.exe");
         assert_eq!(cat.get(&e.id).unwrap().name, "MailCraft");
         assert!(cat.resolve_exe(Path::new(r"C:\Windows\System32\conhost.exe")).is_none(), "hôte de console");
         let store = cat.resolve_exe(Path::new(r"C:\Program Files\WindowsApps\Microsoft.ScreenSketch_1.0_x64__8wekyb3d8bbwe\SnippingTool\SnippingTool.exe")).unwrap();
-        assert_eq!(store.id, "SnippingTool.exe.desktop", "application du Store : nom de fichier seul");
+        assert_eq!(store.id, "SnippingTool.exe", "application du Store : nom de fichier seul");
     }
 
     #[test]
     fn uwp_ids_roundtrip_and_stay_out_of_the_other_families() {
         let aumid = "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
         let id = uwp_id(aumid);
-        assert_eq!(id, "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App.uwp.desktop");
+        assert_eq!(id, r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App");
         assert_eq!(uwp_aumid_of(&id), Some(aumid));
-        assert_eq!(uwp_aumid_of("Foo.uwp.desktop"), None, "pas un AUMID de paquet (pas de « ! »)");
-        assert_eq!(uwp_aumid_of("Firefox.lnk.desktop"), None);
-        assert!(!id.ends_with(".exe.desktop") && !id.ends_with(APP_ID_SUFFIX));
+        assert_eq!(uwp_aumid_of(&id.replacen("shell:AppsFolder", "SHELL:APPSFOLDER", 1)), Some(aumid), "préfixe insensible à la casse");
+        assert_eq!(uwp_aumid_of(r"shell:AppsFolder\Foo"), None, "pas un AUMID de paquet (pas de « ! »)");
+        assert_eq!(uwp_aumid_of("Firefox.lnk"), None);
+        assert_eq!(uwp_aumid_of(r"C:\Apps\Foo!\foo.exe"), None, "un chemin contenant « ! » n'est pas un AUMID");
+        assert!(!id.ends_with(APP_ID_SUFFIX) && !id.ends_with(".exe"));
         // `get` retrouve l'entrée quelle que soit la casse de l'identifiant épinglé.
         assert_eq!(key(&id), key(&id.to_uppercase()));
     }
@@ -649,7 +653,8 @@ mod tests {
         assert_eq!(cat.get(&uwp_id(aumid)).unwrap().name, "Photos", "retrouvée par identifiant (épinglage)");
         assert_eq!(cat.uwp_entry(aumid).unwrap().name, "Photos", "l'entrée du menu a la priorité sur une synthétique");
         let by_exe = cat.resolve_exe(Path::new(r"C:\x\Photos.exe")).unwrap();
-        assert_eq!(by_exe.id, r"C:\x\Photos.exe.desktop", "un exécutable homonyme ne lui est pas rattaché");
+        assert_eq!(by_exe.id, r"C:\x\Photos.exe", "un exécutable homonyme ne lui est pas rattaché");
+        assert_eq!(cat.get("photos").unwrap().id, uwp_id(aumid), "désignable par son nom dans une configuration écrite à la main");
     }
 
     #[test]

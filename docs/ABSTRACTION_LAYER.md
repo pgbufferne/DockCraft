@@ -1,6 +1,3 @@
-Voici la mise à jour de `ABSTRACTION_LAYER.md` avec les ajouts demandés : `background_apps` dans `DesktopSnapshot`, `any_pointer_button_down()`, `window_thumbnail()` et le nouveau module `dockcraft_platform::autostart`.
-
-```markdown
 # DockCraft — Platform Abstraction Layer Reference
 
 Public API of `dockcraft-platform` that UI code (`dockcraft-ui`) is allowed to use, **verified against the code**.
@@ -59,7 +56,7 @@ pub trait DesktopBackend: Send + Sync {
 | `WakeFn = Arc<dyn Fn() + Send + Sync>` | Called by the event thread after pushing an event, to request a repaint. |
 | `ScreenInfo { size, monitors }` | `monitors: Vec<MonitorInfo { name, rect: PxRect, primary }>`; `.primary()`. |
 | `StrutReservation` | Build with `StrutReservation::for_edge(edge, thickness, monitor, screen)` — values are measured from the **virtual-screen** edge, not the monitor's. |
-| `DesktopSnapshot` | `{ windows: Vec<WindowInfo>, active: Option<WindowId>, active_geometry: Option<PxRect>, background_apps: Vec<WindowId> }`. `active_geometry` feeds the `IntelligentDodge` hide mode; `background_apps` lists windows that are alive but neither visible nor minimized (systray / tray-only processes such as Discord, Steam, Spotify, Teams, Claude…). The UI uses it to keep their icons in the "running" zone with a subdued dot. |
+| `DesktopSnapshot` | `{ windows: Vec<WindowInfo>, active: Option<WindowId>, active_geometry: Option<PxRect>, background_apps: Vec<String> }`. `active_geometry` feeds the `IntelligentDodge` hide mode; `background_apps` lists **application ids** (the same strings as `WindowInfo.app_id`, see §2) of applications that are running without any visible window (systray / tray-only apps such as Discord, Steam, Spotify, Teams, Claude…). The UI uses it to keep their icons in the "running" zone with a subdued dot. |
 | `BackendEvent` | `Snapshot(DesktopSnapshot)` · `ActiveGeometry(Option<PxRect>)` (light path: the active window moved/resized) · `ScreenChanged`. |
 | `Capabilities` | `{ struts, input_region, window_list, minimize, pointer, thumbnails }` — lets the UI degrade gracefully (Wayland stub reports all `false`). |
 | `ThumbnailSize` | `{ width: u32, height: u32 }`, in physical pixels. The backend scales the live capture to fit while preserving aspect ratio. |
@@ -74,7 +71,8 @@ pub trait DesktopBackend: Send + Sync {
 - All coordinates are **physical pixels**, absolute (virtual screen). The UI converts from egui points.
 - `snapshot()` / events list only "normal" top-level windows, in mapping order, and **must exclude the dock's own windows**
   (menus, launcher, preferences) — X11 does it by `_NET_WM_PID == our pid`.
-- `background_apps` is a **subset** of the IDs the UI already tracks: the backend only reports windows it can positively identify as tray-only / background (no mapped top-level, no minimized state, but a live process and a matching `WM_CLASS` or `.desktop`). It never invents IDs.
+- `background_apps` only contains application ids the backend can positively identify as tray-only / background apps: a live process, no visible window, and a catalog entry it can relaunch (on Windows: an application with a Start Menu shortcut, plus Teams). It never invents ids.
+- Windows backend: a window is only reported if the dock can draw an icon for it. Windows whose id comes from a Start Menu shortcut are always kept; the others need a UWP / packaged-app identity, an icon embedded in the executable, or an icon set on the window itself (`toplevel::has_own_icon`). This keeps console tools and helpers without an icon out of the dock.
 - `start_event_stream` coalesces bursts (≈25 ms) and sends a `Snapshot` only if it differs from the previous one.
 - `place_window` is a *request*: the WM may move or resize the window. The UI therefore measures `window_geometry` for a few
   seconds after each placement, re-asks if needed, and centres the strip on the monitor from the **measured** position.
@@ -101,12 +99,27 @@ Inherent methods, identical on both platforms:
 
 | Method | Notes |
 |--------|-------|
-| `AppIndex::load() -> Arc<Self>` | System + user directories. |
+| `AppIndex::load() -> Arc<Self>` | System + user directories. On Windows it also lists the UWP / Store apps of the shell's « Applications » folder (`from_dirs` does not: it is meant for tests). |
 | `AppIndex::from_dirs(dirs: Vec<PathBuf>) -> Self` | **Not** an `Arc` — wrap it yourself (`Arc::new`). Used by tests. |
 | `.reload()` | Rescans; used by `dock.reload` and "Rafraîchir la liste des applications". |
 | `.entries() -> Vec<Arc<AppEntry>>` | All entries (includes `no_display` ones: filter them for menus). |
-| `.get(id) -> Option<Arc<AppEntry>>` | `firefox.desktop`, `firefox`, or an absolute path (Linux). |
+| `.get(id) -> Option<Arc<AppEntry>>` | Linux: `firefox.desktop`, `firefox`, or an absolute path. Windows: `Mozilla Firefox.lnk`, a bare name (`firefox`, `calculatrice`), an executable path or `shell:AppsFolder\<AUMID>`; case and `.lnk` / `.exe` / `.desktop` suffixes are ignored. |
 | `.apps_by_category() -> Vec<(MainCategory, Vec<Arc<AppEntry>>)>` | Non-empty groups, display order, apps sorted by name, `no_display` excluded. |
+
+### Application ids
+
+An application id is the `AppEntry.id` string produced by the catalog; `WindowInfo.app_id` carries the same string for the windows the backend could attach to a catalog entry. Store and compare ids **verbatim**: UI code never builds them by hand.
+
+| Platform | Source | Canonical id |
+|----------|--------|--------------|
+| Linux | desktop file | `firefox.desktop` |
+| Windows | Start Menu shortcut | `Mozilla Firefox.lnk` |
+| Windows | any other executable (synthetic entry) | `C:\Apps\MailCraft\MailCraft.exe`; Store execution alias: the file name alone (`SnippingTool.exe`) |
+| Windows | UWP / Store app | `shell:AppsFolder\<AUMID>`, e.g. `shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App` |
+
+`normalize_app_id` (`model.rs`) is applied to every id read from `config.toml` or the CLI. Linux appends `.desktop` when it is missing. Windows keeps the id verbatim and only strips a legacy `.desktop` suffix, so a configuration inherited from the Linux version still works and is rewritten in the new form the next time the dock saves it.
+
+UWP apps need a word: all their windows are hosted by `ApplicationFrameHost.exe`, so the Windows backend identifies them by AUMID. The id doubles as the launch target (`launch_entry` runs it through `ShellExecuteExW`) and as the icon name (`icons::resolve_icon` accepts it), which is why a UWP app can be pinned, kept among the recently closed apps and listed in the launcher like any other.
 
 Platform-specific (never call from shared UI code): `DesktopIndex::resolve(&WindowHints)` (window → `.desktop`), `WindowsCatalog::resolve_exe(&Path)`.
 
@@ -148,6 +161,8 @@ split_command(line: &str) -> Vec<String>;                     // Exec= / launche
 icons::detect_icon_theme() -> String;
 icons::resolve_icon(name: &str, size_px: u32, theme: &str) -> Option<IconImage>;
 ```
+
+On Windows, `resolve_icon` accepts an icon location (`file,index`), a file or shortcut path, a Freedesktop name mapped to a system icon, or `shell:AppsFolder\<AUMID>` for a UWP / Store app.
 
 **`autostart` module** — native "launch DockCraft at login" support, toggled from the Preferences window:
 
@@ -221,7 +236,7 @@ std::process::Command::new("xdg-open")                      // bypasses launch::
 3. Add `pub mod <platform>;` in `lib.rs` under `#[cfg(..)]`; extend `create_backend`.
 4. Re-export the catalog as `AppIndex` and the entry as `AppEntry`; provide `launch`, `icons`, `split_command`, `trash`, `autostart` with the signatures of §4 (stubs are fine — `Unsupported` is the expected error kind for `autostart` on Wayland).
 5. Provide `ipc_transport` with the signatures of §3.
-6. Ensure windows of the dock's own process are excluded from `snapshot()` / events, and that `background_apps` only contains IDs the backend can positively identify.
+6. Ensure windows of the dock's own process are excluded from `snapshot()` / events, and that `background_apps` only contains application ids the backend can positively identify.
 7. `cargo check --workspace` on every supported target, and run the backend smoke test (`tests/x11_smoke.rs` is the model: a fake WM + assertions on what the backend sends, including `background_apps` population and `any_pointer_button_down` toggling).
 
 ## 7. Cargo features
@@ -231,4 +246,3 @@ std::process::Command::new("xdg-open")                      // bypasses launch::
 | `x11` (default) | `dockcraft-platform` | `x11` module, Linux. |
 | `wayland` | `dockcraft-platform` | `wayland` module (stub). |
 | `wgpu` (default) / `glow` | `dockcraft-ui` | Renderer for `eframe`. |
-```
