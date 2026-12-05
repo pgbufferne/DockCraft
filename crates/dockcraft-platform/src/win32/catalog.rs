@@ -10,7 +10,9 @@
 //!   être épinglée, et l'identifiant épinglé suffit à la reconstruire au démarrage suivant ;
 //! * une application UWP / Store (Calculatrice, Photos, Paramètres…) n'a ni raccourci ni exécutable utilisable, et
 //!   toutes ses fenêtres sont hébergées par `ApplicationFrameHost.exe` : elle est identifiée par son AUMID
-//!   (identifiant `<AUMID>.uwp.desktop`), nommée, illustrée et lancée via `shell:AppsFolder\<AUMID>`.
+//!   (identifiant `<AUMID>.uwp.desktop`), nommée, illustrée et lancée via `shell:AppsFolder\<AUMID>`. Celles que le shell
+//!   liste dans « Applications » sont aussi proposées dans les menus (`scan`), mais ne servent jamais à rattacher une
+//!   fenêtre à un exécutable : elles restent hors de `by_exe`, `by_stem` et `by_name`.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -223,11 +225,19 @@ impl State {
         }
         self.entries.push(Arc::new(e));
     }
+
+    /// Entrée listée dans les menus et retrouvable par identifiant, sans participer à la résolution des fenêtres
+    /// (applications du Store : leurs fenêtres sont identifiées par AUMID, pas par exécutable ni par nom).
+    fn insert_listed(&mut self, e: AppEntry) {
+        let i = self.entries.len();
+        self.by_key.entry(key(&e.id)).or_insert(i);
+        self.entries.push(Arc::new(e));
+    }
 }
 
     /// Lit tous les raccourcis. À appeler sur un fil où COM peut être initialisé (voir `reload`).
 /// Lit tous les raccourcis. À appeler sur un fil où COM peut être initialisé (voir `reload`).
-fn scan(dirs: &[PathBuf]) -> State {
+fn scan(dirs: &[PathBuf], store_apps: bool) -> State {
     let mut state = State::default();
     let Some(_com) = ComGuard::new() else {
         tracing::warn!("COM indisponible : catalogue d'applications vide");
@@ -272,12 +282,24 @@ fn scan(dirs: &[PathBuf]) -> State {
             });
         }
     }
-    tracing::debug!("{} raccourcis indexés", state.entries.len());
+    if store_apps {
+        for (aumid, name) in super::icons::enumerate_store_apps() {
+            if is_noise(&name) || !seen.insert(key(&name)) {
+                continue; // désinstallateur, ou même nom qu'un raccourci du menu Démarrer (qui a la priorité)
+            }
+            let link = PathBuf::from(format!("{}{aumid}", super::shell_icons::UWP_ICON_PREFIX));
+            let icon = Some(link.display().to_string());
+            state.insert_listed(AppEntry { id: uwp_id(&aumid), name, link, icon, ..Default::default() });
+        }
+    }
+    tracing::debug!("{} applications indexées", state.entries.len());
     state
 }
 
 pub struct WindowsCatalog {
     dirs: Vec<PathBuf>,
+    /// Lister aussi les applications UWP / Store (dossier « Applications » du shell) : faux pour les tests.
+    store_apps: bool,
     state: RwLock<State>,
     /// Entrées synthétiques (voir l'en-tête du module) : jamais listées dans les menus, seulement retrouvées par `get`.
     extra: RwLock<HashMap<String, Arc<AppEntry>>>,
@@ -381,11 +403,16 @@ impl AppEntry {
 impl WindowsCatalog {
     /// Index du menu Démarrer de l'utilisateur et du dossier commun.
     pub fn load() -> Arc<Self> {
-        Arc::new(Self::from_dirs(start_menu_dirs()))
+        Arc::new(Self::new(start_menu_dirs(), true))
     }
 
+    /// Sans les applications du Store : le shell réel n'a pas sa place dans les tests.
     pub fn from_dirs(dirs: Vec<PathBuf>) -> Self {
-        let c = Self { dirs, state: RwLock::default(), extra: RwLock::default() };
+        Self::new(dirs, false)
+    }
+
+    fn new(dirs: Vec<PathBuf>, store_apps: bool) -> Self {
+        let c = Self { dirs, store_apps, state: RwLock::default(), extra: RwLock::default() };
         c.reload();
         c
     }
@@ -394,7 +421,8 @@ impl WindowsCatalog {
     /// le fil appelant peut déjà avoir initialisé COM/OLE dans un autre mode (winit).
     pub fn reload(&self) {
         let dirs = self.dirs.clone();
-        let fresh = std::thread::Builder::new().name("dockcraft-catalog".into()).spawn(move || scan(&dirs)).ok().and_then(|h| h.join().ok()).unwrap_or_default();
+        let store_apps = self.store_apps;
+        let fresh = std::thread::Builder::new().name("dockcraft-catalog".into()).spawn(move || scan(&dirs, store_apps)).ok().and_then(|h| h.join().ok()).unwrap_or_default();
         if let Ok(mut w) = self.state.write() {
             *w = fresh;
         }
@@ -460,6 +488,9 @@ impl WindowsCatalog {
             return None;
         }
         let id = uwp_id(aumid);
+        if let Some(e) = self.get_in_menu(&id) {
+            return Some(e);
+        }
         if let Some(e) = self.extra.read().ok()?.get(&key(&id)) {
             return Some(Arc::clone(e));
         }
@@ -563,7 +594,7 @@ mod tests {
         let mut s = State::default();
         s.insert(entry("Firefox", r"C:\Program Files\Mozilla Firefox\firefox.exe"));
         s.insert(entry("Explorateur", r"C:\Windows\explorer.exe"));
-        let cat = WindowsCatalog { dirs: vec![], state: RwLock::new(s), extra: RwLock::default() };
+        let cat = WindowsCatalog { dirs: vec![], store_apps: false, state: RwLock::new(s), extra: RwLock::default() };
         assert_eq!(cat.resolve_exe(Path::new(r"c:\program files\mozilla firefox\FIREFOX.EXE")).unwrap().name, "Firefox");
         assert_eq!(cat.resolve_exe(Path::new(r"D:\portable\firefox.exe")).unwrap().name, "Firefox");
         assert_eq!(cat.resolve_exe(Path::new(r"C:\x\Firefox.exe")).unwrap().name, "Firefox");
@@ -579,14 +610,14 @@ mod tests {
         web.arguments = "--new-window https://gemini.google.com".into();
         s.insert(web);
         s.insert(entry("Mozilla Firefox", r"C:\Program Files\Mozilla Firefox\firefox.exe"));
-        let cat = WindowsCatalog { dirs: vec![], state: RwLock::new(s), extra: RwLock::default() };
+        let cat = WindowsCatalog { dirs: vec![], store_apps: false, state: RwLock::new(s), extra: RwLock::default() };
         assert_eq!(cat.resolve_exe(Path::new(r"C:\Program Files\Mozilla Firefox\firefox.exe")).unwrap().name, "Mozilla Firefox");
         assert_eq!(cat.get("firefox").unwrap().name, "Mozilla Firefox");
     }
 
     #[test]
     fn unknown_executables_get_a_stable_synthetic_id() {
-        let cat = WindowsCatalog { dirs: vec![], state: RwLock::default(), extra: RwLock::default() };
+        let cat = WindowsCatalog { dirs: vec![], store_apps: false, state: RwLock::default(), extra: RwLock::default() };
         let e = cat.resolve_exe(Path::new(r"C:\Apps\MailCraft\MailCraft.exe")).unwrap();
         assert_eq!(e.id, r"C:\Apps\MailCraft\MailCraft.exe.desktop");
         assert_eq!(cat.get(&e.id).unwrap().name, "MailCraft");
@@ -606,6 +637,19 @@ mod tests {
         assert!(!id.ends_with(".exe.desktop") && !id.ends_with(APP_ID_SUFFIX));
         // `get` retrouve l'entrée quelle que soit la casse de l'identifiant épinglé.
         assert_eq!(key(&id), key(&id.to_uppercase()));
+    }
+
+    #[test]
+    fn store_apps_are_listed_but_never_resolve_windows() {
+        let aumid = "Microsoft.Windows.Photos_8wekyb3d8bbwe!App";
+        let mut s = State::default();
+        s.insert_listed(AppEntry { id: uwp_id(aumid), name: "Photos".into(), ..Default::default() });
+        let cat = WindowsCatalog { dirs: vec![], store_apps: false, state: RwLock::new(s), extra: RwLock::default() };
+        assert_eq!(cat.entries().len(), 1, "listée dans le lanceur");
+        assert_eq!(cat.get(&uwp_id(aumid)).unwrap().name, "Photos", "retrouvée par identifiant (épinglage)");
+        assert_eq!(cat.uwp_entry(aumid).unwrap().name, "Photos", "l'entrée du menu a la priorité sur une synthétique");
+        let by_exe = cat.resolve_exe(Path::new(r"C:\x\Photos.exe")).unwrap();
+        assert_eq!(by_exe.id, r"C:\x\Photos.exe.desktop", "un exécutable homonyme ne lui est pas rattaché");
     }
 
     #[test]

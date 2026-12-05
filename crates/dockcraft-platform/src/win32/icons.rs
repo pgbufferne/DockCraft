@@ -15,7 +15,7 @@ use windows::{
         },
         UI::{
             Shell::{
-                IShellItem, IShellItemImageFactory,
+                BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2, IShellItemImageFactory, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
                 PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
                 SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, SIIGBF_RESIZETOFIT,
             },
@@ -25,7 +25,7 @@ use windows::{
             },
         },
     },
-    core::{BOOL, GUID, HSTRING, PCWSTR, PWSTR},
+    core::{BOOL, GUID, HSTRING, Interface, PCWSTR, PWSTR},
 };
 
 use crate::backend::IconImage;
@@ -278,11 +278,61 @@ pub(super) fn app_display_name(aumid: &str) -> Option<String> {
     }
     let uri = HSTRING::from(format!("shell:AppsFolder\\{aumid}"));
     let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(uri.as_ptr()), None).ok()? };
-    let name = unsafe { item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()? };
-    // SAFETY : `name` est une chaîne COM terminée par un NUL, libérée juste après la copie.
-    let text = unsafe { name.to_string().ok() };
-    unsafe { CoTaskMemFree(Some(name.0 as *const c_void)) };
+    unsafe { co_string(item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?) }
+}
+
+/// Copie une chaîne allouée par COM (terminée par un NUL), puis la libère. `None` si elle est vide.
+///
+/// # Safety
+/// `p` doit être un pointeur valide renvoyé par COM, qui n'est plus utilisé ensuite.
+unsafe fn co_string(p: PWSTR) -> Option<String> {
+    let text = unsafe { p.to_string().ok() };
+    unsafe { CoTaskMemFree(Some(p.0 as *const c_void)) };
     text.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty())
+}
+
+/// Propriété `System.AppUserModel.ID` d'un élément du dossier « Applications » du shell.
+const APP_USER_MODEL_ID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
+
+/// Applications UWP / Store (AUMID, nom d'affichage) que le shell liste dans le dossier virtuel « Applications », comme
+/// le menu Démarrer. Seuls les AUMID de paquet (`Famille!Application`) sont gardés : les applications Win32 y figurent
+/// aussi, mais ont déjà leur raccourci. À appeler sur un fil où COM peut être initialisé (voir `catalog::reload`).
+pub(super) fn enumerate_store_apps() -> Vec<(String, String)> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let mut out = Vec::new();
+    let folder: IShellItem = match unsafe { SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) } {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::debug!("dossier « Applications » indisponible : {e}");
+            return out;
+        }
+    };
+    let items: windows::core::Result<IEnumShellItems> = unsafe { folder.BindToHandler(None, &BHID_EnumItems) };
+    let Ok(items) = items else { return out };
+    loop {
+        let mut slot: [Option<IShellItem>; 1] = [None];
+        let mut fetched = 0u32;
+        if unsafe { items.Next(&mut slot, Some(&mut fetched)) }.is_err() || fetched == 0 {
+            break;
+        }
+        let Some(item) = slot[0].take() else { break };
+        if let Some(app) = store_app_of(&item) {
+            out.push(app);
+        }
+    }
+    out
+}
+
+fn store_app_of(item: &IShellItem) -> Option<(String, String)> {
+    let item2: IShellItem2 = item.cast().ok()?;
+    let aumid = unsafe { co_string(item2.GetString(&APP_USER_MODEL_ID).ok()?) }?;
+    if !aumid.contains('!') {
+        return None;
+    }
+    let name = unsafe { co_string(item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?) }?;
+    Some((aumid, name))
 }
 
 /// AUMID **exact** de l'application d'une fenêtre (mêmes sources, dans le même ordre, que `window_icon`, sans
