@@ -114,6 +114,11 @@ fn main() -> Result<()> {
         if !detected.is_empty() {
             config.pinned = detected;
         }
+        // On crée le fichier tout de suite : le choix est figé (la détection ne rejoue pas à chaque lancement) et
+        // « Ouvrir dans l'éditeur système », dans les réglages, a un fichier à ouvrir.
+        if let Err(e) = config.save_atomic(&config_path) {
+            tracing::warn!("création de {} impossible : {e}", config_path.display());
+        }
     }
     let backend = create_backend(index.clone()).context("connexion au serveur d'affichage")?;
 

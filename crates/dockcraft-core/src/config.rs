@@ -428,26 +428,6 @@ pub struct Config {
     pub stacks: Vec<StackConfig>,
 }
 
-/// Écrit `path` avec un `~` initial s'il est sous `home` : lisible, et valable d'une machine à l'autre.
-fn with_tilde(path: &Path, home: Option<&Path>) -> String {
-    match home.and_then(|h| path.strip_prefix(h).ok()) {
-        Some(rel) if rel.as_os_str().is_empty() => "~".to_owned(),
-        Some(rel) => format!("~/{}", rel.to_string_lossy().replace('\\', "/")),
-        None => path.to_string_lossy().into_owned(),
-    }
-}
-
-/// Dossier des téléchargements de cette machine, quelle que soit la langue du système (`~/Téléchargements` sous
-/// un Linux en français : `dirs` lit `XDG_DOWNLOAD_DIR` ; le dossier connu « Téléchargements » sous Windows).
-/// À défaut de dossier dédié (ou s'il n'existe pas), le dossier personnel.
-fn default_downloads_path() -> String {
-    let home = dirs::home_dir();
-    match dirs::download_dir().filter(|d| d.is_dir()) {
-        Some(dir) => with_tilde(&dir, home.as_deref()),
-        None => "~".to_owned(),
-    }
-}
-
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -456,7 +436,9 @@ impl Default for Config {
             pinned: ["nemo.desktop", "firefox.desktop", "org.gnome.Terminal.desktop"].map(String::from).to_vec(),
             render: RenderConfig::default(),
             dock: DockConfig::default(),
-            stacks: vec![StackConfig { path: default_downloads_path(), label: None, display: StackDisplay::Fan }],
+            // `$DOWNLOADS` : le vrai dossier de la machine (`~/Téléchargements` en français, `Downloads` ailleurs), ou le
+            // dossier personnel à défaut ; la configuration reste partageable entre Linux et Windows.
+            stacks: vec![StackConfig { path: "$DOWNLOADS".into(), label: None, display: StackDisplay::Fan }],
         }
     }
 }
@@ -519,13 +501,44 @@ impl Config {
     }
 }
 
-/// Remplace un `~` initial par le répertoire personnel.
+/// Variables de dossiers connus du système, utilisables dans un chemin de la configuration (`$DOWNLOADS`…).
+const FOLDER_TOKENS: [&str; 3] = ["DOWNLOADS", "DOCUMENTS", "DESKTOP"];
+
+/// Développe un chemin de la configuration : `~` (dossier personnel) ou `$DOWNLOADS`, `$DOCUMENTS`, `$DESKTOP`
+/// (dossiers connus du système : portables d'une langue ou d'un système à l'autre), éventuellement suivis d'un
+/// sous-chemin (`~/mon_dossier`, `~\mon_dossier`, `$DOCUMENTS/Projets`). Un dossier connu absent de cette machine
+/// donne le dossier personnel ; tout autre chemin est gardé tel quel.
 pub fn expand_tilde(path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
-        None if path == "~" => dirs::home_dir().unwrap_or_default(),
-        None => PathBuf::from(path),
+    let home = dirs::home_dir().unwrap_or_default();
+    expand_with(path, &home, |name| match name {
+        "DOWNLOADS" => dirs::download_dir(),
+        "DOCUMENTS" => dirs::document_dir(),
+        "DESKTOP" => dirs::desktop_dir(),
+        _ => None,
+    })
+}
+
+/// `expand_tilde` avec le dossier personnel et la recherche des dossiers connus fournis (testable sans le système).
+fn expand_with(path: &str, home: &Path, known_dir: impl Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    let is_separator = |c: char| c == '/' || c == '\\';
+    let (base, rest) = if let Some(rest) = path.strip_prefix('~') {
+        (home.to_path_buf(), rest)
+    } else if let Some(after) = path.strip_prefix('$') {
+        let end = after.find(is_separator).unwrap_or(after.len());
+        let (name, rest) = after.split_at(end);
+        let name = name.to_ascii_uppercase();
+        if !FOLDER_TOKENS.contains(&name.as_str()) {
+            return PathBuf::from(path);
+        }
+        (known_dir(&name).filter(|dir| dir.is_dir()).unwrap_or_else(|| home.to_path_buf()), rest)
+    } else {
+        return PathBuf::from(path);
+    };
+    if !rest.is_empty() && !rest.starts_with(is_separator) {
+        return PathBuf::from(path); // `~user/x`, `$DOWNLOADSX` : pas une variable
     }
+    let tail = rest.trim_start_matches(is_separator).replace('\\', "/");
+    if tail.is_empty() { base } else { base.join(tail) }
 }
 
 // ───────────────────────────── synchronisation ─────────────────────────────
@@ -735,13 +748,19 @@ mod tests {
     }
 
     #[test]
-    fn paths_under_home_are_written_with_a_tilde() {
+    fn tilde_and_folder_tokens_are_expanded() {
         let home = Path::new("/home/p-g");
-        assert_eq!(with_tilde(Path::new("/home/p-g/Téléchargements"), Some(home)), "~/Téléchargements");
-        assert_eq!(with_tilde(Path::new("/home/p-g/a/b"), Some(home)), "~/a/b");
-        assert_eq!(with_tilde(Path::new("/home/p-g"), Some(home)), "~", "dossier dédié absent : le dossier personnel lui-même");
-        assert_eq!(with_tilde(Path::new("/mnt/data/dl"), Some(home)), "/mnt/data/dl");
-        assert_eq!(with_tilde(Path::new("/home/p-g/dl"), None), "/home/p-g/dl");
+        let tmp = std::env::temp_dir(); // existe : sert de dossier « Téléchargements »
+        let known = |name: &str| (name == "DOWNLOADS").then(|| tmp.clone());
+        assert_eq!(expand_with("~", home, &known), home);
+        assert_eq!(expand_with("~/a/b", home, &known), home.join("a/b"));
+        assert_eq!(expand_with(r"~\a\b", home, &known), home.join("a/b"), "séparateur Windows accepté");
+        assert_eq!(expand_with("~user/x", home, &known), PathBuf::from("~user/x"), "pas le dossier personnel");
+        assert_eq!(expand_with("$DOWNLOADS", home, &known), tmp);
+        assert_eq!(expand_with("$downloads/sub", home, &known), tmp.join("sub"), "nom insensible à la casse");
+        assert_eq!(expand_with("$DOCUMENTS", home, &known), home, "dossier connu absent de la machine : le dossier personnel");
+        assert_eq!(expand_with("$DOWNLOADSX", home, &known), PathBuf::from("$DOWNLOADSX"), "variable inconnue : laissée telle quelle");
+        assert_eq!(expand_with("/mnt/data", home, &known), PathBuf::from("/mnt/data"));
     }
 
     #[test]
