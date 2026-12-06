@@ -25,8 +25,28 @@ pub fn is_first_run(path: &Path) -> bool {
 }
 
 /// Identifiant du catalogue pour `name` (nom, identifiant partiel ou complet) ; `None` si l'application n'est pas installée.
+/// Si `name` désigne un raccourci généré (`userapp-*.desktop`) ou caché (`no_display` / sans icône),
+/// bascule sur l'entrée publique correspondante ayant le même exécutable.
 fn canonical(index: &AppIndex, name: &str) -> Option<String> {
-    index.get(name).map(|e| e.id.clone())
+    let entry = index.get(name)?;
+    #[cfg(not(windows))]
+    if entry.no_display || entry.icon.is_none() || entry.id.starts_with("userapp-") {
+        let bin = entry.exec.split_whitespace().next().unwrap_or("");
+        let bin_name = Path::new(bin).file_name();
+        if let Some(public) = index.entries().into_iter().find(|e| {
+            !e.no_display
+                && e.icon.is_some()
+                && !e.id.starts_with("userapp-")
+                && e.exec
+                    .split_whitespace()
+                    .next()
+                    .and_then(|b| Path::new(b).file_name())
+                    == bin_name
+        }) {
+            return Some(public.id.clone());
+        }
+    }
+    Some(entry.id.clone())
 }
 
 /// Premier de `names` que le catalogue connaît.

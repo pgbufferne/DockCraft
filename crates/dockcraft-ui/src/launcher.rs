@@ -84,20 +84,26 @@ impl Launcher {
             .with_resizable(false)
             .with_taskbar(false)
             .with_always_on_top()
-            .with_window_type(egui::X11WindowType::Utility)
+            .with_window_type(egui::X11WindowType::Normal)
             .with_inner_size([WIDTH, HEIGHT])
             .with_position([mx + (mw - WIDTH) / 2.0, my + (mh - HEIGHT) / 2.0 - 40.0]);
 
+
         let mut outcome = Outcome::Keep;
+        let mut launcher_hovered = false;
         ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("dockcraft-launcher"), builder, |ui, _class| {
             let ctx = ui.ctx().clone();
-            #[cfg(target_os = "windows")]
+            launcher_hovered = ctx.input(|i| i.pointer.hover_pos().is_some());
             if !self.styled {
-                let title = s.applications.to_owned() + " — DockCraft";
-                if backend.setup_popup_window_by_title(&title).unwrap_or(false) {
-                    self.styled = true;
+                #[cfg(target_os = "windows")]
+                {
+                    let title = s.applications.to_owned() + " — DockCraft";
+                    let _ = backend.setup_popup_window_by_title(&title);
                 }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                self.styled = true;
             }
+
 
 
 
@@ -204,12 +210,15 @@ impl Launcher {
                     });
                     if enter {
                         if let Some(e) = list.get(self.selected) {
-                        outcome = Outcome::Launch(Arc::clone(e));
+                            outcome = Outcome::Launch(Arc::clone(e));
                         }
                     }
                 });
             });
+
+        if !launcher_hovered && backend.any_pointer_button_down() && self.opened.elapsed().as_millis() > 250 {
+            outcome = Outcome::Close;
+        }
         outcome
     }
 }
-

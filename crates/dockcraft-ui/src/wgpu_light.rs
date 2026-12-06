@@ -4,6 +4,10 @@
 //!
 //! Les variables d'environnement de wgpu (`WGPU_POWER_PREF`, `WGPU_BACKEND`) restent prioritaires, pour pouvoir
 //! comparer sans recompiler.
+//!
+//! À ne pas faire : forcer DX12 sous Windows. Sa présentation DXGI sur un HWND n'a pas de mode alpha transparent, et
+//! le Dock, fenêtre transparente, s'affiche alors sur une bande noire. Vulkan (essayé en premier par wgpu quand tous
+//! les moteurs sont permis) sait composer la transparence.
 
 use std::sync::Arc;
 
@@ -19,16 +23,7 @@ pub fn configuration() -> egui_wgpu::WgpuConfiguration {
             setup.power_preference = wgpu::PowerPreference::LowPower;
         }
 
-        // 2. Un seul moteur graphique sous Windows : DX12 est toujours là, alors que charger aussi Vulkan fait lire
-        //    le chargeur Vulkan et les pilotes de chaque carte installée.
-        #[cfg(windows)]
-        {
-            if std::env::var_os("WGPU_BACKEND").is_none() {
-                setup.instance_descriptor.backends = wgpu::Backends::DX12;
-            }
-        }
-
-        // 3. Allocateur de mémoire GPU : privilégier la sobriété plutôt que les gros blocs pré-alloués.
+        // 2. Allocateur de mémoire GPU : privilégier la sobriété plutôt que les gros blocs pré-alloués.
         let base = Arc::clone(&setup.device_descriptor);
         setup.device_descriptor = Arc::new(move |adapter| {
             let mut descriptor = base(adapter);

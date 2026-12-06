@@ -127,15 +127,10 @@ impl Inner {
             .filter(|a| windows.iter().any(|w| w.id.0 == u64::from(*a) && !w.minimized))
             .and_then(|a| self.window_geometry(a).ok());
 
-        // Applications tournant en arrière-plan / systray sans fenêtre visible (Discord, Spotify, Steam…).
-        // On retire celles qui ont déjà une fenêtre ouverte (par app_id ou par PID).
         let visible_apps: std::collections::HashSet<&str> =
             windows.iter().filter_map(|w| w.app_id.as_deref()).collect();
-        let visible_pids: std::collections::HashSet<u32> =
-            windows.iter().filter_map(|w| w.pid).collect();
         let background_apps: Vec<String> = self
-            .index
-            .running_background_apps(&visible_pids)
+            .tray_apps()
             .into_iter()
             .filter(|id| !visible_apps.contains(id.as_str()))
             .collect();
@@ -147,6 +142,68 @@ impl Inner {
             background_apps,
         })
     }
+     /// Détecte universellement (Cinnamon, XFCE, KDE, i3…) les applications GUI ayant
+    /// une fenêtre cachée/minimisée dans le serveur X11 mais absente de `_NET_CLIENT_LIST`.
+    /// Détecte universellement (Cinnamon, XFCE, KDE, i3…) les applications GUI ayant
+    /// une fenêtre cachée/minimisée dans le serveur X11 mais absente de `_NET_CLIENT_LIST`.
+    pub(super) fn tray_apps(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let my_pid = std::process::id();
+
+        let Some(root_tree) = self.conn.query_tree(self.root).ok().and_then(|c| c.reply().ok()) else {
+            return out;
+        };
+
+        // Beaucoup de WM reparentent les fenêtres clientes à 1 niveau sous `root`.
+        let mut candidates = root_tree.children;
+        for &w in &candidates.clone() {
+            if let Some(sub) = self.conn.query_tree(w).ok().and_then(|c| c.reply().ok()) {
+                candidates.extend(sub.children);
+            }
+        }
+
+
+        for w in candidates {
+            let Ok(c_pid) = self.get(w, self.atoms._NET_WM_PID, AtomEnum::CARDINAL, 1) else { continue };
+            let Ok(c_class) = self.get(w, AtomEnum::WM_CLASS, AtomEnum::STRING, 256) else { continue };
+            let Ok(c_gtk) = self.get(w, self.atoms._GTK_APPLICATION_ID, self.atoms.UTF8_STRING, 64) else { continue };
+
+            let pid = reply(c_pid).ok().flatten().and_then(|r| words(&r).first().copied());
+            if pid == Some(my_pid) {
+                continue;
+            }
+            let class_raw = reply(c_class)
+                .ok()
+                .flatten()
+                .map(|r| String::from_utf8_lossy(&r.value).into_owned())
+                .unwrap_or_default();
+            let mut parts = class_raw.split('\0').filter(|s| !s.is_empty());
+            let (wm_instance, wm_class) = (parts.next(), parts.next());
+            let gtk_app_id = reply(c_gtk).ok().flatten().and_then(|r| text(&r));
+
+            // Une fenêtre X11 sans WM_CLASS ni _GTK_APPLICATION_ID n'est pas une fenêtre d'application.
+            if wm_class.is_none() && wm_instance.is_none() && gtk_app_id.is_none() {
+                continue;
+            }
+
+            let hints = WindowHints {
+                wm_class,
+                wm_instance,
+                gtk_application_id: gtk_app_id.as_deref(),
+                pid,
+            };
+            if let Some(entry) = self.index.resolve(&hints) {
+                if !entry.no_display && !out.contains(&entry.id) {
+                    out.push(entry.id.clone());
+                }
+            }
+
+        }
+
+        out
+    }
+
+
 
     /// `_NET_WM_ICON` : suite de blocs `[largeur, hauteur, largeur×hauteur pixels ARGB]`.
     /// Choisit la plus petite icône ≥ `min_size`, sinon la plus grande disponible.
