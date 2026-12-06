@@ -306,22 +306,11 @@ impl Inner {
             if unsafe { IsWindowVisible(h).as_bool() } {
                 continue;
             }
-            // Les fenêtres outil (`WS_EX_TOOLWINDOW`) cachées sans `WS_EX_APPWINDOW` sont des
-            // moniteurs de pilotes/services en arrière-plan, pas des applications utilisateur.
             let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
             if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
                 continue;
             }
-            let win_title = title(h);
-
-            if win_title.is_empty()
-                || matches!(win_title.as_str(), "Default IME" | "MSCTFIME UI" | "GDI+ Window (explorer.exe)")
-                || win_title.starts_with("GDI+ Window")
-            {
-                continue;
-            }
             let mut pid = 0u32;
-            // SAFETY : `pid` est valide pour l'écriture.
             unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
             if pid == 0 || pid == self_pid {
                 continue;
@@ -331,11 +320,9 @@ impl Inner {
                 continue;
             }
             let exe_low = exe.to_ascii_lowercase();
-            // Si ce même exécutable a déjà une fenêtre visible, on l'ignore.
             if visible_exes.contains(&exe_low) || !seen_bg_exes.insert(exe_low.clone()) {
                 continue;
             }
-            // Exclure les utilitaires Windows et les sous-processus techniques (helpers, webview, updaters...).
             let stem = Path::new(&exe_low).file_stem().and_then(|s| s.to_str()).unwrap_or("");
             let is_sys_uwp = exe_low.contains("\\windowsapps\\microsoftwindows.")
                 || exe_low.contains("\\windowsapps\\microsoft.ui.")
@@ -351,23 +338,28 @@ impl Inner {
             {
                 continue;
             }
-
             if !exe_has_icon_cached(&exe) {
                 continue;
             }
 
+            // Seulement maintenant (sur un vrai exécutable tiers ayant une icône) on vérifie qu'il a une fenêtre nommée.
+            let win_title = title(h);
+            if win_title.is_empty()
+                || matches!(win_title.as_str(), "Default IME" | "MSCTFIME UI")
+                || win_title.starts_with("GDI+ Window")
+            {
+                continue;
+            }
+
             if let Some(entry) = self.index.resolve_exe(Path::new(&exe)) {
-                // Règle générique : seules les applications disposant d'un vrai raccourci
-                // dans le Menu Démarrer (`.lnk`) peuvent être relancées au clic.
-                let is_start_menu_app = entry.id.ends_with(APP_ID_SUFFIX)
+                let is_start_menu_app = entry.id.to_ascii_lowercase().ends_with(".lnk")
                     || entry.id.eq_ignore_ascii_case("ms-teams.exe");
                 if !visible_apps.contains(&entry.id) && is_start_menu_app {
                     bg_set.insert(entry.id.clone());
                 }
             }
-
-
         }
+
 
 
         let mut background_apps: Vec<String> = bg_set.into_iter().collect();
