@@ -13,7 +13,7 @@ use std::{
 
 use dockcraft_core::{
     Config, DockPosition, HideMode, Language, ThemeMode,
-    config::{ICON_SIZE_RANGE, MAGNIFICATION_RANGE, MAX_RECENT_APPS, OPACITY_RANGE, REVEAL_DELAY_RANGE},
+    config::{ICON_SIZE_RANGE, MAGNIFICATION_RANGE, MAX_RECENT_APPS, OPACITY_RANGE, REVEAL_DELAY_RANGE, RenderBackend},
     ipc::Command,
 };
 use dockcraft_platform::{autostart, ipc_transport, launch};
@@ -290,6 +290,21 @@ fn card(ui: &mut Ui, c: &Colors, add: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// Avertissement en rouge : un triangle tracé au painter, puis le texte. Le caractère « ⚠ » n'existe pas dans les
+/// polices embarquées d'egui (il s'affichait comme un carré) : l'icône ne dépend d'aucun glyphe.
+fn warning(ui: &mut Ui, c: &Colors, text: &str) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
+        let (p, x) = (ui.painter(), rect.center().x);
+        let outline = vec![pos2(x, rect.top() + 1.0), pos2(rect.right() - 0.5, rect.bottom() - 1.5), pos2(rect.left() + 0.5, rect.bottom() - 1.5)];
+        p.add(Shape::convex_polygon(outline, Color32::TRANSPARENT, Stroke::new(1.4, c.danger)));
+        p.line_segment([pos2(x, rect.top() + 5.5), pos2(x, rect.bottom() - 6.0)], Stroke::new(1.4, c.danger));
+        p.circle_filled(pos2(x, rect.bottom() - 4.0), 0.9, c.danger);
+        ui.add(egui::Label::new(RichText::new(text).size(11.5).color(c.danger)).wrap());
+    });
+}
+
 fn section_title(ui: &mut Ui, c: &Colors, text: &str) {
     ui.label(RichText::new(text.to_uppercase()).size(11.0).color(c.dim).strong());
 }
@@ -541,6 +556,17 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
         }
     });
 
+    section_title(ui, c, s.section_render);
+    card(ui, c, |ui| {
+        row(ui, c, s.label_render, Some(s.hint_render), |ui| {
+            segmented(ui, c, &mut cfg.render.backend, &[(RenderBackend::Glow, "Glow"), (RenderBackend::Wgpu, "wgpu")]);
+        });
+        ui.label(RichText::new(s.hint_render_restart).size(11.5).color(c.dim));
+        if cfg.render.backend == RenderBackend::Wgpu {
+            warning(ui, c, s.warn_render_wgpu);
+        }
+    });
+
     section_title(ui, c, s.section_config_file);
     card(ui, c, |ui| {
         ui.add(egui::Label::new(RichText::new(env.config_path.display().to_string()).monospace().size(12.5).color(c.text)).selectable(true));
@@ -559,7 +585,7 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             }
         });
         if let Some(err) = &env.config_error {
-            ui.label(RichText::new(format!("⚠ {err}")).size(11.5).color(c.danger));
+            warning(ui, c, err);
         }
     });
 
@@ -622,11 +648,12 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             }
             if ui.button(s.btn_copy_sysinfo).clicked() {
                 let info = format!(
-                    "DockCraft v{} ({} / {}, backend: {})",
+                    "DockCraft v{} ({} / {}, backend: {}, rendu: {})",
                     env!("CARGO_PKG_VERSION"),
                     std::env::consts::OS,
                     std::env::consts::ARCH,
-                    env.backend
+                    env.backend,
+                    cfg.render.backend.name()
                 );
                 ui.ctx().copy_text(info);
             }

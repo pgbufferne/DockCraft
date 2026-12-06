@@ -2,13 +2,14 @@
 //! envoie la commande JSON-RPC à l'instance en cours (socket Unix local) et affiche la réponse.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, time::{Duration, Instant}};
 
 mod first_run;
+mod renderer;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use dockcraft_core::{Config, ipc::Command};
+use dockcraft_core::{Config, config::RenderBackend, ipc::Command};
 use dockcraft_platform::{AppIndex, create_backend, ipc_transport as transport};
 use dockcraft_ui::RunArgs;
 use tracing_subscriber::EnvFilter;
@@ -43,6 +44,10 @@ struct Cli {
     /// Chemin de config.toml (défaut : ~/.config/dockcraft/config.toml).
     #[arg(long, value_name = "FICHIER")]
     config: Option<PathBuf>,
+    /// Moteur de rendu pour cette exécution : `glow` (léger) ou `wgpu` (dépannage). Sans cette option, celui de
+    /// config.toml est utilisé.
+    #[arg(long, value_name = "MOTEUR")]
+    renderer: Option<String>,
 }
 
 impl Cli {
@@ -95,6 +100,8 @@ fn main() -> Result<()> {
     }
 
     // Mode serveur : le Dock lui-même.
+    let custom_config = cli.config.clone();
+    let forced_renderer = cli.renderer.as_deref().map(renderer::parse).transpose()?;
     let config_path = cli.config.unwrap_or_else(Config::default_path);
     let first_launch = first_run::is_first_run(&config_path);
     let mut config = Config::load_or_default(&config_path).with_context(|| format!("lecture de {}", config_path.display()))?;
@@ -109,8 +116,42 @@ fn main() -> Result<()> {
         }
     }
     let backend = create_backend(index.clone()).context("connexion au serveur d'affichage")?;
-    tracing::info!("backend « {} », configuration {}", backend.name(), config_path.display());
 
-    dockcraft_ui::run(RunArgs { config_path, config, backend, index, socket_path: Some(socket) })?;
-    Ok(())
+    // Moteur de rendu : `--renderer` l'emporte, pour cette exécution seulement ; sinon c'est celui de la configuration.
+    if let Some(forced) = forced_renderer {
+        config.render.backend = forced;
+    } else if config.render.backend == RenderBackend::Glow && renderer::previous_crash(&config_path) == Some(RenderBackend::Glow) {
+        // Le démarrage précédent avec glow n'est jamais arrivé au bout (plantage du pilote OpenGL, par exemple).
+        tracing::warn!("le démarrage précédent avec glow a échoué : passage à wgpu (réglable dans les réglages du Dock)");
+        config.render.backend = RenderBackend::Wgpu;
+        if let Err(e) = config.save_atomic(&config_path) {
+            tracing::warn!("impossible d'enregistrer le choix de wgpu : {e}");
+        }
+    }
+    let renderer_kind = config.render.backend;
+    tracing::info!("backend « {} », rendu {}, configuration {}", backend.name(), renderer_kind.name(), config_path.display());
+
+    // Tant que le Dock n'a pas tenu quelques secondes, un marqueur dit « démarrage en cours » : s'il reste là au
+    // lancement suivant, c'est que le processus est mort pendant son démarrage.
+    let _startup = renderer::StartupGuard::begin(&config_path, renderer_kind);
+
+    // Le moteur de rendu ne se rejoue pas dans le même processus (winit n'accepte qu'une boucle d'événements) : en
+    // cas d'échec de glow au démarrage, on enregistre wgpu puis on relance le Dock.
+    let fallback_config = config.clone();
+    let started = Instant::now();
+    let args = RunArgs { config_path: config_path.clone(), config, backend, index, socket_path: Some(socket) };
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dockcraft_ui::run(args))) {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) if renderer::should_fall_back(forced_renderer, renderer_kind, started.elapsed()) => {
+            tracing::warn!("échec du rendu {} au démarrage ({e}) : nouvel essai avec wgpu", renderer_kind.name());
+            renderer::fall_back_to_wgpu(fallback_config, &config_path, custom_config.as_deref())
+        }
+        Ok(Err(e)) => Err(e.into()),
+        Err(panic) if renderer::should_fall_back(forced_renderer, renderer_kind, started.elapsed()) => {
+            tracing::warn!("panique du rendu {} au démarrage : nouvel essai avec wgpu", renderer_kind.name());
+            drop(panic);
+            renderer::fall_back_to_wgpu(fallback_config, &config_path, custom_config.as_deref())
+        }
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
 }

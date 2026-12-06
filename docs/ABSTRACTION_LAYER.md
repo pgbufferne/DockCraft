@@ -245,4 +245,4 @@ std::process::Command::new("xdg-open")                      // bypasses launch::
 |---------|-------|--------|
 | `x11` (default) | `dockcraft-platform` | `x11` module, Linux. |
 | `wayland` | `dockcraft-platform` | `wayland` module (stub). |
-| `wgpu` (default) / `glow` | `dockcraft-ui` | Renderer for `eframe`. |
+| `wgpu` + `glow` (both on by default) | `dockcraft-ui` | Renderers for `eframe`. The one used at run time is `render.backend` in `config.toml` (default `glow`, much lighter; `--renderer glow\|wgpu` overrides it for one run). If glow fails at startup (error, panic or a start that never completes), the `dockcraft` binary records `wgpu` in `config.toml` and relaunches (`renderer.rs`). |

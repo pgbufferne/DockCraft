@@ -84,7 +84,6 @@ impl Inner {
         let (wm_instance, wm_class) = (parts.next().map(String::from), parts.next().map(String::from));
         let gtk_app_id = text(&r_gtk);
         let pid = words(&r_pid).first().copied();
-        // Les fenêtres de DockCraft lui-même (lanceur, menus) n'ont pas leur place dans le Dock.
         // Les fenêtres de DockCraft lui-même (lanceur, menus, piles) sont ignorées,
         // sauf la fenêtre des préférences (`dockcraft-prefs`) pour qu'on puisse la retrouver.
         if pid == Some(std::process::id()) {
@@ -129,12 +128,14 @@ impl Inner {
             .and_then(|a| self.window_geometry(a).ok());
 
         // Applications tournant en arrière-plan / systray sans fenêtre visible (Discord, Spotify, Steam…).
-        // On retire celles qui ont déjà une fenêtre ouverte : le point « running » serait redondant.
+        // On retire celles qui ont déjà une fenêtre ouverte (par app_id ou par PID).
         let visible_apps: std::collections::HashSet<&str> =
             windows.iter().filter_map(|w| w.app_id.as_deref()).collect();
+        let visible_pids: std::collections::HashSet<u32> =
+            windows.iter().filter_map(|w| w.pid).collect();
         let background_apps: Vec<String> = self
             .index
-            .running_background_apps()
+            .running_background_apps(&visible_pids)
             .into_iter()
             .filter(|id| !visible_apps.contains(id.as_str()))
             .collect();

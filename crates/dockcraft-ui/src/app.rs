@@ -1584,20 +1584,6 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
     let mon = select_monitor(&screen, args.config.dock.monitor_index).rect;
     let r = window_rect(args.config.dock.position, &m, mon, 1.0);
 
-    let viewport = egui::ViewportBuilder::default()
-        .with_title("DockCraft")
-        .with_app_id("dockcraft")
-        .with_decorations(false)
-        .with_transparent(true)
-        // Redimensionnable : `false` ferait poser des indications de taille min = max au WM, qui refuserait
-        // ensuite tout changement (taille d'icône, bascule bas → gauche…) demandé par `place_window`.
-        .with_resizable(true)
-        .with_taskbar(false)
-        .with_always_on_top()
-        .with_window_type(egui::X11WindowType::Dock)
-        .with_inner_size([r.w as f32, r.h as f32])
-        .with_position([r.x as f32, r.y as f32]);
-    let options = eframe::NativeOptions { viewport, renderer: renderer(&args.config), ..Default::default() };
     let app_icon = image::load_from_memory(include_bytes!("../../../assets/dockcraft.png"))
         .ok()
         .map(|img| {
@@ -1622,7 +1608,14 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
     if let Some(icon) = app_icon {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
     }
-    let options = eframe::NativeOptions { viewport, renderer: renderer(&args.config), ..Default::default() };
+    let options = eframe::NativeOptions {
+        viewport,
+        renderer: renderer(&args.config),
+        // wgpu n'est que le moteur de secours (glow est le défaut) : on le fait peser le moins possible.
+        #[cfg(feature = "wgpu")]
+        wgpu_options: crate::wgpu_light::configuration(),
+        ..Default::default()
+    };
 
     eframe::run_native("DockCraft", options, Box::new(move |cc| Ok(Box::new(DockApp::new(cc, args)?)))).map_err(|e| UiError::Gui(e.to_string()))
 }

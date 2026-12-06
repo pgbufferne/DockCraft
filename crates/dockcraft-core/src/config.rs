@@ -260,9 +260,30 @@ pub enum StackDisplay {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RenderBackend {
+    /// Plus lourd en mémoire (compter plusieurs fois celle de `Glow` sous Windows) mais indépendant du pilote
+    /// OpenGL : c'est le repli quand `Glow` ne démarre pas.
     Wgpu,
+    /// Léger : c'est le moteur par défaut d'un Dock qui se veut économe.
     #[default]
     Glow,
+}
+
+impl RenderBackend {
+    /// Nom tel qu'écrit dans `config.toml` et accepté par `--renderer`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wgpu => "wgpu",
+            Self::Glow => "glow",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "wgpu" => Some(Self::Wgpu),
+            "glow" => Some(Self::Glow),
+            _ => None,
+        }
+    }
 }
 
 // ───────────────────────────── plages valides ─────────────────────────────
@@ -699,6 +720,18 @@ mod tests {
         assert_eq!((d.icon_size, d.magnification_enabled, d.magnification_scale, d.theme, d.opacity), (48.0, true, 1.6, ThemeMode::Auto, 0.85));
         assert_eq!((d.show_active_dots, d.show_badges, d.position, d.monitor_index, d.hide_mode, d.reveal_delay_ms), (true, true, DockPosition::Bottom, 0, HideMode::AlwaysVisible, 150));
         assert_eq!((d.show_recent_apps, d.minimize_to_app_icon, d.hover_window_preview, d.strict_zones), (true, false, HoverPreviewMode::Off, true));
+    }
+
+    #[test]
+    fn glow_is_the_default_renderer_and_names_roundtrip() {
+        assert_eq!(Config::default().render.backend, RenderBackend::Glow);
+        for backend in [RenderBackend::Glow, RenderBackend::Wgpu] {
+            assert_eq!(RenderBackend::from_name(backend.name()), Some(backend));
+            let toml = format!("[render]\nbackend = \"{}\"\n", backend.name());
+            assert_eq!(Config::parse(&toml).unwrap().render.backend, backend, "le nom écrit dans le fichier est celui de `name()`");
+        }
+        assert_eq!(RenderBackend::from_name(" WGPU "), Some(RenderBackend::Wgpu));
+        assert_eq!(RenderBackend::from_name("vulkan"), None);
     }
 
     #[test]

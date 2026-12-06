@@ -124,6 +124,24 @@ impl DesktopEntry {
         if get(main, "Type") != Some("Application") || flag(main, "Hidden") {
             return None;
         }
+        // Respecte OnlyShowIn / NotShowIn selon $XDG_CURRENT_DESKTOP (ex. OnlyShowIn=KDE; sous Cinnamon).
+        let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .split(':')
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+            .collect();
+        if !desktops.is_empty() {
+            let only = list(get(main, "OnlyShowIn"));
+            if !only.is_empty() && !only.iter().any(|d| desktops.contains(&d.to_ascii_lowercase())) {
+                return None;
+            }
+            let not = list(get(main, "NotShowIn"));
+            if not.iter().any(|d| desktops.contains(&d.to_ascii_lowercase())) {
+                return None;
+            }
+        }
+
         let actions = list(get(main, "Actions"))
             .into_iter()
             .filter_map(|aid| {
@@ -514,7 +532,7 @@ impl DesktopIndex {
         classes.into_iter().find_map(|c| pick(&inner.by_name, c))
     }
         /// Détecte les applications installées (`!no_display`) tournant actuellement pour l'utilisateur courant.
-    pub fn running_background_apps(&self) -> Vec<String> {
+    pub fn running_background_apps(&self, visible_pids: &HashSet<u32>) -> Vec<String> {
         let Ok(inner) = self.inner.read() else { return Vec::new() };
         let my_uid = std::fs::metadata("/proc/self").map(|m| {
             use std::os::unix::fs::MetadataExt;
@@ -527,9 +545,10 @@ impl DesktopIndex {
             let name = entry.file_name();
             let Some(pid_str) = name.to_str() else { continue };
             let Ok(pid) = pid_str.parse::<u32>() else { continue };
-            if pid == std::process::id() {
+            if pid == std::process::id() || visible_pids.contains(&pid) {
                 continue;
             }
+
             if let Ok(meta) = entry.metadata() {
                 use std::os::unix::fs::MetadataExt;
                 if meta.uid() != my_uid {
@@ -575,8 +594,17 @@ impl Inner {
             self.by_wm_class.entry(c.to_lowercase()).or_insert(i);
         }
         if let Some(k) = exec_key(&e.exec) {
-            self.by_exec.entry(k).or_insert(i);
+            match self.by_exec.entry(k) {
+                std::collections::hash_map::Entry::Vacant(v) => { v.insert(i); }
+                std::collections::hash_map::Entry::Occupied(mut o) => {
+                    if self.entries[*o.get()].no_display && !e.no_display {
+                        o.insert(i);
+                    }
+                }
+            }
         }
+
+
         self.by_name.entry(e.name.to_lowercase()).or_insert(i);
         self.entries.push(Arc::new(e));
     }

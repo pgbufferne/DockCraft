@@ -86,6 +86,12 @@ pub struct Strings {
     pub label_autostart: &'static str,
     pub hint_autostart: &'static str,
 
+    pub section_render: &'static str,
+    pub label_render: &'static str,
+    pub hint_render: &'static str,
+    pub hint_render_restart: &'static str,
+    pub warn_render_wgpu: &'static str,
+
 
     pub section_edge: &'static str,
     pub section_monitor: &'static str,
@@ -238,6 +244,12 @@ pub const FR: Strings = Strings {
     label_autostart: "Lancer DockCraft au démarrage",
     hint_autostart: "Démarre automatiquement le Dock à l'ouverture de votre session",
 
+    section_render: "Moteur de rendu",
+    label_render: "Moteur graphique",
+    hint_render: "Glow est léger et recommandé ; wgpu est la solution de secours",
+    hint_render_restart: "Pris en compte au prochain démarrage du Dock.",
+    warn_render_wgpu: "wgpu consomme nettement plus de mémoire. À réserver aux cas où glow pose problème (affichage noir ou absent).",
+
     section_edge: "Bord de l'écran",
     section_monitor: "Écran",
     label_monitor: "Moniteur",
@@ -356,6 +368,12 @@ pub const EN: Strings = Strings {
     section_startup: "Startup",
     label_autostart: "Launch DockCraft at login",
     hint_autostart: "Automatically start the Dock when you log in",
+
+    section_render: "Rendering engine",
+    label_render: "Graphics engine",
+    hint_render: "Glow is light and recommended; wgpu is the fallback",
+    hint_render_restart: "Takes effect the next time the Dock starts.",
+    warn_render_wgpu: "wgpu uses much more memory. Use it only if glow causes problems (black or missing display).",
 
     section_icons: "Icons",
     label_icon_size: "Icon size",
