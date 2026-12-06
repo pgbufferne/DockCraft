@@ -5,7 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-authors = ["Pierre-Gilles Bufferne"]
+authors = ["Pierre-Guillaume Bufferne"]
 
 
 [lints]
@@ -30,8 +30,8 @@ tracing-subscriber.workspace = true
 winres = "0.1"
 
 [package.metadata.deb]
-maintainer = "Pierre-Gilles Bufferne"
-copyright = "2026, Pierre-Gilles Bufferne"
+maintainer = "Pierre-Guillaume Bufferne"
+copyright = "2026, Pierre-Guillaume Bufferne"
 license-file = ["../../LICENSE", "0"]
 extended-description = "A lightweight, high-performance macOS-style dock for Linux and Windows."
 section = "utils"

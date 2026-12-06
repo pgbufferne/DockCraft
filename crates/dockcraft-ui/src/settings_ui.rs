@@ -636,7 +636,7 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
         ui.label(RichText::new(s.about_desc).size(12.0).color(c.dim));
         divider(ui, c);
         row(ui, c, s.label_author, None, |ui| {
-            ui.label(RichText::new("Pierre-Gilles Bufferne").size(13.0).color(c.text));
+            ui.label(RichText::new("Pierre-Guillaume Bufferne").size(13.0).color(c.text));
         });
         divider(ui, c);
         ui.horizontal(|ui| {

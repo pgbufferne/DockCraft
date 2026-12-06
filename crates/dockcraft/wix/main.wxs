@@ -12,7 +12,7 @@
         Id='*'
         Name='DockCraft'
         UpgradeCode='99BE26A0-6EA5-4CE5-A92C-663F40EF4C58'
-        Manufacturer='Pierre-Gilles Bufferne'
+        Manufacturer='Pierre-Guillaume Bufferne'
         Language='1033'
         Codepage='1252'
         Version='$(var.Version)'>
@@ -20,7 +20,7 @@
         <Package Id='*'
             Keywords='Installer'
             Description='DockCraft : Dock de bureau en Rust pur (binaire + CLI).'
-            Manufacturer='Pierre-Gilles Bufferne'
+            Manufacturer='Pierre-Guillaume Bufferne'
             InstallerVersion='450'
             Languages='1033'
             Compressed='yes'
