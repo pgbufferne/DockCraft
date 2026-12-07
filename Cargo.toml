@@ -45,6 +45,7 @@ windows                  = { version = "=0.62.2", features = [   # Phase 3
     "Win32_Graphics_Gdi",            # moniteurs, GetDIBits (icônes)
     "Win32_Graphics_Dwm",            # DWMWA_CLOAKED (fenêtres fantômes)
     "Win32_System_Threading",        # PID, nom du processus
+    "Win32_System_Console",          # AttachConsole : sortie de la CLI (`dockcraft --state`) dans le terminal
     "Win32_System_Com",              # IShellLink (raccourcis .lnk)
     "Win32_System_Pipes",            # IPC : named pipe
     "Win32_System_Registry",         # requis par SHELLEXECUTEINFOW / ShellExecuteExW

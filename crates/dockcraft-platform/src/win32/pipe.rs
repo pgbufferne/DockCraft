@@ -10,7 +10,6 @@
 //!   d'un autre utilisateur (équivalent du `0600` du socket Unix).
 
 use std::{
-    ffi::c_void,
     fs::{File, OpenOptions},
     io::{self, BufRead, BufReader, Write},
     os::windows::{
@@ -86,7 +85,7 @@ fn wide(path: &Path) -> Vec<u16> {
 
 /// Crée une instance (une connexion cliente possible) du pipe.
 fn create_instance(name: &[u16], sd: &SecurityDescriptor, first: bool) -> io::Result<File> {
-    let attributes = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0.0 as *mut c_void, ..Default::default() };
+    let attributes = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0.0, ..Default::default() };
     let open_mode = if first { PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE } else { PIPE_ACCESS_DUPLEX };
     // SAFETY : `name` est terminé par un NUL et vit pendant l'appel ; `attributes` aussi.
     let handle = unsafe {

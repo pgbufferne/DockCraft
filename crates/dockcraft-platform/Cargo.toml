@@ -21,10 +21,11 @@ dockcraft-core.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 serde_json.workspace = true
-image.workspace = true
 
 
+# Décodage des icônes de thèmes (PNG / SVG) : propre à Linux ; Windows passe par les icônes du Shell.
 [target.'cfg(unix)'.dependencies]
+image.workspace = true
 freedesktop-icons.workspace = true
 resvg.workspace = true
 

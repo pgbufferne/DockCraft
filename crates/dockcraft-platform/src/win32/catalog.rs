@@ -63,7 +63,7 @@ pub struct AppEntry {
 
 /// Dossiers du menu Démarrer : utilisateur d'abord (il masque le dossier commun en cas de doublon).
 pub fn start_menu_dirs() -> Vec<PathBuf> {
-    ["APPDATA", "ProgramData"].iter().filter_map(|v| std::env::var_os(v)).map(|base| PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs")).collect()
+    ["APPDATA", "ProgramData"].iter().filter_map(std::env::var_os).map(|base| PathBuf::from(base).join(r"Microsoft\Windows\Start Menu\Programs")).collect()
 }
 
 /// Clé de recherche d'un identifiant : minuscules, sans suffixe `.lnk` / `.desktop` / `.exe`.
@@ -345,23 +345,6 @@ impl MainCategory {
             Self::Other => "Autres",
         }
     }
-
-    fn from_tag(tag: &str) -> Option<Self> {
-        Some(match tag {
-            "Development" => Self::Development,
-            "Network" => Self::Internet,
-            "AudioVideo" | "Audio" | "Video" => Self::Multimedia,
-            "Graphics" => Self::Graphics,
-            "Office" => Self::Office,
-            "Education" => Self::Education,
-            "Game" => Self::Games,
-            "Science" => Self::Science,
-            "System" => Self::System,
-            "Settings" => Self::Settings,
-            "Utility" => Self::Utilities,
-            _ => return None,
-        })
-    }
 }
 
 impl AppEntry {
@@ -499,11 +482,10 @@ impl WindowsCatalog {
         }
         static MISSING: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
         let missing = MISSING.get_or_init(Default::default);
-        if let Ok(m) = missing.lock() {
-            if m.get(aumid).is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
+        if let Ok(m) = missing.lock()
+            && m.get(aumid).is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
                 return None;
             }
-        }
         let Some(name) = uwp_display_name(aumid) else {
             if let Ok(mut m) = missing.lock() {
                 m.insert(aumid.to_owned(), Instant::now());

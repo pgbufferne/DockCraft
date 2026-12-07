@@ -117,11 +117,10 @@ fn cached_verdict(key: &str, compute: impl FnOnce() -> bool) -> bool {
     const NEGATIVE_TTL: Duration = Duration::from_secs(30);
     let cache = CACHE.get_or_init(Default::default);
     let hit = lock(cache).get(key).copied();
-    if let Some((verdict, at)) = hit {
-        if verdict || at.elapsed() < NEGATIVE_TTL {
+    if let Some((verdict, at)) = hit
+        && (verdict || at.elapsed() < NEGATIVE_TTL) {
             return verdict;
         }
-    }
     let verdict = compute();
     lock(cache).insert(key.to_owned(), (verdict, Instant::now()));
     verdict
@@ -154,7 +153,7 @@ fn has_own_icon(h: HWND, exe: Option<&str>) -> bool {
     }
     // 3. Icône embarquée dans l'exécutable (verdict en cache), sauf pour les hôtes de console.
     let stem = Path::new(&low).file_stem().and_then(|s| s.to_str()).unwrap_or("");
-    if !CONSOLE_HOSTS.iter().any(|host| *host == stem) && exe_has_icon_cached(exe) {
+    if !CONSOLE_HOSTS.contains(&stem) && exe_has_icon_cached(exe) {
         return true;
     }
     // 4. Dernier recours : l'application (ou la console) pose elle-même une icône sur sa fenêtre.
@@ -290,11 +289,10 @@ impl Inner {
             windows.iter().filter_map(|w| w.app_id.clone()).collect();
         let mut visible_exes: std::collections::HashSet<String> = std::collections::HashSet::new();
         for w in &windows {
-            if let Some(pid) = w.pid {
-                if let Some(exe) = process_exe(pid) {
+            if let Some(pid) = w.pid
+                && let Some(exe) = process_exe(pid) {
                     visible_exes.insert(exe.to_ascii_lowercase());
                 }
-            }
         }
 
         let mut bg_set = std::collections::HashSet::new();

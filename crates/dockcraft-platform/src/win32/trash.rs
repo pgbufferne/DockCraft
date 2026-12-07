@@ -16,8 +16,7 @@ const SHERB_NOSOUND: u32 = 0x0000_0004;
 
 /// Nombre d'éléments, tous lecteurs confondus.
 fn item_count() -> windows::core::Result<i64> {
-    let mut info = SHQUERYRBINFO::default();
-    info.cbSize = size_of::<SHQUERYRBINFO>() as u32;
+    let mut info = SHQUERYRBINFO { cbSize: size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
     // SAFETY : `info` est valide pour l'écriture et `cbSize` est renseigné ; racine nulle = tous les lecteurs.
     unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut info)? };
     // Structure `packed(1)` : lecture par copie, jamais par référence.

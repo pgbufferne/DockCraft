@@ -93,6 +93,11 @@ fn instance_running(socket: &Path) -> bool {
 }
 
 fn main() -> Result<()> {
+    // Sous Windows, l'exécutable n'a pas de console : avec des arguments (`--state`, `--help`…), on se rattache à celle du terminal.
+    #[cfg(windows)]
+    if std::env::args_os().len() > 1 {
+        dockcraft_platform::attach_parent_console();
+    }
     tracing_subscriber::fmt().with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("dockcraft=info,warn"))).init();
     let cli = Cli::parse();
     let socket = transport::default_socket_path();

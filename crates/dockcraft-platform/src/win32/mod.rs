@@ -22,6 +22,7 @@
 
 mod appbar;
 mod catalog;
+pub mod console;
 mod events;
 mod icons;
 mod input;
@@ -337,8 +338,8 @@ impl DesktopBackend for WindowsBackend {
                     fn GetModuleHandleA(lp_module_name: *const u8) -> *mut std::ffi::c_void;
                     fn GetProcAddress(h_module: *mut std::ffi::c_void, lp_proc_name: *const u8) -> *mut std::ffi::c_void;
                 }
-                let user32 = GetModuleHandleA(b"user32.dll\0".as_ptr());
-                let proc = if user32.is_null() { std::ptr::null_mut() } else { GetProcAddress(user32, b"EndTask\0".as_ptr()) };
+                let user32 = GetModuleHandleA(c"user32.dll".as_ptr().cast());
+                let proc = if user32.is_null() { std::ptr::null_mut() } else { GetProcAddress(user32, c"EndTask".as_ptr().cast()) };
                 if proc.is_null() {
                     return Err(BackendError::Protocol("EndTask introuvable".into()));
                 }

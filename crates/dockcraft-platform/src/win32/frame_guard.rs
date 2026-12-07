@@ -39,12 +39,11 @@ unsafe extern "system" fn dock_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARA
         } else {
             None
         };
-        if let Some(w) = wanted {
-            if w != ss.styleNew {
+        if let Some(w) = wanted
+            && w != ss.styleNew {
                 tracing::debug!("WM_STYLECHANGING {}: {:#x} corrigé en {:#x}", if kind == GWL_STYLE.0 { "(style) " } else { "(style étendu) " }, ss.styleNew, w);
                 ss.styleNew = w;
             }
-        }
     }
     match msg {
         // Aucune zone non cliente : la zone cliente est toute la fenêtre.

@@ -81,15 +81,14 @@ fn hwnd_aumid(h: HWND) -> Option<String> {
         unsafe extern "system" fn enum_child(child: HWND, lparam: LPARAM) -> BOOL {
             let out = unsafe { &mut *(lparam.0 as *mut Option<String>) };
             let store: Option<IPropertyStore> = unsafe { SHGetPropertyStoreForWindow(child).ok() };
-            if let Some(st) = store {
-                if let Ok(prop) = unsafe { st.GetValue(&PKEY_APPUSERMODEL_ID) } {
+            if let Some(st) = store
+                && let Ok(prop) = unsafe { st.GetValue(&PKEY_APPUSERMODEL_ID) } {
                     let s = prop.to_string().trim_matches('\0').trim().to_owned();
                     if !s.is_empty() {
                         *out = Some(s);
                         return BOOL(0);
                     }
                 }
-            }
             BOOL(1)
         }
         let _ = unsafe { EnumChildWindows(Some(h), Some(enum_child), LPARAM(&mut aumid as *mut Option<String> as isize)) };
@@ -192,24 +191,26 @@ fn icon_handle(h: HWND) -> Option<HICON> {
     let ask = |kind: usize| -> Option<HICON> {
         let mut res = 0usize;
         let r = unsafe { SendMessageTimeoutW(h, WM_GETICON, WPARAM(kind), LPARAM(0), SMTO_ABORTIFHUNG, 50, Some(&mut res)) };
-        (r.0 != 0 && res != 0).then(|| HICON(res as *mut c_void))
+        (r.0 != 0 && res != 0).then_some(HICON(res as *mut c_void))
     };
     let class = |index| {
         let v = unsafe { GetClassLongPtrW(h, index) };
-        (v != 0).then(|| HICON(v as *mut c_void))
+        (v != 0).then_some(HICON(v as *mut c_void))
     };
     ask(ICON_BIG).or_else(|| ask(ICON_SMALL2)).or_else(|| class(GCLP_HICON)).or_else(|| class(GCLP_HICONSM))
 }
 
 fn read_bits(hdc: HDC, bmp: HBITMAP, w: i32, h: i32) -> Option<Vec<u32>> {
-    let mut bmi = BITMAPINFO::default();
-    bmi.bmiHeader = BITMAPINFOHEADER {
-        biSize: size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: w,
-        biHeight: -h,
-        biPlanes: 1,
-        biBitCount: 32,
-        biCompression: BI_RGB.0,
+    let mut bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut buf = vec![0u32; (w * h) as usize];
@@ -349,10 +350,9 @@ pub(super) fn window_icon(h: HWND, _min_size: u32) -> Option<IconImage> {
     if let Some(uwp_img) = uwp_pid_aumid_icon(h) {
     return Some(uwp_img);
     }
-    if let Some(hicon) = icon_handle(h) {
-    if let Some(img) = hicon_to_image(hicon) {
+    if let Some(hicon) = icon_handle(h)
+    && let Some(img) = hicon_to_image(hicon) {
     return Some(img);
-    }
     }
     None
 }

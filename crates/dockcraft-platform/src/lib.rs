@@ -30,6 +30,9 @@ pub use backend::*;
 pub use dockcraft_core::ipc::transport as ipc_transport;
 #[cfg(windows)]
 pub use win32::pipe as ipc_transport;
+/// Rattache le processus à la console du terminal qui l'a lancé (sortie de la CLI sous Windows).
+#[cfg(windows)]
+pub use win32::console::attach_parent_console;
 
 #[cfg(unix)]
 pub use desktop_entry::{DesktopEntry, DesktopIndex, WindowHints};
