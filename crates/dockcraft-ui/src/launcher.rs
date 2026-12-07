@@ -64,6 +64,8 @@ impl Launcher {
     }
 
     /// Dessine la fenêtre (à appeler à chaque image tant qu'elle doit rester ouverte).
+    // Fonction de dessin appelée à chaque image : ses paramètres sont tous nécessaires et indépendants.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -208,11 +210,10 @@ impl Launcher {
                         });
                     }
                     });
-                    if enter {
-                        if let Some(e) = list.get(self.selected) {
+                    if enter
+                        && let Some(e) = list.get(self.selected) {
                             outcome = Outcome::Launch(Arc::clone(e));
                         }
-                    }
                 });
             });
 

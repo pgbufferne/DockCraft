@@ -542,10 +542,7 @@ fn win(id: u64, app: Option<&str>, minimized: bool) -> WindowInfo {
 WindowInfo { id: WindowId(id), app_id: app.map(normalize_app_id), wm_class: app.map(|a| a.trim_end_matches(".desktop").to_string()), minimized, ..Default::default() }
 }
 fn cfg() -> Config {
-let mut c = Config::default();
-c.pinned = vec!["firefox".into(), "ghost".into()];
-c.stacks.clear();
-c
+Config { pinned: vec!["firefox".into(), "ghost".into()], stacks: Vec::new(), ..Config::default() }
 }
 #[test]
 fn zones_are_split_and_trash_is_last() {

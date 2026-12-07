@@ -88,23 +88,64 @@ impl Language {
         }
     }
 
+    /// Langue du système, d'après les variables d'environnement POSIX (`LC_ALL` > `LC_MESSAGES` > `LANG`, comme gettext).
     #[cfg(target_os = "linux")]
     fn detect_system() -> ResolvedLang {
-        use std::env;
-        for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-            if let Ok(val) = env::var(var) {
-                if val.to_lowercase().contains("fr") || val.to_lowercase().contains("fr_FR") || val.to_lowercase().contains("frca") {
-                    return ResolvedLang::Fr;
-                }
-            }
-        }
-        ResolvedLang::En
+        lang_from_posix_env(|name| std::env::var(name).ok())
     }
 
+    /// Langue du système, d'après les paramètres régionaux de l'utilisateur (Registre Windows), lus une seule fois.
     #[cfg(target_os = "windows")]
     fn detect_system() -> ResolvedLang {
-        ResolvedLang::En
+        use std::{os::windows::process::CommandExt, process::Command, sync::OnceLock};
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        static DETECTED: OnceLock<ResolvedLang> = OnceLock::new();
+        *DETECTED.get_or_init(|| {
+            Command::new("reg")
+                .args(["query", r"HKCU\Control Panel\International", "/v", "LocaleName"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()
+                .and_then(|out| locale_from_reg_output(&String::from_utf8_lossy(&out.stdout)))
+                .and_then(|tag| lang_from_locale_tag(&tag))
+                .unwrap_or(ResolvedLang::En)
+        })
     }
+}
+
+/// `fr_FR.UTF-8`, `fr-CA`, `fr@euro`, `fr` → `Fr` ; `en_US.UTF-8` → `En` ; autre langue ou `C` / `POSIX` → `None`.
+/// Seule la sous-étiquette de langue compte : « fur_IT » (frioulan) ou « frp » ne sont pas du français.
+#[cfg_attr(not(any(target_os = "linux", target_os = "windows", test)), allow(dead_code))]
+fn lang_from_locale_tag(tag: &str) -> Option<ResolvedLang> {
+    let language = tag.trim().split(['.', '@', '_', '-']).next()?.to_ascii_lowercase();
+    match language.as_str() {
+        "fr" => Some(ResolvedLang::Fr),
+        "en" => Some(ResolvedLang::En),
+        _ => None,
+    }
+}
+
+/// Résolution POSIX : le premier de `LC_ALL`, `LC_MESSAGES`, `LANG` qui est défini et non vide fait foi (un `LC_ALL=en_US`
+/// l'emporte donc sur `LANG=fr_FR`). `LANGUAGE` (liste séparée par « : », propre à gettext) passe avant, sauf locale `C`.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn lang_from_posix_env(var: impl Fn(&str) -> Option<String>) -> ResolvedLang {
+    let get = |name: &str| var(name).filter(|v| !v.trim().is_empty());
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| get(name));
+    if locale.as_deref().is_some_and(|l| matches!(l.trim(), "C" | "POSIX")) {
+        return ResolvedLang::En;
+    }
+    if let Some(list) = get("LANGUAGE")
+        && let Some(lang) = list.split(':').find_map(lang_from_locale_tag)
+    {
+        return lang;
+    }
+    locale.and_then(|l| lang_from_locale_tag(&l)).unwrap_or(ResolvedLang::En)
+}
+
+/// Extrait la valeur de `reg query … /v LocaleName` (`    LocaleName    REG_SZ    fr-FR`).
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn locale_from_reg_output(output: &str) -> Option<String> {
+    output.lines().find(|l| l.contains("LocaleName") && l.contains("REG_SZ")).and_then(|l| l.split_whitespace().last()).map(str::to_owned)
 }
 
 impl DockPosition {
@@ -728,12 +769,46 @@ mod tests {
     }
 
     #[test]
+    fn locale_tags_are_matched_on_the_language_subtag_only() {
+        for fr in ["fr", "fr_FR", "fr_FR.UTF-8", "fr_CA.utf8", "fr-CA", "fr@euro", "FR_fr"] {
+            assert_eq!(lang_from_locale_tag(fr), Some(ResolvedLang::Fr), "{fr}");
+        }
+        assert_eq!(lang_from_locale_tag("en_US.UTF-8"), Some(ResolvedLang::En));
+        for other in ["fur_IT", "frp", "de_DE", "C", "POSIX", ""] {
+            assert_eq!(lang_from_locale_tag(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn posix_precedence_is_lc_all_then_lc_messages_then_lang() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned());
+        // Régression : LC_ALL=en_US doit l'emporter sur LANG=fr_FR (l'ancienne boucle prenait le premier « fr » trouvé).
+        assert_eq!(lang_from_posix_env(env(&[("LC_ALL", "en_US.UTF-8"), ("LANG", "fr_FR.UTF-8")])), ResolvedLang::En);
+        assert_eq!(lang_from_posix_env(env(&[("LANG", "fr_FR.UTF-8")])), ResolvedLang::Fr);
+        assert_eq!(lang_from_posix_env(env(&[("LC_ALL", ""), ("LANG", "fr_FR.UTF-8")])), ResolvedLang::Fr, "variable vide = non définie");
+        assert_eq!(lang_from_posix_env(env(&[("LC_MESSAGES", "fr_FR"), ("LANG", "en_US")])), ResolvedLang::Fr);
+        assert_eq!(lang_from_posix_env(env(&[("LANG", "de_DE.UTF-8")])), ResolvedLang::En, "langue non traduite : anglais");
+        assert_eq!(lang_from_posix_env(env(&[])), ResolvedLang::En);
+        // GNU : LANGUAGE (liste) passe avant la locale, sauf en locale C.
+        assert_eq!(lang_from_posix_env(env(&[("LANGUAGE", "de:fr"), ("LANG", "en_US.UTF-8")])), ResolvedLang::Fr);
+        assert_eq!(lang_from_posix_env(env(&[("LANGUAGE", "fr"), ("LC_ALL", "C")])), ResolvedLang::En);
+    }
+
+    #[test]
+    fn the_windows_locale_is_read_from_reg_output() {
+        let out = "\r\nHKEY_CURRENT_USER\\Control Panel\\International\r\n    LocaleName    REG_SZ    fr-FR\r\n\r\n";
+        assert_eq!(locale_from_reg_output(out).as_deref(), Some("fr-FR"));
+        assert_eq!(locale_from_reg_output("ERREUR : valeur introuvable"), None);
+    }
+
+    #[test]
     fn the_example_file_documents_the_real_defaults() {
         // `config/config.example.toml` annonce « valeurs par défaut ci-dessous » : il ne doit pas dériver du code.
         let example = Config::parse(include_str!("../../../config/config.example.toml")).expect("l'exemple doit rester valide");
         let d = Config::default();
         assert_eq!(example.dock, d.dock, "section [dock] de l'exemple ≠ valeurs par défaut");
         assert_eq!(example.render, d.render, "section [render] de l'exemple ≠ valeurs par défaut");
+        assert_eq!(example.stacks, d.stacks, "pile d'exemple ≠ pile par défaut");
     }
 
     #[test]
@@ -761,15 +836,15 @@ mod tests {
         let home = Path::new("/home/p-g");
         let tmp = std::env::temp_dir(); // existe : sert de dossier « Téléchargements »
         let known = |name: &str| (name == "DOWNLOADS").then(|| tmp.clone());
-        assert_eq!(expand_with("~", home, &known), home);
-        assert_eq!(expand_with("~/a/b", home, &known), home.join("a/b"));
-        assert_eq!(expand_with(r"~\a\b", home, &known), home.join("a/b"), "séparateur Windows accepté");
-        assert_eq!(expand_with("~user/x", home, &known), PathBuf::from("~user/x"), "pas le dossier personnel");
-        assert_eq!(expand_with("$DOWNLOADS", home, &known), tmp);
-        assert_eq!(expand_with("$downloads/sub", home, &known), tmp.join("sub"), "nom insensible à la casse");
-        assert_eq!(expand_with("$DOCUMENTS", home, &known), home, "dossier connu absent de la machine : le dossier personnel");
-        assert_eq!(expand_with("$DOWNLOADSX", home, &known), PathBuf::from("$DOWNLOADSX"), "variable inconnue : laissée telle quelle");
-        assert_eq!(expand_with("/mnt/data", home, &known), PathBuf::from("/mnt/data"));
+        assert_eq!(expand_with("~", home, known), home);
+        assert_eq!(expand_with("~/a/b", home, known), home.join("a/b"));
+        assert_eq!(expand_with(r"~\a\b", home, known), home.join("a/b"), "séparateur Windows accepté");
+        assert_eq!(expand_with("~user/x", home, known), PathBuf::from("~user/x"), "pas le dossier personnel");
+        assert_eq!(expand_with("$DOWNLOADS", home, known), tmp);
+        assert_eq!(expand_with("$downloads/sub", home, known), tmp.join("sub"), "nom insensible à la casse");
+        assert_eq!(expand_with("$DOCUMENTS", home, known), home, "dossier connu absent de la machine : le dossier personnel");
+        assert_eq!(expand_with("$DOWNLOADSX", home, known), PathBuf::from("$DOWNLOADSX"), "variable inconnue : laissée telle quelle");
+        assert_eq!(expand_with("/mnt/data", home, known), PathBuf::from("/mnt/data"));
     }
 
     #[test]
@@ -824,9 +899,7 @@ mod tests {
 
     #[test]
     fn reset_keeps_pins_and_stacks() {
-        let mut c = Config::default();
-        c.pinned = vec!["a.desktop".into()];
-        c.dock.icon_size = 90.0;
+        let mut c = Config { pinned: vec!["a.desktop".into()], dock: DockConfig { icon_size: 90.0, ..DockConfig::default() }, ..Config::default() };
         c.reset_settings();
         assert_eq!((c.pinned.clone(), c.dock.icon_size), (vec!["a.desktop".to_string()], 48.0));
     }

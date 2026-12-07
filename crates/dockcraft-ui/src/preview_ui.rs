@@ -32,7 +32,6 @@ pub struct WindowPreviewPopup {
     pub anchor: Pos2,
     pub edge: DockPosition,
     pub monitor: Rect,
-    opened: Instant,
     last_hovered: Instant,
     styled: bool,
 }
@@ -57,7 +56,6 @@ impl WindowPreviewPopup {
             anchor,
             edge,
             monitor,
-            opened: now,
             last_hovered: now,
             styled: false,
         }
@@ -103,6 +101,8 @@ impl WindowPreviewPopup {
         )
     }
 
+    // Fonction de dessin appelée à chaque image : ses paramètres sont tous nécessaires et indépendants.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,

@@ -271,6 +271,8 @@ if link_meta.file_attributes() & (0x2 | 0x4) != 0 {
 return None;
 }
 }
+#[cfg(not(windows))]
+let _ = link_meta; // Windows seul lit les attributs « caché » / « système »
 let meta = fs::metadata(&path).ok()?;
 let is_dir = meta.is_dir();
 let modified = meta.modified().ok().unwrap_or(SystemTime::UNIX_EPOCH);

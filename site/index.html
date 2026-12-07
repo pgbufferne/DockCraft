@@ -115,8 +115,8 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
 <!-- METRICS -->
 <section class="max-w-6xl mx-auto px-4 sm:px-6 py-10">
   <div class="glass grid grid-cols-2 lg:grid-cols-4 overflow-hidden">
-    <div class="p-6 sm:p-8 border-b lg:border-b-0 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">Rust</div><div class="mt-1 font-semibold text-cyan-300 text-sm">egui</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m1">Zero WebView, zero Electron</p></div>
-    <div class="p-6 sm:p-8 border-b lg:border-b-0 lg:border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">OpenGL</div><div class="mt-1 font-semibold text-cyan-300 text-sm">glow · wgpu</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m2">GPU rendering via OpenGL (<code class="mono">glow</code>), <code class="mono">wgpu</code> as a fallback</p></div>
+    <div class="p-6 sm:p-8 border-b lg:border-b-0 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">&lt; 50 MB</div><div class="mt-1 font-semibold text-cyan-300 text-sm">RAM · X11</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m1">Under 70 MB on Windows. Zero WebView, zero Electron</p></div>
+    <div class="p-6 sm:p-8 border-b lg:border-b-0 lg:border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">~0 %</div><div class="mt-1 font-semibold text-cyan-300 text-sm" data-i18n="m2l">CPU at idle</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m2">Redraws nothing until something changes</p></div>
     <div class="p-6 sm:p-8 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">Cross-Platform</div><p class="mt-3 text-sm text-zinc-400" data-i18n="m3">Linux X11 &amp; Windows</p></div>
     <div class="p-6 sm:p-8"><div class="text-3xl sm:text-4xl font-extrabold">TOML &amp; CLI</div><p class="mt-3 text-sm text-zinc-400" data-i18n="m4">Hot-reloadable &amp; scriptable</p></div>
   </div>
@@ -303,7 +303,7 @@ const I18N = {
   sub:'A lightweight, fluid, and fully configurable desktop dock for Linux (X11) and Windows. Powered by egui and OpenGL (wgpu as a fallback).',
   cta1:'Get Started',cta2:'GitHub Repository',z1:'Launcher + pinned apps',z2:'Running apps',z3:'Minimized windows + Trash',
   demo_hint:'Hover or touch the dock. Click an icon to make it bounce.',
-  m1:'Zero WebView, zero Electron',m2:'GPU rendering via OpenGL (glow), wgpu as a fallback',m3:'Linux X11 & Windows',m4:'Hot-reloadable & scriptable',
+  m1:'Under 70 MB on Windows. Zero WebView, zero Electron',m2l:'CPU at idle',m2:'Redraws nothing until something changes',m3:'Linux X11 & Windows',m4:'Hot-reloadable & scriptable',
   f_title:'Everything a dock should do. Nothing it shouldn’t.',
   f1t:'Three-Zone Architecture',f1d:'Launcher and pinned apps, running apps, then minimized windows and the Trash — each in its own zone, separated by a clean divider.',
   f2t:'Smooth Gaussian Magnification',f2d:'Icons swell along a continuous bell curve under the cursor, rendered at full refresh rate.',
@@ -335,7 +335,7 @@ const I18N = {
   sub:'Un dock de bureau léger, fluide et entièrement configurable pour Linux (X11) et Windows. Propulsé par egui et OpenGL (wgpu en secours).',
   cta1:'Compiler',cta2:'Dépôt GitHub',z1:'Lanceur + apps épinglées',z2:'Apps actives',z3:'Fenêtres réduites + Corbeille',
   demo_hint:'Survolez ou touchez le dock. Cliquez sur une icône pour la faire rebondir.',
-  m1:'Zéro WebView, zéro Electron',m2:'Rendu GPU via OpenGL (glow), wgpu en secours',m3:'Linux X11 & Windows',m4:'Rechargement à chaud & scriptable',
+  m1:'Moins de 70 Mo sous Windows. Zéro WebView, zéro Electron',m2l:'CPU au repos',m2:'Ne redessine rien tant que rien ne change',m3:'Linux X11 & Windows',m4:'Rechargement à chaud & scriptable',
   f_title:'Tout ce qu’un dock doit faire. Rien de plus.',
   f1t:'Architecture en 3 zones',f1d:'Lanceur et apps épinglées, apps actives, puis fenêtres réduites et Corbeille — chacun dans sa zone, séparés par un trait net.',
   f2t:'Magnification gaussienne fluide',f2d:'Les icônes grossissent selon une courbe en cloche continue sous le curseur, à la fréquence maximale de l’écran.',

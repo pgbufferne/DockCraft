@@ -45,8 +45,17 @@ impl RpcError {
     }
 }
 
+/// Longueur maximale d'un identifiant d'application (largement au-dessus de tout nom de fichier `.desktop` réel).
+const MAX_APP_ID_LEN: usize = 256;
+/// Taille maximale d'une requête (une ligne JSON) : un client local ne doit pas pouvoir remplir la mémoire du Dock.
+pub const MAX_LINE_LEN: usize = 64 * 1024;
+
 fn str_param(params: &Value, key: &str) -> Result<String, RpcError> {
-    params.get(key).and_then(Value::as_str).map(str::to_owned).ok_or_else(|| RpcError::invalid_params(format!("paramètre texte « {key} » manquant")))
+    let value = params.get(key).and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params(format!("paramètre texte « {key} » manquant")))?;
+    if value.len() > MAX_APP_ID_LEN {
+        return Err(RpcError::invalid_params(format!("paramètre « {key} » trop long (maximum {MAX_APP_ID_LEN} octets)")));
+    }
+    Ok(value.to_owned())
 }
 
 impl Command {
@@ -138,7 +147,10 @@ where
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
             let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-            Command::from_rpc(name, &args).and_then(&mut handle).map(|v| {
+            // Seuls les outils annoncés par `tools/list` sont appelables par un agent : `dock_quit` reste réservé à la CLI locale.
+            let listed = tool_descriptors().as_array().is_some_and(|tools| tools.iter().any(|t| t["name"] == name));
+            let command = if listed { Command::from_rpc(name, &args) } else { Err(RpcError::method_not_found(name)) };
+            command.and_then(&mut handle).map(|v| {
                 json!({ "content": [{ "type": "text", "text": v.to_string() }], "isError": false })
             })
         }
@@ -169,18 +181,30 @@ pub enum ClientError {
 }
 
 /// Boucle serveur d'une connexion : une requête JSON par ligne, une réponse par ligne.
-/// Indépendante du transport (socket Unix, named pipe…).
-pub fn serve_lines<R: std::io::BufRead, W: std::io::Write, H: Handler>(reader: R, mut writer: W, handler: &H) {
-    for line in reader.lines() {
-        let Ok(line) = line else { return };
+/// Indépendante du transport (socket Unix, named pipe…). Une ligne de plus de [`MAX_LINE_LEN`] octets met fin à la connexion.
+pub fn serve_lines<R: std::io::BufRead, W: std::io::Write, H: Handler>(mut reader: R, mut writer: W, handler: &H) {
+    use std::io::{BufRead, Read};
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        // On ne lit jamais plus de MAX_LINE_LEN + 1 octets avant de trouver la fin de ligne.
+        match (&mut reader).take(MAX_LINE_LEN as u64 + 1).read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if buf.len() > MAX_LINE_LEN && !buf.ends_with(b"\n") {
+            let e = RpcError { code: -32600, message: format!("requête trop longue (maximum {MAX_LINE_LEN} octets)") };
+            let _ = writeln!(writer, "{}", err_response(&Value::Null, &e));
+            return;
+        }
+        let line = String::from_utf8_lossy(&buf);
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(resp) = dispatch(&line, |cmd| handler.handle(cmd)) {
-            if writeln!(writer, "{resp}").is_err() {
+        if let Some(resp) = dispatch(&line, |cmd| handler.handle(cmd))
+            && writeln!(writer, "{resp}").is_err() {
                 return;
             }
-        }
     }
 }
 
@@ -200,7 +224,10 @@ pub mod transport {
         io::{self, BufRead, BufReader, Write},
         os::unix::{fs::{MetadataExt, PermissionsExt}, net::{UnixListener, UnixStream}},
         path::{Path, PathBuf},
-        sync::Arc,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
         thread::{self, JoinHandle},
         time::Duration,
     };
@@ -209,17 +236,62 @@ pub mod transport {
 
     pub use super::{ClientError, Handler, Command, parse_reply, serve_lines};
 
-    /// `$XDG_RUNTIME_DIR/dockcraft.sock`, sinon `/tmp/dockcraft-<uid>.sock`.
+    /// Connexions simultanées acceptées : bien plus que n'en ouvrent la CLI et un agent MCP, mais pas illimité.
+    const MAX_CONNECTIONS: usize = 64;
+
+    fn current_uid() -> u32 {
+        std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0)
+    }
+
+    /// Dossier de repli quand `$XDG_RUNTIME_DIR` n'existe pas : un dossier privé à l'utilisateur, jamais un nom fixe dans `/tmp`.
+    fn fallback_dir() -> PathBuf {
+        PathBuf::from(format!("/tmp/dockcraft-{}", current_uid()))
+    }
+
+    /// `$XDG_RUNTIME_DIR/dockcraft.sock`, sinon `/tmp/dockcraft-<uid>/dockcraft.sock` (dossier en `0700`, voir [`serve`]).
     pub fn default_socket_path() -> PathBuf {
         if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
             return PathBuf::from(dir).join("dockcraft.sock");
         }
-        let uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0);
-        PathBuf::from(format!("/tmp/dockcraft-{uid}.sock"))
+        fallback_dir().join("dockcraft.sock")
+    }
+
+    /// Si le socket est dans le dossier de repli de `/tmp`, le crée en `0700` et vérifie qu'il appartient bien à l'utilisateur
+    /// courant (un autre utilisateur ne peut ni y déposer un faux socket, ni se glisser entre `bind` et `chmod`).
+    fn prepare_socket_dir(path: &Path) -> io::Result<()> {
+        match path.parent().filter(|d| *d == fallback_dir()) {
+            Some(dir) => ensure_private_dir(dir),
+            None => Ok(()),
+        }
+    }
+
+    /// Crée `dir` en `0700` s'il n'existe pas ; refuse un dossier existant qui n'est pas un vrai dossier (lien symbolique…), qui
+    /// appartient à quelqu'un d'autre ou qui est accessible à d'autres utilisateurs.
+    pub(super) fn ensure_private_dir(dir: &Path) -> io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+        let meta = std::fs::symlink_metadata(dir)?; // sans suivre un éventuel lien symbolique
+        if !meta.is_dir() || meta.uid() != current_uid() || meta.permissions().mode() & 0o077 != 0 {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, format!("{} n'est pas un dossier privé de l'utilisateur courant", dir.display())));
+        }
+        Ok(())
+    }
+
+    /// Décrémente le compteur de connexions à la fin du thread, quelle que soit la sortie.
+    struct ConnectionSlot(Arc<AtomicUsize>);
+    impl Drop for ConnectionSlot {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 
     /// Démarre le serveur. Échoue avec `AddrInUse` si une autre instance répond déjà.
     pub fn serve<H: Handler>(path: &Path, handler: Arc<H>) -> io::Result<JoinHandle<()>> {
+        prepare_socket_dir(path)?;
         if path.exists() {
             if UnixStream::connect(path).is_ok() {
                 return Err(io::Error::new(io::ErrorKind::AddrInUse, "une instance de DockCraft est déjà en cours d'exécution"));
@@ -228,17 +300,27 @@ pub mod transport {
         }
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(thread::Builder::new().name("dockcraft-ipc".into()).spawn(move || {
+        let active = Arc::new(AtomicUsize::new(0));
+        thread::Builder::new().name("dockcraft-ipc".into()).spawn(move || {
             for conn in listener.incoming() {
                 match conn {
                     Ok(stream) => {
+                        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+                            active.fetch_sub(1, Ordering::SeqCst);
+                            tracing::warn!("connexion IPC refusée : {MAX_CONNECTIONS} connexions déjà ouvertes");
+                            continue; // `stream` est fermé ici
+                        }
+                        let slot = ConnectionSlot(Arc::clone(&active));
                         let h = Arc::clone(&handler);
-                        let _ = thread::Builder::new().name("dockcraft-ipc-conn".into()).spawn(move || serve_connection(stream, &*h));
+                        let _ = thread::Builder::new().name("dockcraft-ipc-conn".into()).spawn(move || {
+                            let _slot = slot;
+                            serve_connection(stream, &*h);
+                        });
                     }
                     Err(e) => tracing::warn!("connexion IPC refusée: {e}"),
                 }
             }
-        })?)
+        })
     }
 
     fn serve_connection<H: Handler>(stream: UnixStream, handler: &H) {
@@ -288,6 +370,71 @@ mod tests {
         assert!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "dock_bounce"));
         let call = run(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"dock_bounce","arguments":{"app":"vlc"}}}"#).unwrap();
         assert_eq!(call["result"]["isError"], false);
+    }
+
+    #[test]
+    fn mcp_agents_cannot_quit_the_dock_but_the_cli_can() {
+        let call = run(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"dock_quit","arguments":{}}}"#).unwrap();
+        assert_eq!(call["error"]["code"], -32601, "dock_quit n'est pas un outil MCP");
+        let call = run(r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"dock.quit"}}"#).unwrap();
+        assert_eq!(call["error"]["code"], -32601);
+        let cli = run(r#"{"jsonrpc":"2.0","id":3,"method":"dock.quit"}"#).unwrap();
+        assert!(cli["result"]["got"].as_str().unwrap().contains("Quit"), "la CLI garde dock.quit");
+    }
+
+    #[test]
+    fn oversized_app_ids_are_rejected() {
+        let long = "a".repeat(MAX_APP_ID_LEN + 1);
+        let e = Command::from_rpc("dock.pin", &json!({ "app": long })).unwrap_err();
+        assert_eq!(e.code, -32602);
+        assert!(Command::from_rpc("dock.pin", &json!({ "app": "a".repeat(MAX_APP_ID_LEN) })).is_ok());
+    }
+
+    struct Echo;
+    impl Handler for Echo {
+        fn handle(&self, cmd: Command) -> Result<Value, RpcError> {
+            Ok(json!({ "got": format!("{cmd:?}") }))
+        }
+    }
+
+    #[test]
+    fn serve_lines_answers_each_line_and_cuts_off_oversized_ones() {
+        let mut out = Vec::new();
+        serve_lines(&b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"dock.state\"}\n\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n"[..], &mut out, &Echo);
+        assert_eq!(String::from_utf8(out).unwrap().lines().count(), 2, "une réponse par requête, lignes vides ignorées");
+
+        // Une ligne géante, sans fin de ligne : refusée sans être lue en entier, et la connexion est coupée.
+        let giant = vec![b'x'; MAX_LINE_LEN * 4];
+        let mut out = Vec::new();
+        serve_lines(&giant[..], &mut out, &Echo);
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(reply["error"]["code"], -32600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_socket_directory_must_be_private_and_ours() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let base = std::env::temp_dir().join(format!("dockcraft-ipc-test-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        // Création : 0700 et à nous.
+        let dir = base.join("prive");
+        transport::ensure_private_dir(&dir).unwrap();
+        let meta = std::fs::symlink_metadata(&dir).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o700);
+        assert_eq!(meta.uid(), std::fs::metadata("/proc/self").unwrap().uid());
+        // Déjà là et privé : accepté.
+        transport::ensure_private_dir(&dir).unwrap();
+        // Accessible aux autres (0755) : refusé.
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(transport::ensure_private_dir(&dir).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        // Lien symbolique vers un dossier (piège classique dans /tmp) : refusé, même si la cible est privée.
+        let target = base.join("cible");
+        transport::ensure_private_dir(&target).unwrap();
+        let link = base.join("lien");
+        symlink(&target, &link).unwrap();
+        assert_eq!(transport::ensure_private_dir(&link).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        std::fs::remove_dir_all(&base).ok();
     }
 
     #[test]

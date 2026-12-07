@@ -192,11 +192,10 @@ impl Inner {
                 gtk_application_id: gtk_app_id.as_deref(),
                 pid,
             };
-            if let Some(entry) = self.index.resolve(&hints) {
-                if !entry.no_display && !out.contains(&entry.id) {
+            if let Some(entry) = self.index.resolve(&hints)
+                && !entry.no_display && !out.contains(&entry.id) {
                     out.push(entry.id.clone());
                 }
-            }
 
         }
 

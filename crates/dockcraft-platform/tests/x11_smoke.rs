@@ -155,11 +155,10 @@ fn dock_properties_window_tracking_and_commands() {
     let next = |pred: &dyn Fn(&dockcraft_platform::DesktopSnapshot) -> bool| {
         let end = Instant::now() + Duration::from_secs(3);
         while let Some(left) = end.checked_duration_since(Instant::now()) {
-            if let Ok(BackendEvent::Snapshot(s)) = rx.recv_timeout(left) {
-                if pred(&s) {
+            if let Ok(BackendEvent::Snapshot(s)) = rx.recv_timeout(left)
+                && pred(&s) {
                     return s;
                 }
-            }
         }
         panic!("événement attendu non reçu");
     };

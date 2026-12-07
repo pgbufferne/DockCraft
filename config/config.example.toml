@@ -45,6 +45,6 @@ show_labels = true
 launcher_command = ""            # vide = lanceur intégré ; sinon ex. "rofi -show drun"
 
 [[stacks]]
-path = "~/Downloads"
+path = "$DOWNLOADS"                # ~, ~/dossier, ou $DOWNLOADS / $DOCUMENTS / $DESKTOP (dossiers du système, quelle que soit la langue)
 display = "fan"                  # fan | grid | list
 # label = "Téléchargements"      # facultatif : nom affiché (sinon le nom du dossier)

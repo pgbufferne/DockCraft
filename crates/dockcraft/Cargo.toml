@@ -38,12 +38,20 @@ section = "utils"
 priority = "optional"
 assets = [
     ["target/release/dockcraft", "usr/bin/", "755"],
+    ["../../assets/icons/dockcraft-48.png", "usr/share/icons/hicolor/48x48/apps/dockcraft.png", "644"],
+    ["../../assets/icons/dockcraft-64.png", "usr/share/icons/hicolor/64x64/apps/dockcraft.png", "644"],
+    ["../../assets/icons/dockcraft-128.png", "usr/share/icons/hicolor/128x128/apps/dockcraft.png", "644"],
     ["../../assets/dockcraft.png", "usr/share/icons/hicolor/256x256/apps/dockcraft.png", "644"],
     ["../../assets/dockcraft.desktop", "usr/share/applications/dockcraft.desktop", "644"],
+    ["../../THIRD_PARTY_LICENSES.md", "usr/share/doc/dockcraft/", "644"],
 ]
 [package.metadata.generate-rpm]
 assets = [
     { source = "../../target/release/dockcraft", dest = "/usr/bin/dockcraft", mode = "755" },
+    { source = "../../assets/icons/dockcraft-48.png", dest = "/usr/share/icons/hicolor/48x48/apps/dockcraft.png", mode = "644" },
+    { source = "../../assets/icons/dockcraft-64.png", dest = "/usr/share/icons/hicolor/64x64/apps/dockcraft.png", mode = "644" },
+    { source = "../../assets/icons/dockcraft-128.png", dest = "/usr/share/icons/hicolor/128x128/apps/dockcraft.png", mode = "644" },
     { source = "../../assets/dockcraft.png", dest = "/usr/share/icons/hicolor/256x256/apps/dockcraft.png", mode = "644" },
     { source = "../../assets/dockcraft.desktop", dest = "/usr/share/applications/dockcraft.desktop", mode = "644" },
+    { source = "../../THIRD_PARTY_LICENSES.md", dest = "/usr/share/doc/dockcraft/THIRD_PARTY_LICENSES.md", mode = "644" },
 ]

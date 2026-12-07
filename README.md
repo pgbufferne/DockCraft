@@ -7,6 +7,7 @@ DockCraft is a lightweight, high-performance, and customizable macOS-style dock 
 - **3-Zone macOS Architecture**: Pinned applications (Zone 1), active & recently closed applications (Zone 2), and minimized windows, folder stacks & Trash (Zone 3) with adaptive window grouping.
 - **4 Screen Edges**: Place the dock on the **Top**, **Bottom**, **Left**, or **Right** edge of any monitor (`always_visible`, `auto_hide`, or `intelligent_dodge`).
 - **Interactive Folder Stacks**: Drag and drop folders onto the dock and browse them in **Fan**, **Grid**, or **List** mode.
+- **Small footprint**: under 50 MB of RAM on X11 and under 70 MB on Windows (measured by the author), and no redraw while nothing changes.
 - **Window Hover Preview (3 Modes)**: Classic macOS label (`off`), clickable window list with close buttons (`list`), or live window thumbnails (`thumbnails`).
 - **Background / Systray Tracking**: Keeps active indicator dots for applications minimized to the notification area (Discord, Steam, Spotify, Teams, etc.) and restores them on click. This relies on best-effort heuristics and may not detect every application.
 - **Customizable Active-Icon Click**: Choose between classic macOS behavior (`none`), minimizing the active window (`minimize_active`), or minimizing all windows of the app (`minimize_all`).
@@ -107,6 +108,7 @@ DockCraft est un dock léger, performant et personnalisable inspiré de macOS po
 - **Architecture macOS en 3 zones** : Applications épinglées (Zone 1), applications actives et récemment fermées (Zone 2), fenêtres réduites, piles de dossiers et Corbeille (Zone 3) avec regroupement adaptatif avant réduction de taille.
 - **4 bords d'écran** : Positionnement en **Haut**, **Bas**, **Gauche** ou **Droite** sur le moniteur de votre choix (`always_visible`, `auto_hide` ou `intelligent_dodge`).
 - **Piles de dossiers interactives (Stacks)** : Glissez-déposez n'importe quel dossier sur le dock et parcourez-le en mode **Éventail**, **Grille** ou **Liste**.
+- **Empreinte réduite** : moins de 50 Mo de RAM sous X11 et moins de 70 Mo sous Windows (mesures de l'auteur), et aucun redessin tant que rien ne change.
 - **Aperçu des fenêtres au survol (3 modes)** : Étiquette macOS classique (`off`), liste interactive avec bouton de fermeture (`list`) ou miniatures visuelles en direct (`thumbnails`).
 - **Suivi des applications en arrière-plan (Systray)** : Conserve le point d'activité des applications réduites dans la zone de notification (Discord, Steam, Spotify, Teams, Claude…) et les réouvre au clic. Ce suivi repose sur des heuristiques au mieux : toutes les applications ne sont pas forcément détectées.
 - **Action personnalisable au clic sur l'icône active** : Comportement macOS classique (`none`), réduction de la fenêtre active (`minimize_active`) ou de toutes les fenêtres de l'application (`minimize_all`).

@@ -16,11 +16,10 @@ pub fn detect_icon_theme() -> String {
         }
     }
     let cfg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    if let Some(text) = cfg.and_then(|c| fs::read_to_string(c.join("gtk-3.0/settings.ini")).ok()) {
-        if let Some(v) = text.lines().find_map(|l| l.strip_prefix("gtk-icon-theme-name=")) {
+    if let Some(text) = cfg.and_then(|c| fs::read_to_string(c.join("gtk-3.0/settings.ini")).ok())
+        && let Some(v) = text.lines().find_map(|l| l.strip_prefix("gtk-icon-theme-name=")) {
             return v.trim().to_owned();
         }
-    }
     "hicolor".to_owned()
 }
 
@@ -70,7 +69,7 @@ fn decode_raster(path: &Path, size_px: u32) -> Option<IconImage> {
     }
     let (width, height) = img.dimensions();
     let mut px = img.into_raw();
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0 {
         let a = u32::from(p[3]);
         for c in &mut p[..3] {
             *c = ((u32::from(*c) * a + 127) / 255) as u8;

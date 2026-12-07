@@ -361,11 +361,10 @@ fn process_candidates(pid: u32) -> Vec<String> {
         let args: Vec<String> = raw.split(|b| *b == 0).filter(|a| !a.is_empty()).map(|a| String::from_utf8_lossy(a).into_owned()).collect();
         out.extend(candidates_from_cmdline(&args));
     }
-    if let Ok(exe) = fs::read_link(format!("/proc/{pid}/exe")) {
-        if let Some(n) = exe.file_name() {
+    if let Ok(exe) = fs::read_link(format!("/proc/{pid}/exe"))
+        && let Some(n) = exe.file_name() {
             out.push(n.to_string_lossy().to_lowercase());
         }
-    }
     out
 }
 

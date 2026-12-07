@@ -549,11 +549,10 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
         let mut enabled = autostart::is_enabled();
         let before = enabled;
         toggle_row(ui, c, s.label_autostart, Some(s.hint_autostart), &mut enabled);
-        if enabled != before {
-            if let Err(e) = autostart::set_enabled(enabled) {
+        if enabled != before
+            && let Err(e) = autostart::set_enabled(enabled) {
                 tracing::warn!("démarrage automatique: {e}");
             }
-        }
     });
 
     section_title(ui, c, s.section_render);
