@@ -1,6 +1,6 @@
 [package]
 name = "dockcraft-platform"
-description = "DockCraft : trait DesktopBackend et implémentations X11 (complète), Wayland et Windows (stubs)."
+description = "DockCraft : trait DesktopBackend et implémentations X11 (complète), Windows (win32) et Wayland (liste des fenêtres seulement)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

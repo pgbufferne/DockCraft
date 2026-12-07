@@ -21,7 +21,7 @@ let backend: Arc<dyn DesktopBackend> = dockcraft_platform::create_backend(index.
 ```rust
 pub trait DesktopBackend: Send + Sync {
     fn name(&self) -> &'static str;
-    fn capabilities(&self) -> Capabilities;                       // struts / input_region / window_list / minimize / pointer / thumbnails
+    fn capabilities(&self) -> Capabilities;                       // struts / input_region / window_list / minimize
 
     fn screen_info(&self) -> Result<ScreenInfo>;                  // monitors + virtual screen size, physical px
     fn setup_dock_window(&self, window: NativeWindowId, edge: DockPosition) -> Result<()>;
@@ -38,12 +38,12 @@ pub trait DesktopBackend: Send + Sync {
     fn close_window(&self, id: WindowId) -> Result<()>;           // polite close (X11: _NET_CLOSE_WINDOW)
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>>;
 
-    /// Live thumbnail of a window's content (X11: XComposite / Windows: DWM thumbnail).
-    /// Returns `None` when the backend reports `capabilities().thumbnails == false` or the window is gone.
-    fn window_thumbnail(&self, id: WindowId, size: ThumbnailSize) -> Result<Option<IconImage>>;
+    /// Snapshot of a window's content, scaled to fit `max_w` x `max_h` (X11: `GetImage` on the client window / Windows: `PrintWindow`).
+    /// Provided method: defaults to `Ok(None)` for backends without thumbnails. Also `None` when the window is gone or not capturable (minimized, hidden).
+    fn window_thumbnail(&self, id: WindowId, max_w: u32, max_h: u32) -> Result<Option<IconImage>>;
 
     /// Global "is any mouse button currently pressed?" probe, polled by the UI's magnifier loop.
-    /// Always `false` on backends that report `capabilities().pointer == false`.
+    /// Provided method: defaults to `false` on backends that cannot probe the pointer.
     fn any_pointer_button_down(&self) -> bool;
 }
 ```
@@ -58,8 +58,7 @@ pub trait DesktopBackend: Send + Sync {
 | `StrutReservation` | Build with `StrutReservation::for_edge(edge, thickness, monitor, screen)` — values are measured from the **virtual-screen** edge, not the monitor's. |
 | `DesktopSnapshot` | `{ windows: Vec<WindowInfo>, active: Option<WindowId>, active_geometry: Option<PxRect>, background_apps: Vec<String> }`. `active_geometry` feeds the `IntelligentDodge` hide mode; `background_apps` lists **application ids** (the same strings as `WindowInfo.app_id`, see §2) of applications that are running without any visible window (systray / tray-only apps such as Discord, Steam, Spotify, Teams, Claude…). The UI uses it to keep their icons in the "running" zone with a subdued dot. |
 | `BackendEvent` | `Snapshot(DesktopSnapshot)` · `ActiveGeometry(Option<PxRect>)` (light path: the active window moved/resized) · `ScreenChanged`. |
-| `Capabilities` | `{ struts, input_region, window_list, minimize, pointer, thumbnails }` — lets the UI degrade gracefully (Wayland stub reports all `false`). |
-| `ThumbnailSize` | `{ width: u32, height: u32 }`, in physical pixels. The backend scales the live capture to fit while preserving aspect ratio. |
+| `Capabilities` | `{ struts, input_region, window_list, minimize }` — lets the UI degrade gracefully (the Wayland backend reports `struts` and `input_region` as `false`, and `window_list` / `minimize` only when the compositor exposes the foreign-toplevel protocol). |
 | `IconImage` | RGBA 8-bit, **premultiplied alpha**. |
 | `BackendError` | `Connection` · `Protocol` · `Unsupported { backend, feature }` · `NoSuchWindow` · `Io`. |
 
@@ -178,7 +177,7 @@ pub fn current_exe_entry() -> io::Result<PathBuf>;            // Linux: ~/.confi
 Implementation notes:
 - **Linux**: writes/removes `~/.config/autostart/dockcraft.desktop` (XDG Autostart spec, `Hidden=true` handled). Honors `$XDG_CONFIG_HOME`.
 - **Windows**: writes/removes the `DockCraft` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, quoting the exe path.
-- **Wayland stub**: all functions are present; `enable` / `disable` return `io::ErrorKind::Unsupported` and `is_enabled` returns `false`, so the Preferences toggle is disabled with a tooltip.
+- **Other targets** (neither Linux nor Windows): all functions are present; `enable` / `disable` return `io::ErrorKind::Unsupported` and `is_enabled` returns `false`, so the Preferences toggle is disabled with a tooltip.
 - Calls are idempotent and safe to run from the UI thread (they touch the filesystem/registry once per call).
 
 **Windows-only stubs** (so shared UI code compiles without `#[cfg]`): `desktop_entry::split_exec` (returns `[]` — call `split_command` instead),
@@ -193,7 +192,7 @@ On Linux `trash::empty()` returns `io::Result<()>`: callers must only rely on `D
 
 ```rust
 use dockcraft_platform::{AppIndex, DesktopBackend, BackendEvent, StrutReservation, WakeFn,
-                         ThumbnailSize, ipc_transport, launch, split_command, autostart};
+                         ipc_transport, launch, split_command, autostart};
 use dockcraft_core::ipc::{Command, Handler};
 
 let index = AppIndex::load();
@@ -205,9 +204,7 @@ ipc_transport::serve(&path, handler)?;
 launch::launch_entry(&entry, None, &[])?;
 
 // Hover preview (dual-mode)
-if backend.capabilities().thumbnails {
-    if let Some(img) = backend.window_thumbnail(id, ThumbnailSize { width: 320, height: 180 })? { /* show it */ }
-}
+if let Some(img) = backend.window_thumbnail(id, 320, 180)? { /* show it */ }
 
 // Magnifier loop
 let pressed = backend.any_pointer_button_down();

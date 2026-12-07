@@ -8,7 +8,8 @@
 pinned = ["nemo.desktop", "firefox.desktop", "org.gnome.Terminal.desktop"]
 
 [render]
-backend = "glow"                 # wgpu | glow — pris en compte au prochain démarrage
+backend = "glow"                 # glow (OpenGL, défaut) | wgpu (secours) — pris en compte au prochain démarrage
+                                 # Si glow échoue au démarrage, le Dock bascule seul sur wgpu et l'enregistre ici.
 
 [dock]
 # ── Apparence ──
@@ -21,15 +22,17 @@ show_active_dots = true
 show_badges = true
 
 # ── Position & comportement ──
-position = "bottom"              # bottom | left | right
+position = "bottom"              # top | bottom | left | right
 monitor_index = 0                # 0 = écran principal ; puis de gauche à droite
 hide_mode = "always_visible"     # always_visible | auto_hide | intelligent_dodge
 reveal_delay_ms = 150            # 0 – 2000 : contact du bord avant réapparition
+language = "auto"                # auto | fr | en   (auto : langue du système, anglais par défaut)
 
 # ── Fenêtres & zones ──
+active_click_action = "none"     # none | minimize_active | minimize_all : clic sur l'icône d'une app déjà active
 show_recent_apps = true          # zone 2 : 3 apps ouvertes non épinglées au maximum
 minimize_to_app_icon = false     # true : pas de fenêtre réduite en zone 3
-hover_window_preview = false     # true : titres des fenêtres sous l'icône survolée
+hover_window_preview = "off"     # off | list | thumbnails : étiquette seule, liste des fenêtres, ou miniatures
 strict_zones = true              # false : récentes fondues avec les épinglées
 
 # ── Réglages fins (fichier uniquement) ──
@@ -43,4 +46,5 @@ launcher_command = ""            # vide = lanceur intégré ; sinon ex. "rofi -s
 
 [[stacks]]
 path = "~/Downloads"
-display = "fan"                  # fan | grid | list   (rendu des piles : à venir)
+display = "fan"                  # fan | grid | list
+# label = "Téléchargements"      # facultatif : nom affiché (sinon le nom du dossier)

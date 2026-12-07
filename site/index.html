@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DockCraft — A pure Rust desktop dock</title>
-<meta name="description" content="DockCraft: a lightweight, GPU-accelerated desktop dock written in 100% pure Rust (egui/wgpu) for Linux and Windows.">
+<meta name="description" content="DockCraft: a lightweight, GPU-accelerated desktop dock written in 100% pure Rust (egui, OpenGL) for Linux and Windows.">
 <meta name="theme-color" content="#09090B">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2309090B'/%3E%3Crect x='5' y='19' width='22' height='7' rx='3.5' fill='%2322d3ee'/%3E%3Crect x='9' y='7' width='6' height='9' rx='2' fill='%2360a5fa'/%3E%3Crect x='17' y='9' width='6' height='7' rx='2' fill='%2360a5fa' opacity='.6'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -90,7 +90,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
       <span data-i18n="badge">100% Pure Rust • Zero Electron • GPU Accelerated</span>
     </div>
     <h1 class="mt-7 mx-auto max-w-4xl text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-tight leading-[1.05] grad" data-i18n="h1">The elegance of the macOS Dock, the raw speed of Rust.</h1>
-    <p class="mt-6 mx-auto max-w-2xl text-base sm:text-lg text-zinc-400 leading-relaxed" data-i18n="sub">A lightweight, fluid, and fully configurable desktop dock for Linux (X11 / Wayland) and Windows. Powered by egui and wgpu.</p>
+    <p class="mt-6 mx-auto max-w-2xl text-base sm:text-lg text-zinc-400 leading-relaxed" data-i18n="sub">A lightweight, fluid, and fully configurable desktop dock for Linux (X11) and Windows. Powered by egui and OpenGL (wgpu as a fallback).</p>
     <div class="mt-9 flex flex-wrap justify-center gap-3">
       <a href="#install" class="btn btn-p" data-i18n="cta1">Get Started</a>
       <a class="btn btn-g" data-gh="" target="_blank" rel="noopener" data-i18n="cta2">GitHub Repository</a>
@@ -115,9 +115,9 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
 <!-- METRICS -->
 <section class="max-w-6xl mx-auto px-4 sm:px-6 py-10">
   <div class="glass grid grid-cols-2 lg:grid-cols-4 overflow-hidden">
-    <div class="p-6 sm:p-8 border-b lg:border-b-0 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">&lt; 50 MB</div><div class="mt-1 font-semibold text-cyan-300 text-sm">RAM</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m1">Zero WebView, zero Electron</p></div>
-    <div class="p-6 sm:p-8 border-b lg:border-b-0 lg:border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">60 / 120</div><div class="mt-1 font-semibold text-cyan-300 text-sm">FPS</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m2">Native GPU rendering via <code class="mono">wgpu</code></p></div>
-    <div class="p-6 sm:p-8 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">Cross-Platform</div><p class="mt-3 text-sm text-zinc-400" data-i18n="m3">Linux X11, Wayland &amp; Windows</p></div>
+    <div class="p-6 sm:p-8 border-b lg:border-b-0 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">Rust</div><div class="mt-1 font-semibold text-cyan-300 text-sm">egui</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m1">Zero WebView, zero Electron</p></div>
+    <div class="p-6 sm:p-8 border-b lg:border-b-0 lg:border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">OpenGL</div><div class="mt-1 font-semibold text-cyan-300 text-sm">glow · wgpu</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m2">GPU rendering via OpenGL (<code class="mono">glow</code>), <code class="mono">wgpu</code> as a fallback</p></div>
+    <div class="p-6 sm:p-8 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">Cross-Platform</div><p class="mt-3 text-sm text-zinc-400" data-i18n="m3">Linux X11 &amp; Windows</p></div>
     <div class="p-6 sm:p-8"><div class="text-3xl sm:text-4xl font-extrabold">TOML &amp; CLI</div><p class="mt-3 text-sm text-zinc-400" data-i18n="m4">Hot-reloadable &amp; scriptable</p></div>
   </div>
 </section>
@@ -216,8 +216,8 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
         <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(34,211,238,.45);background:rgba(34,211,238,.08)"><b>dockcraft</b><div class="text-xs text-zinc-400 mt-1" data-i18n="a_bin">binary · wires everything together</div></div>
         <div class="text-center text-zinc-600 py-1.5">│</div>
         <div class="grid grid-cols-2 gap-3">
-          <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(96,165,250,.4);background:rgba(96,165,250,.07)"><b>dockcraft-ui</b><div class="text-xs text-zinc-400 mt-1">egui · wgpu</div></div>
-          <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(96,165,250,.4);background:rgba(96,165,250,.07)"><b>dockcraft-platform</b><div class="text-xs text-zinc-400 mt-1">X11 · Wayland · Win32</div></div>
+          <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(96,165,250,.4);background:rgba(96,165,250,.07)"><b>dockcraft-ui</b><div class="text-xs text-zinc-400 mt-1">egui · glow / wgpu</div></div>
+          <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(96,165,250,.4);background:rgba(96,165,250,.07)"><b>dockcraft-platform</b><div class="text-xs text-zinc-400 mt-1">X11 · Win32 · Wayland (WIP)</div></div>
         </div>
         <div class="text-center text-zinc-600 py-1.5">│</div>
         <div class="rounded-xl p-4 text-center" style="border:1px solid var(--line);background:rgba(255,255,255,.04)"><b>dockcraft-core</b><div class="text-xs text-zinc-400 mt-1" data-i18n="a_core">config · model · IPC · no OS code</div></div>
@@ -239,7 +239,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
 <!-- INSTALL -->
 <section id="install" class="max-w-4xl mx-auto px-4 sm:px-6 py-16 sm:py-24">
   <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight" data-i18n="i_title">Build it in a few minutes.</h2>
-  <p class="mt-3 text-zinc-400" data-i18n="i_sub">You need a recent stable Rust toolchain. X11 is the supported target today.</p>
+  <p class="mt-3 text-zinc-400" data-i18n="i_sub">You need Rust 1.95 or newer. On Linux, X11 is the supported session today (Wayland is planned).</p>
   <div class="mt-10 space-y-5">
     <div class="glass overflow-hidden">
       <div class="flex items-center justify-between px-5 py-3 border-b" style="border-color:var(--line)"><h3 class="font-semibold text-sm" data-i18n="i1">System dependencies (Debian / Ubuntu)</h3><button class="copy btn btn-g !py-1.5 !px-3 text-xs" data-copy="c1" type="button" data-i18n="copy">Copy</button></div>
@@ -250,7 +250,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
     <div class="glass overflow-hidden">
       <div class="flex items-center justify-between px-5 py-3 border-b" style="border-color:var(--line)"><h3 class="font-semibold text-sm" data-i18n="i2">Build with Cargo</h3><button class="copy btn btn-g !py-1.5 !px-3 text-xs" data-copy="c2" type="button" data-i18n="copy">Copy</button></div>
 <pre class="mono" id="c2">git clone https://github.com/pgbufferne/DockCraft.git
-cd dockcraft
+cd DockCraft
 cargo build --release
 ./target/release/dockcraft</pre>
     </div>
@@ -300,10 +300,10 @@ document.querySelectorAll('[data-gh]').forEach(a => a.href = GH + a.dataset.gh);
 const I18N = {
  en:{nav_features:'Features',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'View on GitHub',
   badge:'100% Pure Rust • Zero Electron • GPU Accelerated',h1:'The elegance of the macOS Dock, the raw speed of Rust.',
-  sub:'A lightweight, fluid, and fully configurable desktop dock for Linux (X11 / Wayland) and Windows. Powered by egui and wgpu.',
+  sub:'A lightweight, fluid, and fully configurable desktop dock for Linux (X11) and Windows. Powered by egui and OpenGL (wgpu as a fallback).',
   cta1:'Get Started',cta2:'GitHub Repository',z1:'Launcher + pinned apps',z2:'Running apps',z3:'Minimized windows + Trash',
   demo_hint:'Hover or touch the dock. Click an icon to make it bounce.',
-  m1:'Zero WebView, zero Electron',m2:'Native GPU rendering via wgpu',m3:'Linux X11, Wayland & Windows',m4:'Hot-reloadable & scriptable',
+  m1:'Zero WebView, zero Electron',m2:'GPU rendering via OpenGL (glow), wgpu as a fallback',m3:'Linux X11 & Windows',m4:'Hot-reloadable & scriptable',
   f_title:'Everything a dock should do. Nothing it shouldn’t.',
   f1t:'Three-Zone Architecture',f1d:'Launcher and pinned apps, running apps, then minimized windows and the Trash — each in its own zone, separated by a clean divider.',
   f2t:'Smooth Gaussian Magnification',f2d:'Icons swell along a continuous bell curve under the cursor, rendered at full refresh rate.',
@@ -319,7 +319,7 @@ const I18N = {
   a_title:'Four crates, one clear boundary.',a_sub:'Platform code stays out of the UI and the core logic, so each backend can evolve on its own.',
   a_bin:'binary · wires everything together',a_core:'config · model · IPC · no OS code',
   t_plat:'Platform',t_stat:'Status',t_ok:'Fully working',t_ok_win:'Fully working',t_wip:'In progress',
-  i_title:'Build it in a few minutes.',i_sub:'You need a recent stable Rust toolchain. X11 is the supported target today.',
+  i_title:'Build it in a few minutes.',i_sub:'You need Rust 1.95 or newer. On Linux, X11 is the supported session today (Wayland is planned).',
   i1:'System dependencies (Debian / Ubuntu)',i2:'Build with Cargo',i3:'Control the running dock',copy:'Copy',copied:'Copied!',
   r_title:'Roadmap',
   r1t:'X11 Foundations',r1:'Three-zone dock, Gaussian magnification, built-in launcher, TOML hot-reload.',
@@ -332,10 +332,10 @@ const I18N = {
   tp_launcher:'Show applications',tp_files:'Files',tp_browser:'Firefox',tp_mail:'Mail',tp_code:'Visual Studio Code',tp_term:'Terminal',tp_chromium:'Chromium',tp_trash:'Trash',tp_term2:'Terminal — DockCraft Cargo Workspace',tp_min:'Minimized: Visual Studio Code'},
  fr:{nav_features:'Fonctionnalités',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'Voir sur GitHub',
   badge:'100 % Rust pur • Zéro Electron • Accéléré par GPU',h1:'L’élégance du Dock macOS, la vitesse brute de Rust.',
-  sub:'Un dock de bureau léger, fluide et entièrement configurable pour Linux (X11 / Wayland) et Windows. Propulsé par egui et wgpu.',
+  sub:'Un dock de bureau léger, fluide et entièrement configurable pour Linux (X11) et Windows. Propulsé par egui et OpenGL (wgpu en secours).',
   cta1:'Compiler',cta2:'Dépôt GitHub',z1:'Lanceur + apps épinglées',z2:'Apps actives',z3:'Fenêtres réduites + Corbeille',
   demo_hint:'Survolez ou touchez le dock. Cliquez sur une icône pour la faire rebondir.',
-  m1:'Zéro WebView, zéro Electron',m2:'Rendu GPU natif via wgpu',m3:'Linux X11, Wayland & Windows',m4:'Rechargement à chaud & scriptable',
+  m1:'Zéro WebView, zéro Electron',m2:'Rendu GPU via OpenGL (glow), wgpu en secours',m3:'Linux X11 & Windows',m4:'Rechargement à chaud & scriptable',
   f_title:'Tout ce qu’un dock doit faire. Rien de plus.',
   f1t:'Architecture en 3 zones',f1d:'Lanceur et apps épinglées, apps actives, puis fenêtres réduites et Corbeille — chacun dans sa zone, séparés par un trait net.',
   f2t:'Magnification gaussienne fluide',f2d:'Les icônes grossissent selon une courbe en cloche continue sous le curseur, à la fréquence maximale de l’écran.',
@@ -351,7 +351,7 @@ const I18N = {
   a_title:'Quatre crates, une frontière claire.',a_sub:'Le code spécifique à la plateforme reste à l’écart de l’interface et de la logique, pour que chaque backend évolue seul.',
   a_bin:'binaire · assemble le tout',a_core:'config · modèle · IPC · aucun code OS',
   t_plat:'Plateforme',t_stat:'Statut',t_ok:'Pleinement fonctionnel',t_ok_win:'Fonctionnel',t_wip:'En cours',
-  i_title:'Compilez-le en quelques minutes.',i_sub:'Il vous faut une toolchain Rust stable récente. X11 est la cible prise en charge aujourd’hui.',
+  i_title:'Compilez-le en quelques minutes.',i_sub:'Il vous faut Rust 1.95 ou plus récent. Sous Linux, la session X11 est prise en charge aujourd’hui (Wayland est prévu).',
   i1:'Dépendances système (Debian / Ubuntu)',i2:'Compiler avec Cargo',i3:'Piloter le dock en cours d’exécution',copy:'Copier',copied:'Copié !',
   r_title:'Roadmap',
   r1t:'Fondations X11',r1:'Dock en trois zones, magnification gaussienne, lanceur intégré, rechargement à chaud TOML.',

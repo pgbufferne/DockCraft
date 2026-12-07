@@ -2,7 +2,7 @@
 //! envoie la commande JSON-RPC à l'instance en cours (socket Unix local) et affiche la réponse.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{path::PathBuf, time::{Duration, Instant}};
+use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 
 mod first_run;
 mod renderer;
@@ -15,7 +15,7 @@ use dockcraft_ui::RunArgs;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
-#[command(name = "dockcraft", version, about = "Dock de bureau en Rust pur (Linux X11 en V1)")]
+#[command(name = "dockcraft", version, about = "Dock de bureau en Rust pur (Linux X11 et Windows)")]
 struct Cli {
     /// Épingle une application (ex. `firefox` ou `firefox.desktop` sous Linux, `Firefox.lnk` sous Windows).
     #[arg(long, value_name = "APP")]
@@ -87,6 +87,11 @@ impl Cli {
     }
 }
 
+/// Un Dock répond-il déjà sur ce socket ? Évite de démarrer une seconde instance (autostart + lancement manuel, par exemple).
+fn instance_running(socket: &Path) -> bool {
+    transport::request(socket, &Command::State, Duration::from_millis(750)).is_ok()
+}
+
 fn main() -> Result<()> {
     tracing_subscriber::fmt().with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("dockcraft=info,warn"))).init();
     let cli = Cli::parse();
@@ -99,7 +104,12 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    // Mode serveur : le Dock lui-même.
+    // Mode serveur : le Dock lui-même. Une seule instance par session : on le dit et on sort proprement,
+    // avant de toucher à la configuration ou au serveur d'affichage.
+    if instance_running(&socket) {
+        tracing::info!("DockCraft est déjà en cours d'exécution ({}) : cette instance se termine", socket.display());
+        return Ok(());
+    }
     let custom_config = cli.config.clone();
     let forced_renderer = cli.renderer.as_deref().map(renderer::parse).transpose()?;
     let config_path = cli.config.unwrap_or_else(Config::default_path);
@@ -147,7 +157,7 @@ fn main() -> Result<()> {
     let args = RunArgs { config_path: config_path.clone(), config, backend, index, socket_path: Some(socket) };
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dockcraft_ui::run(args))) {
         Ok(Ok(())) => Ok(()),
-        Ok(Err(e)) if renderer::should_fall_back(forced_renderer, renderer_kind, started.elapsed()) => {
+        Ok(Err(e)) if e.is_renderer_failure() && renderer::should_fall_back(forced_renderer, renderer_kind, started.elapsed()) => {
             tracing::warn!("échec du rendu {} au démarrage ({e}) : nouvel essai avec wgpu", renderer_kind.name());
             renderer::fall_back_to_wgpu(fallback_config, &config_path, custom_config.as_deref())
         }

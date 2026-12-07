@@ -235,8 +235,8 @@ mod tests {
         let items = dock_global_menu_items(&cfg(), Language::Fr);
         assert_eq!(shape(&items), ["Agrandissement", "Masquage automatique", "Position à l'écran ▸", "Réduire dans l'icône de l'application", "—", "Ajouter un dossier…", "—", "Réglages du Dock…", "Recharger la configuration", "Quitter DockCraft"]);
         let MenuItem::Submenu { items: pos, .. } = &items[2] else { panic!() };
-        assert_eq!(shape(pos), ["Bas", "Gauche", "Droite"]);
-        assert!(matches!(&pos[0], MenuItem::Command { mark: Mark::Radio(true), .. }) && matches!(&pos[1], MenuItem::Command { mark: Mark::Radio(false), .. }));
+        assert_eq!(shape(pos), ["Haut", "Bas", "Gauche", "Droite"]);
+        assert!(matches!(&pos[0], MenuItem::Command { mark: Mark::Radio(false), .. }) && matches!(&pos[1], MenuItem::Command { mark: Mark::Radio(true), .. }), "Bas est la position par défaut");
         assert!(matches!(&items[0], MenuItem::Command { mark: Mark::Check(true), .. }), "agrandissement actif par défaut");
         let mut c = cfg();
         c.dock.hide_mode = HideMode::IntelligentDodge;

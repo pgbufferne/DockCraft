@@ -1,0 +1,602 @@
+From ef142e20ca1e4808751c62c6cef1f1356f5ac977 Mon Sep 17 00:00:00 2001
+From: patch <patch@example.invalid>
+Date: Mon, 7 Dec 2026 06:43:02 +0000
+Subject: [PATCH] Corrige le repli wgpu intempestif, le test du menu Position
+ et la doc
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Lancer une 2e instance réécrivait `backend = "wgpu"` dans config.toml :
+  toute erreur de création de l'app (socket IPC déjà pris) était prise pour un
+  échec de glow. Nouvelle variante UiError::App ; seul UiError::Gui déclenche
+  le repli. main() sort proprement si un Dock répond déjà sur le socket.
+- IPC : un échec autre que AddrInUse (dossier d'exécution absent...) n'empêche
+  plus le Dock de démarrer (warning, sans CLI/MCP).
+- Test global_menu_matches_the_specification : 4 positions (Haut ajouté).
+- config.example.toml aligné sur le code (top, language, active_click_action,
+  hover_window_preview en chaîne, piles) + test contre la dérive.
+- README, site, ABSTRACTION_LAYER.md : Wayland non pris en charge, glow par
+  défaut, plus de chiffres RAM/FPS non mesurés, `cd DockCraft`, section MCP.
+---
+ README.md                                | 64 ++++++++++++++++++++++--
+ config/config.example.toml               | 12 +++--
+ crates/dockcraft-core/src/config.rs      |  9 ++++
+ crates/dockcraft-platform/Cargo.toml     |  2 +-
+ crates/dockcraft-ui/src/app.rs           | 28 +++++++++--
+ crates/dockcraft-ui/src/menu_builders.rs |  4 +-
+ crates/dockcraft/src/main.rs             | 18 +++++--
+ crates/dockcraft/src/renderer.rs         |  8 +++
+ docs/ABSTRACTION_LAYER.md                | 21 ++++----
+ site/index.html                          | 30 +++++------
+ 10 files changed, 151 insertions(+), 45 deletions(-)
+
+diff --git a/README.md b/README.md
+index 0335602..9e20eb2 100644
+--- a/README.md
++++ b/README.md
+@@ -1,6 +1,6 @@
+ # DockCraft
+ 
+-DockCraft is a lightweight, high-performance, and customizable macOS-style dock for **Linux (X11/Wayland)** and **Windows 10/11**. Built in pure Rust with `eframe` / `egui`, it provides a native-feeling experience with Gaussian magnification, intelligent hiding, interactive folder stacks, systray background tracking, and a unified cross-platform architecture.
++DockCraft is a lightweight, high-performance, and customizable macOS-style dock for **Linux (X11)** and **Windows 10/11**. Built in pure Rust with `eframe` / `egui` (OpenGL rendering, with `wgpu` as a fallback), it provides a native-feeling experience with Gaussian magnification, intelligent hiding, interactive folder stacks, systray background tracking, and a unified cross-platform architecture.
+ 
+ ## Key Features
+ 
+@@ -8,11 +8,19 @@ DockCraft is a lightweight, high-performance, and customizable macOS-style dock
+ - **4 Screen Edges**: Place the dock on the **Top**, **Bottom**, **Left**, or **Right** edge of any monitor (`always_visible`, `auto_hide`, or `intelligent_dodge`).
+ - **Interactive Folder Stacks**: Drag and drop folders onto the dock and browse them in **Fan**, **Grid**, or **List** mode.
+ - **Window Hover Preview (3 Modes)**: Classic macOS label (`off`), clickable window list with close buttons (`list`), or live window thumbnails (`thumbnails`).
+-- **Background / Systray Tracking**: Keeps active indicator dots for applications minimized to the notification area (Discord, Steam, Spotify, Teams, etc.) and restores them on click.
++- **Background / Systray Tracking**: Keeps active indicator dots for applications minimized to the notification area (Discord, Steam, Spotify, Teams, etc.) and restores them on click. This relies on best-effort heuristics and may not detect every application.
+ - **Customizable Active-Icon Click**: Choose between classic macOS behavior (`none`), minimizing the active window (`minimize_active`), or minimizing all windows of the app (`minimize_all`).
+ - **Native Autostart & Built-in App Launcher**: One-click login startup (XDG autostart on Linux, Registry on Windows) and fast categorized application launcher.
+ - **Remote Control (CLI & MCP)**: Built-in JSON-RPC 2.0 server (Unix socket on Linux, named pipe on Windows) for scripting and AI agent integration.
+ 
++## Platform Support
++
++| Platform | Status |
++| --- | --- |
++| Linux, X11 session | Supported |
++| Windows 10 / 11 | Supported |
++| Linux, Wayland | Not supported yet. The Wayland backend only lists windows; docking (`wlr-layer-shell`) is planned. |
++
+ ## Project Architecture
+ 
+ DockCraft is organized into a modular Cargo workspace:
+@@ -34,6 +42,10 @@ dockcraft/
+ ├── Cargo.toml
+ ├── LICENSE                   # GNU General Public License v3.0
+ ├── README.md
++├── config/                   # config.example.toml (documented defaults)
++├── assets/                   # Icons and logo
++├── docs/                     # Platform abstraction layer documentation
++├── site/                     # Project web page
+ └── crates/
+     ├── dockcraft/            # Main binary, CLI flags & panic handler
+     ├── dockcraft-core/       # Shared data models, config, i18n & JSON-RPC / MCP
+@@ -45,16 +57,22 @@ dockcraft/
+ 
+ ### Build & Run
+ 
++Requirements: Rust 1.95 or newer and a working OpenGL driver (Mesa is fine). On Debian/Ubuntu: `sudo apt install build-essential pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev`.
++
+ ```bash
+ cargo run --release
+ ```
+ 
++Only one dock runs per session: starting `dockcraft` again while it is already running exits immediately. By default the dock renders with OpenGL (`glow`); if that fails at startup it falls back to `wgpu` automatically. You can force an engine with `--renderer glow|wgpu` or `[render] backend` in the configuration.
++
+ ### Configuration
+ 
+ DockCraft is configured via `config.toml` (hot-reloaded on save):
+ - **Linux**: `$XDG_CONFIG_HOME/dockcraft/config.toml` (defaults to `~/.config/dockcraft/config.toml`).
+ - **Windows**: `%APPDATA%\dockcraft\config.toml`.
+ 
++Every option, with its default value, is documented in [`config/config.example.toml`](config/config.example.toml).
++
+ ### CLI & Remote Control
+ 
+ - `dockcraft --state`: Inspect current dock state, open windows, background apps, and display geometry (JSON).
+@@ -64,6 +82,16 @@ DockCraft is configured via `config.toml` (hot-reloaded on save):
+ - `dockcraft --prefs [tab]`: Open settings (`appearance`, `position`, `windows`, `advanced`).
+ - `dockcraft --reload` / `--quit`: Hot-reload configuration or exit gracefully.
+ 
++### MCP (AI agents)
++
++The control socket also speaks the [Model Context Protocol](https://modelcontextprotocol.io) (`initialize`, `tools/list`, `tools/call`) and exposes the tools `dock_pin`, `dock_unpin`, `dock_bounce`, `dock_badge`, `dock_reload`, `dock_state` and `dock_prefs`. On Linux the socket is `$XDG_RUNTIME_DIR/dockcraft.sock`, reachable only by your user. An MCP client that expects a stdio server can be bridged with `socat`:
++
++```json
++{ "mcpServers": { "dockcraft": { "command": "socat", "args": ["STDIO", "UNIX-CONNECT:/run/user/1000/dockcraft.sock"] } } }
++```
++
++Replace `1000` with your user id. Note that `dock_state` returns the titles of your open windows: only connect agents you trust.
++
+ ## License
+ 
+ DockCraft is free software licensed under the **GNU General Public License v3.0 (GPL-3.0-or-later)**. See [`LICENSE`](LICENSE) for details.
+@@ -72,7 +100,7 @@ DockCraft is free software licensed under the **GNU General Public License v3.0
+ 
+ # DockCraft (Français)
+ 
+-DockCraft est un dock léger, performant et personnalisable inspiré de macOS pour **Linux (X11/Wayland)** et **Windows 10/11**. Développé en Rust pur avec `eframe` / `egui`, il offre une expérience native avec magnification gaussienne, masquage intelligent, piles de dossiers interactives, suivi des applications en zone de notification (systray) et une architecture multiplateforme unifiée.
++DockCraft est un dock léger, performant et personnalisable inspiré de macOS pour **Linux (X11)** et **Windows 10/11**. Développé en Rust pur avec `eframe` / `egui` (rendu OpenGL, `wgpu` en secours), il offre une expérience native avec magnification gaussienne, masquage intelligent, piles de dossiers interactives, suivi des applications en zone de notification (systray) et une architecture multiplateforme unifiée.
+ 
+ ## Fonctionnalités principales
+ 
+@@ -80,11 +108,19 @@ DockCraft est un dock léger, performant et personnalisable inspiré de macOS po
+ - **4 bords d'écran** : Positionnement en **Haut**, **Bas**, **Gauche** ou **Droite** sur le moniteur de votre choix (`always_visible`, `auto_hide` ou `intelligent_dodge`).
+ - **Piles de dossiers interactives (Stacks)** : Glissez-déposez n'importe quel dossier sur le dock et parcourez-le en mode **Éventail**, **Grille** ou **Liste**.
+ - **Aperçu des fenêtres au survol (3 modes)** : Étiquette macOS classique (`off`), liste interactive avec bouton de fermeture (`list`) ou miniatures visuelles en direct (`thumbnails`).
+-- **Suivi des applications en arrière-plan (Systray)** : Conserve le point d'activité des applications réduites dans la zone de notification (Discord, Steam, Spotify, Teams, Claude…) et les réouvre au clic.
++- **Suivi des applications en arrière-plan (Systray)** : Conserve le point d'activité des applications réduites dans la zone de notification (Discord, Steam, Spotify, Teams, Claude…) et les réouvre au clic. Ce suivi repose sur des heuristiques au mieux : toutes les applications ne sont pas forcément détectées.
+ - **Action personnalisable au clic sur l'icône active** : Comportement macOS classique (`none`), réduction de la fenêtre active (`minimize_active`) ou de toutes les fenêtres de l'application (`minimize_all`).
+ - **Démarrage automatique & lanceur intégré** : Activation en un clic au démarrage de la session (XDG autostart sous Linux, Registre sous Windows) et lanceur d'applications rapide par catégories.
+ - **Contrôle à distance (CLI & MCP)** : Serveur JSON-RPC 2.0 intégré (socket Unix sous Linux, named pipe sous Windows) pour les scripts et agents IA.
+ 
++## Plateformes prises en charge
++
++| Plateforme | État |
++| --- | --- |
++| Linux, session X11 | Prise en charge |
++| Windows 10 / 11 | Prise en charge |
++| Linux, Wayland | Pas encore pris en charge. Le backend Wayland ne fait que lister les fenêtres ; l'ancrage du dock (`wlr-layer-shell`) est prévu. |
++
+ ## Architecture du Projet
+ 
+ DockCraft est organisé en un espace de travail (workspace) Cargo modulaire :
+@@ -106,6 +142,10 @@ dockcraft/
+ ├── Cargo.toml
+ ├── LICENSE                   # Licence publique générale GNU v3.0
+ ├── README.md
++├── config/                   # config.example.toml (valeurs par défaut documentées)
++├── assets/                   # Icônes et logo
++├── docs/                     # Documentation de la couche d'abstraction plateforme
++├── site/                     # Page web du projet
+ └── crates/
+     ├── dockcraft/            # Binaire principal, options CLI & gestionnaire de panique
+     ├── dockcraft-core/       # Modèles partagés, configuration, i18n & JSON-RPC / MCP
+@@ -117,16 +157,22 @@ dockcraft/
+ 
+ ### Compilation et lancement
+ 
++Prérequis : Rust 1.95 ou plus récent et un pilote OpenGL fonctionnel (Mesa convient). Sous Debian/Ubuntu : `sudo apt install build-essential pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev`.
++
+ ```bash
+ cargo run --release
+ ```
+ 
++Un seul dock par session : relancer `dockcraft` alors qu'il tourne déjà se termine immédiatement. Par défaut le rendu utilise OpenGL (`glow`) ; en cas d'échec au démarrage, le dock bascule automatiquement sur `wgpu`. Vous pouvez imposer un moteur avec `--renderer glow|wgpu` ou `[render] backend` dans la configuration.
++
+ ### Configuration
+ 
+ DockCraft se configure via un fichier `config.toml` (rechargé à chaud à chaque sauvegarde) :
+ - **Linux** : `$XDG_CONFIG_HOME/dockcraft/config.toml` (par défaut `~/.config/dockcraft/config.toml`).
+ - **Windows** : `%APPDATA%\dockcraft\config.toml`.
+ 
++Toutes les options, avec leur valeur par défaut, sont documentées dans [`config/config.example.toml`](config/config.example.toml).
++
+ ### Ligne de commande (CLI) et contrôle à distance
+ 
+ - `dockcraft --state` : Affiche l'état complet du dock, les fenêtres ouvertes, les applis en systray et la géométrie d'affichage (JSON).
+@@ -136,6 +182,16 @@ DockCraft se configure via un fichier `config.toml` (rechargé à chaud à chaqu
+ - `dockcraft --prefs [onglet]` : Ouvre les réglages (`appearance`, `position`, `windows`, `advanced`).
+ - `dockcraft --reload` / `--quit` : Recharge la configuration à chaud ou quitte proprement.
+ 
++### MCP (agents IA)
++
++Le socket de contrôle parle aussi le [Model Context Protocol](https://modelcontextprotocol.io) (`initialize`, `tools/list`, `tools/call`) et expose les outils `dock_pin`, `dock_unpin`, `dock_bounce`, `dock_badge`, `dock_reload`, `dock_state` et `dock_prefs`. Sous Linux, le socket est `$XDG_RUNTIME_DIR/dockcraft.sock`, accessible uniquement à votre utilisateur. Un client MCP qui attend un serveur stdio peut être relié avec `socat` :
++
++```json
++{ "mcpServers": { "dockcraft": { "command": "socat", "args": ["STDIO", "UNIX-CONNECT:/run/user/1000/dockcraft.sock"] } } }
++```
++
++Remplacez `1000` par votre identifiant d'utilisateur. Attention : `dock_state` renvoie les titres de vos fenêtres ouvertes, ne connectez que des agents de confiance.
++
+ ## Licence
+ 
+ DockCraft est un logiciel libre distribué sous licence **GNU General Public License v3.0 (GPL-3.0-or-later)**. Voir le fichier [`LICENSE`](LICENSE) pour plus de détails.
+diff --git a/config/config.example.toml b/config/config.example.toml
+index ee256b7..2019dfe 100644
+--- a/config/config.example.toml
++++ b/config/config.example.toml
+@@ -8,7 +8,8 @@
+ pinned = ["nemo.desktop", "firefox.desktop", "org.gnome.Terminal.desktop"]
+ 
+ [render]
+-backend = "glow"                 # wgpu | glow — pris en compte au prochain démarrage
++backend = "glow"                 # glow (OpenGL, défaut) | wgpu (secours) — pris en compte au prochain démarrage
++                                 # Si glow échoue au démarrage, le Dock bascule seul sur wgpu et l'enregistre ici.
+ 
+ [dock]
+ # ── Apparence ──
+@@ -21,15 +22,17 @@ show_active_dots = true
+ show_badges = true
+ 
+ # ── Position & comportement ──
+-position = "bottom"              # bottom | left | right
++position = "bottom"              # top | bottom | left | right
+ monitor_index = 0                # 0 = écran principal ; puis de gauche à droite
+ hide_mode = "always_visible"     # always_visible | auto_hide | intelligent_dodge
+ reveal_delay_ms = 150            # 0 – 2000 : contact du bord avant réapparition
++language = "auto"                # auto | fr | en   (auto : langue du système, anglais par défaut)
+ 
+ # ── Fenêtres & zones ──
++active_click_action = "none"     # none | minimize_active | minimize_all : clic sur l'icône d'une app déjà active
+ show_recent_apps = true          # zone 2 : 3 apps ouvertes non épinglées au maximum
+ minimize_to_app_icon = false     # true : pas de fenêtre réduite en zone 3
+-hover_window_preview = false     # true : titres des fenêtres sous l'icône survolée
++hover_window_preview = "off"     # off | list | thumbnails : étiquette seule, liste des fenêtres, ou miniatures
+ strict_zones = true              # false : récentes fondues avec les épinglées
+ 
+ # ── Réglages fins (fichier uniquement) ──
+@@ -43,4 +46,5 @@ launcher_command = ""            # vide = lanceur intégré ; sinon ex. "rofi -s
+ 
+ [[stacks]]
+ path = "~/Downloads"
+-display = "fan"                  # fan | grid | list   (rendu des piles : à venir)
++display = "fan"                  # fan | grid | list
++# label = "Téléchargements"      # facultatif : nom affiché (sinon le nom du dossier)
+diff --git a/crates/dockcraft-core/src/config.rs b/crates/dockcraft-core/src/config.rs
+index df75469..d0df19b 100644
+--- a/crates/dockcraft-core/src/config.rs
++++ b/crates/dockcraft-core/src/config.rs
+@@ -714,6 +714,15 @@ mod tests {
+         (store, rx)
+     }
+ 
++    #[test]
++    fn the_example_file_documents_the_real_defaults() {
++        // `config/config.example.toml` annonce « valeurs par défaut ci-dessous » : il ne doit pas dériver du code.
++        let example = Config::parse(include_str!("../../../config/config.example.toml")).expect("l'exemple doit rester valide");
++        let d = Config::default();
++        assert_eq!(example.dock, d.dock, "section [dock] de l'exemple ≠ valeurs par défaut");
++        assert_eq!(example.render, d.render, "section [render] de l'exemple ≠ valeurs par défaut");
++    }
++
+     #[test]
+     fn defaults_match_the_specification() {
+         let d = DockConfig::default();
+diff --git a/crates/dockcraft-platform/Cargo.toml b/crates/dockcraft-platform/Cargo.toml
+index 4f9f143..e9c1ecf 100644
+--- a/crates/dockcraft-platform/Cargo.toml
++++ b/crates/dockcraft-platform/Cargo.toml
+@@ -1,6 +1,6 @@
+ [package]
+ name = "dockcraft-platform"
+-description = "DockCraft : trait DesktopBackend et implémentations X11 (complète), Wayland et Windows (stubs)."
++description = "DockCraft : trait DesktopBackend et implémentations X11 (complète), Windows (win32) et Wayland (liste des fenêtres seulement)."
+ version.workspace = true
+ edition.workspace = true
+ rust-version.workspace = true
+diff --git a/crates/dockcraft-ui/src/app.rs b/crates/dockcraft-ui/src/app.rs
+index 61ff00d..8b0c5a4 100644
+--- a/crates/dockcraft-ui/src/app.rs
++++ b/crates/dockcraft-ui/src/app.rs
+@@ -45,12 +45,24 @@ use crate::{
+ 
+ #[derive(Debug, thiserror::Error)]
+ pub enum UiError {
++    /// Fenêtre ou moteur de rendu (winit, OpenGL, wgpu) : seul cas où un changement de moteur peut aider.
+     #[error("interface graphique: {0}")]
+     Gui(String),
++    /// Échec dans notre propre code au démarrage (socket IPC déjà pris, serveur d'affichage…) : sans rapport avec le rendu.
++    #[error("démarrage de l'application: {0}")]
++    App(String),
+     #[error(transparent)]
+     Backend(#[from] BackendError),
+ }
+ 
++impl UiError {
++    /// L'erreur vient-elle de la création de la fenêtre ou du moteur de rendu ? Seul ce cas justifie le repli glow → wgpu :
++    /// une seconde instance (socket IPC déjà pris) ne doit pas faire basculer la configuration sur un autre moteur.
++    pub fn is_renderer_failure(&self) -> bool {
++        matches!(self, UiError::Gui(_))
++    }
++}
++
+ pub struct RunArgs {
+     pub config_path: PathBuf,
+     pub config: Config,
+@@ -289,8 +301,13 @@ impl DockApp {
+         if let Some(path) = &socket_path {
+             let handler = Arc::new(IpcHandler { model: Arc::clone(&model), index: Arc::clone(&index), tx: Mutex::new(ctx_tx), ctx: ctx.clone(), diag: Arc::clone(&diag) });
+             // Socket Unix ou named pipe selon la plateforme : même appel (`dockcraft_platform::ipc_transport`).
+-            ipc_transport::serve(path, handler)?;
+-            tracing::info!("IPC à l'écoute sur {}", path.display());
++            match ipc_transport::serve(path, handler) {
++                Ok(_) => tracing::info!("IPC à l'écoute sur {}", path.display()),
++                // Une autre instance répond déjà : on s'arrête (le message est celui de `serve`).
++                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(e.into()),
++                // Tout autre échec (dossier d'exécution absent, droits…) prive seulement le Dock de sa CLI / de MCP.
++                Err(e) => tracing::warn!("IPC indisponible sur {} : {e} (le Dock démarre sans)", path.display()),
++            }
+         }
+ 
+         let icons = IconLoader::new(&ctx, Arc::clone(&backend));
+@@ -1617,8 +1634,13 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
+         ..Default::default()
+     };
+ 
+-    eframe::run_native("DockCraft", options, Box::new(move |cc| Ok(Box::new(DockApp::new(cc, args)?)))).map_err(|e| UiError::Gui(e.to_string()))
++    eframe::run_native("DockCraft", options, Box::new(move |cc| Ok(Box::new(DockApp::new(cc, args)?)))).map_err(|e| match e {
++        // Erreur remontée par `DockApp::new` (notre code), pas par le moteur de rendu.
++        eframe::Error::AppCreation(inner) => UiError::App(inner.to_string()),
++        other => UiError::Gui(other.to_string()),
++    })
+ }
++
+ fn pick_folder_dialog() -> Option<PathBuf> {
+     #[cfg(windows)]
+     {
+diff --git a/crates/dockcraft-ui/src/menu_builders.rs b/crates/dockcraft-ui/src/menu_builders.rs
+index 5d69a50..70f7279 100644
+--- a/crates/dockcraft-ui/src/menu_builders.rs
++++ b/crates/dockcraft-ui/src/menu_builders.rs
+@@ -235,8 +235,8 @@ mod tests {
+         let items = dock_global_menu_items(&cfg(), Language::Fr);
+         assert_eq!(shape(&items), ["Agrandissement", "Masquage automatique", "Position à l'écran ▸", "Réduire dans l'icône de l'application", "—", "Ajouter un dossier…", "—", "Réglages du Dock…", "Recharger la configuration", "Quitter DockCraft"]);
+         let MenuItem::Submenu { items: pos, .. } = &items[2] else { panic!() };
+-        assert_eq!(shape(pos), ["Bas", "Gauche", "Droite"]);
+-        assert!(matches!(&pos[0], MenuItem::Command { mark: Mark::Radio(true), .. }) && matches!(&pos[1], MenuItem::Command { mark: Mark::Radio(false), .. }));
++        assert_eq!(shape(pos), ["Haut", "Bas", "Gauche", "Droite"]);
++        assert!(matches!(&pos[0], MenuItem::Command { mark: Mark::Radio(false), .. }) && matches!(&pos[1], MenuItem::Command { mark: Mark::Radio(true), .. }), "Bas est la position par défaut");
+         assert!(matches!(&items[0], MenuItem::Command { mark: Mark::Check(true), .. }), "agrandissement actif par défaut");
+         let mut c = cfg();
+         c.dock.hide_mode = HideMode::IntelligentDodge;
+diff --git a/crates/dockcraft/src/main.rs b/crates/dockcraft/src/main.rs
+index d3c1f90..52db1cd 100644
+--- a/crates/dockcraft/src/main.rs
++++ b/crates/dockcraft/src/main.rs
+@@ -2,7 +2,7 @@
+ //! envoie la commande JSON-RPC à l'instance en cours (socket Unix local) et affiche la réponse.
+ #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+ 
+-use std::{path::PathBuf, time::{Duration, Instant}};
++use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
+ 
+ mod first_run;
+ mod renderer;
+@@ -15,7 +15,7 @@ use dockcraft_ui::RunArgs;
+ use tracing_subscriber::EnvFilter;
+ 
+ #[derive(Parser, Debug)]
+-#[command(name = "dockcraft", version, about = "Dock de bureau en Rust pur (Linux X11 en V1)")]
++#[command(name = "dockcraft", version, about = "Dock de bureau en Rust pur (Linux X11 et Windows)")]
+ struct Cli {
+     /// Épingle une application (ex. `firefox` ou `firefox.desktop` sous Linux, `Firefox.lnk` sous Windows).
+     #[arg(long, value_name = "APP")]
+@@ -87,6 +87,11 @@ impl Cli {
+     }
+ }
+ 
++/// Un Dock répond-il déjà sur ce socket ? Évite de démarrer une seconde instance (autostart + lancement manuel, par exemple).
++fn instance_running(socket: &Path) -> bool {
++    transport::request(socket, &Command::State, Duration::from_millis(750)).is_ok()
++}
++
+ fn main() -> Result<()> {
+     tracing_subscriber::fmt().with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("dockcraft=info,warn"))).init();
+     let cli = Cli::parse();
+@@ -99,7 +104,12 @@ fn main() -> Result<()> {
+         return Ok(());
+     }
+ 
+-    // Mode serveur : le Dock lui-même.
++    // Mode serveur : le Dock lui-même. Une seule instance par session : on le dit et on sort proprement,
++    // avant de toucher à la configuration ou au serveur d'affichage.
++    if instance_running(&socket) {
++        tracing::info!("DockCraft est déjà en cours d'exécution ({}) : cette instance se termine", socket.display());
++        return Ok(());
++    }
+     let custom_config = cli.config.clone();
+     let forced_renderer = cli.renderer.as_deref().map(renderer::parse).transpose()?;
+     let config_path = cli.config.unwrap_or_else(Config::default_path);
+@@ -142,7 +152,7 @@ fn main() -> Result<()> {
+     let args = RunArgs { config_path: config_path.clone(), config, backend, index, socket_path: Some(socket) };
+     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dockcraft_ui::run(args))) {
+         Ok(Ok(())) => Ok(()),
+-        Ok(Err(e)) if renderer::should_fall_back(forced_renderer, renderer_kind, started.elapsed()) => {
++        Ok(Err(e)) if e.is_renderer_failure() && renderer::should_fall_back(forced_renderer, renderer_kind, started.elapsed()) => {
+             tracing::warn!("échec du rendu {} au démarrage ({e}) : nouvel essai avec wgpu", renderer_kind.name());
+             renderer::fall_back_to_wgpu(fallback_config, &config_path, custom_config.as_deref())
+         }
+diff --git a/crates/dockcraft/src/renderer.rs b/crates/dockcraft/src/renderer.rs
+index 7141107..1515471 100644
+--- a/crates/dockcraft/src/renderer.rs
++++ b/crates/dockcraft/src/renderer.rs
+@@ -125,6 +125,14 @@ mod tests {
+         assert!(!should_fall_back(None, RenderBackend::Glow, Duration::from_secs(60)), "erreur tardive : pas un problème de démarrage");
+     }
+ 
++    #[test]
++    fn only_a_window_or_renderer_error_blames_the_renderer() {
++        use dockcraft_ui::UiError;
++        // Régression : une seconde instance (socket IPC déjà pris) faisait réécrire `backend = "wgpu"` dans la configuration.
++        assert!(!UiError::App("une instance de DockCraft est déjà en cours d'exécution".into()).is_renderer_failure());
++        assert!(UiError::Gui("NoGlutinConfigs".into()).is_renderer_failure());
++    }
++
+     #[test]
+     fn an_old_marker_means_the_previous_start_died() {
+         assert_eq!(crashed_backend("glow 1000", 1100), Some(RenderBackend::Glow));
+diff --git a/docs/ABSTRACTION_LAYER.md b/docs/ABSTRACTION_LAYER.md
+index 07ac154..dc35021 100644
+--- a/docs/ABSTRACTION_LAYER.md
++++ b/docs/ABSTRACTION_LAYER.md
+@@ -21,7 +21,7 @@ let backend: Arc<dyn DesktopBackend> = dockcraft_platform::create_backend(index.
+ ```rust
+ pub trait DesktopBackend: Send + Sync {
+     fn name(&self) -> &'static str;
+-    fn capabilities(&self) -> Capabilities;                       // struts / input_region / window_list / minimize / pointer / thumbnails
++    fn capabilities(&self) -> Capabilities;                       // struts / input_region / window_list / minimize
+ 
+     fn screen_info(&self) -> Result<ScreenInfo>;                  // monitors + virtual screen size, physical px
+     fn setup_dock_window(&self, window: NativeWindowId, edge: DockPosition) -> Result<()>;
+@@ -38,12 +38,12 @@ pub trait DesktopBackend: Send + Sync {
+     fn close_window(&self, id: WindowId) -> Result<()>;           // polite close (X11: _NET_CLOSE_WINDOW)
+     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>>;
+ 
+-    /// Live thumbnail of a window's content (X11: XComposite / Windows: DWM thumbnail).
+-    /// Returns `None` when the backend reports `capabilities().thumbnails == false` or the window is gone.
+-    fn window_thumbnail(&self, id: WindowId, size: ThumbnailSize) -> Result<Option<IconImage>>;
++    /// Snapshot of a window's content, scaled to fit `max_w` x `max_h` (X11: `GetImage` on the client window / Windows: `PrintWindow`).
++    /// Provided method: defaults to `Ok(None)` for backends without thumbnails. Also `None` when the window is gone or not capturable (minimized, hidden).
++    fn window_thumbnail(&self, id: WindowId, max_w: u32, max_h: u32) -> Result<Option<IconImage>>;
+ 
+     /// Global "is any mouse button currently pressed?" probe, polled by the UI's magnifier loop.
+-    /// Always `false` on backends that report `capabilities().pointer == false`.
++    /// Provided method: defaults to `false` on backends that cannot probe the pointer.
+     fn any_pointer_button_down(&self) -> bool;
+ }
+ ```
+@@ -58,8 +58,7 @@ pub trait DesktopBackend: Send + Sync {
+ | `StrutReservation` | Build with `StrutReservation::for_edge(edge, thickness, monitor, screen)` — values are measured from the **virtual-screen** edge, not the monitor's. |
+ | `DesktopSnapshot` | `{ windows: Vec<WindowInfo>, active: Option<WindowId>, active_geometry: Option<PxRect>, background_apps: Vec<String> }`. `active_geometry` feeds the `IntelligentDodge` hide mode; `background_apps` lists **application ids** (the same strings as `WindowInfo.app_id`, see §2) of applications that are running without any visible window (systray / tray-only apps such as Discord, Steam, Spotify, Teams, Claude…). The UI uses it to keep their icons in the "running" zone with a subdued dot. |
+ | `BackendEvent` | `Snapshot(DesktopSnapshot)` · `ActiveGeometry(Option<PxRect>)` (light path: the active window moved/resized) · `ScreenChanged`. |
+-| `Capabilities` | `{ struts, input_region, window_list, minimize, pointer, thumbnails }` — lets the UI degrade gracefully (Wayland stub reports all `false`). |
+-| `ThumbnailSize` | `{ width: u32, height: u32 }`, in physical pixels. The backend scales the live capture to fit while preserving aspect ratio. |
++| `Capabilities` | `{ struts, input_region, window_list, minimize }` — lets the UI degrade gracefully (the Wayland backend reports `struts` and `input_region` as `false`, and `window_list` / `minimize` only when the compositor exposes the foreign-toplevel protocol). |
+ | `IconImage` | RGBA 8-bit, **premultiplied alpha**. |
+ | `BackendError` | `Connection` · `Protocol` · `Unsupported { backend, feature }` · `NoSuchWindow` · `Io`. |
+ 
+@@ -178,7 +177,7 @@ pub fn current_exe_entry() -> io::Result<PathBuf>;            // Linux: ~/.confi
+ Implementation notes:
+ - **Linux**: writes/removes `~/.config/autostart/dockcraft.desktop` (XDG Autostart spec, `Hidden=true` handled). Honors `$XDG_CONFIG_HOME`.
+ - **Windows**: writes/removes the `DockCraft` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, quoting the exe path.
+-- **Wayland stub**: all functions are present; `enable` / `disable` return `io::ErrorKind::Unsupported` and `is_enabled` returns `false`, so the Preferences toggle is disabled with a tooltip.
++- **Other targets** (neither Linux nor Windows): all functions are present; `enable` / `disable` return `io::ErrorKind::Unsupported` and `is_enabled` returns `false`, so the Preferences toggle is disabled with a tooltip.
+ - Calls are idempotent and safe to run from the UI thread (they touch the filesystem/registry once per call).
+ 
+ **Windows-only stubs** (so shared UI code compiles without `#[cfg]`): `desktop_entry::split_exec` (returns `[]` — call `split_command` instead),
+@@ -193,7 +192,7 @@ On Linux `trash::empty()` returns `io::Result<()>`: callers must only rely on `D
+ 
+ ```rust
+ use dockcraft_platform::{AppIndex, DesktopBackend, BackendEvent, StrutReservation, WakeFn,
+-                         ThumbnailSize, ipc_transport, launch, split_command, autostart};
++                         ipc_transport, launch, split_command, autostart};
+ use dockcraft_core::ipc::{Command, Handler};
+ 
+ let index = AppIndex::load();
+@@ -205,9 +204,7 @@ ipc_transport::serve(&path, handler)?;
+ launch::launch_entry(&entry, None, &[])?;
+ 
+ // Hover preview (dual-mode)
+-if backend.capabilities().thumbnails {
+-    if let Some(img) = backend.window_thumbnail(id, ThumbnailSize { width: 320, height: 180 })? { /* show it */ }
+-}
++if let Some(img) = backend.window_thumbnail(id, 320, 180)? { /* show it */ }
+ 
+ // Magnifier loop
+ let pressed = backend.any_pointer_button_down();
+diff --git a/site/index.html b/site/index.html
+index 99bfe12..f8044ca 100644
+--- a/site/index.html
++++ b/site/index.html
+@@ -4,7 +4,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <title>DockCraft — A pure Rust desktop dock</title>
+-<meta name="description" content="DockCraft: a lightweight, GPU-accelerated desktop dock written in 100% pure Rust (egui/wgpu) for Linux and Windows.">
++<meta name="description" content="DockCraft: a lightweight, GPU-accelerated desktop dock written in 100% pure Rust (egui, OpenGL) for Linux and Windows.">
+ <meta name="theme-color" content="#09090B">
+ <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2309090B'/%3E%3Crect x='5' y='19' width='22' height='7' rx='3.5' fill='%2322d3ee'/%3E%3Crect x='9' y='7' width='6' height='9' rx='2' fill='%2360a5fa'/%3E%3Crect x='17' y='9' width='6' height='7' rx='2' fill='%2360a5fa' opacity='.6'/%3E%3C/svg%3E">
+ <link rel="preconnect" href="https://fonts.googleapis.com">
+@@ -90,7 +90,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
+       <span data-i18n="badge">100% Pure Rust • Zero Electron • GPU Accelerated</span>
+     </div>
+     <h1 class="mt-7 mx-auto max-w-4xl text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-tight leading-[1.05] grad" data-i18n="h1">The elegance of the macOS Dock, the raw speed of Rust.</h1>
+-    <p class="mt-6 mx-auto max-w-2xl text-base sm:text-lg text-zinc-400 leading-relaxed" data-i18n="sub">A lightweight, fluid, and fully configurable desktop dock for Linux (X11 / Wayland) and Windows. Powered by egui and wgpu.</p>
++    <p class="mt-6 mx-auto max-w-2xl text-base sm:text-lg text-zinc-400 leading-relaxed" data-i18n="sub">A lightweight, fluid, and fully configurable desktop dock for Linux (X11) and Windows. Powered by egui and OpenGL (wgpu as a fallback).</p>
+     <div class="mt-9 flex flex-wrap justify-center gap-3">
+       <a href="#install" class="btn btn-p" data-i18n="cta1">Get Started</a>
+       <a class="btn btn-g" data-gh="" target="_blank" rel="noopener" data-i18n="cta2">GitHub Repository</a>
+@@ -115,9 +115,9 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
+ <!-- METRICS -->
+ <section class="max-w-6xl mx-auto px-4 sm:px-6 py-10">
+   <div class="glass grid grid-cols-2 lg:grid-cols-4 overflow-hidden">
+-    <div class="p-6 sm:p-8 border-b lg:border-b-0 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">&lt; 50 MB</div><div class="mt-1 font-semibold text-cyan-300 text-sm">RAM</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m1">Zero WebView, zero Electron</p></div>
+-    <div class="p-6 sm:p-8 border-b lg:border-b-0 lg:border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">60 / 120</div><div class="mt-1 font-semibold text-cyan-300 text-sm">FPS</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m2">Native GPU rendering via <code class="mono">wgpu</code></p></div>
+-    <div class="p-6 sm:p-8 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">Cross-Platform</div><p class="mt-3 text-sm text-zinc-400" data-i18n="m3">Linux X11, Wayland &amp; Windows</p></div>
++    <div class="p-6 sm:p-8 border-b lg:border-b-0 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">Rust</div><div class="mt-1 font-semibold text-cyan-300 text-sm">egui</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m1">Zero WebView, zero Electron</p></div>
++    <div class="p-6 sm:p-8 border-b lg:border-b-0 lg:border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">OpenGL</div><div class="mt-1 font-semibold text-cyan-300 text-sm">glow · wgpu</div><p class="mt-2 text-sm text-zinc-400" data-i18n="m2">GPU rendering via OpenGL (<code class="mono">glow</code>), <code class="mono">wgpu</code> as a fallback</p></div>
++    <div class="p-6 sm:p-8 border-r" style="border-color:var(--line)"><div class="text-3xl sm:text-4xl font-extrabold">Cross-Platform</div><p class="mt-3 text-sm text-zinc-400" data-i18n="m3">Linux X11 &amp; Windows</p></div>
+     <div class="p-6 sm:p-8"><div class="text-3xl sm:text-4xl font-extrabold">TOML &amp; CLI</div><p class="mt-3 text-sm text-zinc-400" data-i18n="m4">Hot-reloadable &amp; scriptable</p></div>
+   </div>
+ </section>
+@@ -216,8 +216,8 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
+         <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(34,211,238,.45);background:rgba(34,211,238,.08)"><b>dockcraft</b><div class="text-xs text-zinc-400 mt-1" data-i18n="a_bin">binary · wires everything together</div></div>
+         <div class="text-center text-zinc-600 py-1.5">│</div>
+         <div class="grid grid-cols-2 gap-3">
+-          <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(96,165,250,.4);background:rgba(96,165,250,.07)"><b>dockcraft-ui</b><div class="text-xs text-zinc-400 mt-1">egui · wgpu</div></div>
+-          <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(96,165,250,.4);background:rgba(96,165,250,.07)"><b>dockcraft-platform</b><div class="text-xs text-zinc-400 mt-1">X11 · Wayland · Win32</div></div>
++          <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(96,165,250,.4);background:rgba(96,165,250,.07)"><b>dockcraft-ui</b><div class="text-xs text-zinc-400 mt-1">egui · glow / wgpu</div></div>
++          <div class="rounded-xl p-4 text-center" style="border:1px solid rgba(96,165,250,.4);background:rgba(96,165,250,.07)"><b>dockcraft-platform</b><div class="text-xs text-zinc-400 mt-1">X11 · Win32 · Wayland (WIP)</div></div>
+         </div>
+         <div class="text-center text-zinc-600 py-1.5">│</div>
+         <div class="rounded-xl p-4 text-center" style="border:1px solid var(--line);background:rgba(255,255,255,.04)"><b>dockcraft-core</b><div class="text-xs text-zinc-400 mt-1" data-i18n="a_core">config · model · IPC · no OS code</div></div>
+@@ -239,7 +239,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
+ <!-- INSTALL -->
+ <section id="install" class="max-w-4xl mx-auto px-4 sm:px-6 py-16 sm:py-24">
+   <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight" data-i18n="i_title">Build it in a few minutes.</h2>
+-  <p class="mt-3 text-zinc-400" data-i18n="i_sub">You need a recent stable Rust toolchain. X11 is the supported target today.</p>
++  <p class="mt-3 text-zinc-400" data-i18n="i_sub">You need Rust 1.95 or newer. On Linux, X11 is the supported session today (Wayland is planned).</p>
+   <div class="mt-10 space-y-5">
+     <div class="glass overflow-hidden">
+       <div class="flex items-center justify-between px-5 py-3 border-b" style="border-color:var(--line)"><h3 class="font-semibold text-sm" data-i18n="i1">System dependencies (Debian / Ubuntu)</h3><button class="copy btn btn-g !py-1.5 !px-3 text-xs" data-copy="c1" type="button" data-i18n="copy">Copy</button></div>
+@@ -250,7 +250,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
+     <div class="glass overflow-hidden">
+       <div class="flex items-center justify-between px-5 py-3 border-b" style="border-color:var(--line)"><h3 class="font-semibold text-sm" data-i18n="i2">Build with Cargo</h3><button class="copy btn btn-g !py-1.5 !px-3 text-xs" data-copy="c2" type="button" data-i18n="copy">Copy</button></div>
+ <pre class="mono" id="c2">git clone https://github.com/pgbufferne/DockCraft.git
+-cd dockcraft
++cd DockCraft
+ cargo build --release
+ ./target/release/dockcraft</pre>
+     </div>
+@@ -300,10 +300,10 @@ document.querySelectorAll('[data-gh]').forEach(a => a.href = GH + a.dataset.gh);
+ const I18N = {
+  en:{nav_features:'Features',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'View on GitHub',
+   badge:'100% Pure Rust • Zero Electron • GPU Accelerated',h1:'The elegance of the macOS Dock, the raw speed of Rust.',
+-  sub:'A lightweight, fluid, and fully configurable desktop dock for Linux (X11 / Wayland) and Windows. Powered by egui and wgpu.',
++  sub:'A lightweight, fluid, and fully configurable desktop dock for Linux (X11) and Windows. Powered by egui and OpenGL (wgpu as a fallback).',
+   cta1:'Get Started',cta2:'GitHub Repository',z1:'Launcher + pinned apps',z2:'Running apps',z3:'Minimized windows + Trash',
+   demo_hint:'Hover or touch the dock. Click an icon to make it bounce.',
+-  m1:'Zero WebView, zero Electron',m2:'Native GPU rendering via wgpu',m3:'Linux X11, Wayland & Windows',m4:'Hot-reloadable & scriptable',
++  m1:'Zero WebView, zero Electron',m2:'GPU rendering via OpenGL (glow), wgpu as a fallback',m3:'Linux X11 & Windows',m4:'Hot-reloadable & scriptable',
+   f_title:'Everything a dock should do. Nothing it shouldn’t.',
+   f1t:'Three-Zone Architecture',f1d:'Launcher and pinned apps, running apps, then minimized windows and the Trash — each in its own zone, separated by a clean divider.',
+   f2t:'Smooth Gaussian Magnification',f2d:'Icons swell along a continuous bell curve under the cursor, rendered at full refresh rate.',
+@@ -319,7 +319,7 @@ const I18N = {
+   a_title:'Four crates, one clear boundary.',a_sub:'Platform code stays out of the UI and the core logic, so each backend can evolve on its own.',
+   a_bin:'binary · wires everything together',a_core:'config · model · IPC · no OS code',
+   t_plat:'Platform',t_stat:'Status',t_ok:'Fully working',t_ok_win:'Fully working',t_wip:'In progress',
+-  i_title:'Build it in a few minutes.',i_sub:'You need a recent stable Rust toolchain. X11 is the supported target today.',
++  i_title:'Build it in a few minutes.',i_sub:'You need Rust 1.95 or newer. On Linux, X11 is the supported session today (Wayland is planned).',
+   i1:'System dependencies (Debian / Ubuntu)',i2:'Build with Cargo',i3:'Control the running dock',copy:'Copy',copied:'Copied!',
+   r_title:'Roadmap',
+   r1t:'X11 Foundations',r1:'Three-zone dock, Gaussian magnification, built-in launcher, TOML hot-reload.',
+@@ -332,10 +332,10 @@ const I18N = {
+   tp_launcher:'Show applications',tp_files:'Files',tp_browser:'Firefox',tp_mail:'Mail',tp_code:'Visual Studio Code',tp_term:'Terminal',tp_chromium:'Chromium',tp_trash:'Trash',tp_term2:'Terminal — DockCraft Cargo Workspace',tp_min:'Minimized: Visual Studio Code'},
+  fr:{nav_features:'Fonctionnalités',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'Voir sur GitHub',
+   badge:'100 % Rust pur • Zéro Electron • Accéléré par GPU',h1:'L’élégance du Dock macOS, la vitesse brute de Rust.',
+-  sub:'Un dock de bureau léger, fluide et entièrement configurable pour Linux (X11 / Wayland) et Windows. Propulsé par egui et wgpu.',
++  sub:'Un dock de bureau léger, fluide et entièrement configurable pour Linux (X11) et Windows. Propulsé par egui et OpenGL (wgpu en secours).',
+   cta1:'Compiler',cta2:'Dépôt GitHub',z1:'Lanceur + apps épinglées',z2:'Apps actives',z3:'Fenêtres réduites + Corbeille',
+   demo_hint:'Survolez ou touchez le dock. Cliquez sur une icône pour la faire rebondir.',
+-  m1:'Zéro WebView, zéro Electron',m2:'Rendu GPU natif via wgpu',m3:'Linux X11, Wayland & Windows',m4:'Rechargement à chaud & scriptable',
++  m1:'Zéro WebView, zéro Electron',m2:'Rendu GPU via OpenGL (glow), wgpu en secours',m3:'Linux X11 & Windows',m4:'Rechargement à chaud & scriptable',
+   f_title:'Tout ce qu’un dock doit faire. Rien de plus.',
+   f1t:'Architecture en 3 zones',f1d:'Lanceur et apps épinglées, apps actives, puis fenêtres réduites et Corbeille — chacun dans sa zone, séparés par un trait net.',
+   f2t:'Magnification gaussienne fluide',f2d:'Les icônes grossissent selon une courbe en cloche continue sous le curseur, à la fréquence maximale de l’écran.',
+@@ -351,7 +351,7 @@ const I18N = {
+   a_title:'Quatre crates, une frontière claire.',a_sub:'Le code spécifique à la plateforme reste à l’écart de l’interface et de la logique, pour que chaque backend évolue seul.',
+   a_bin:'binaire · assemble le tout',a_core:'config · modèle · IPC · aucun code OS',
+   t_plat:'Plateforme',t_stat:'Statut',t_ok:'Pleinement fonctionnel',t_ok_win:'Fonctionnel',t_wip:'En cours',
+-  i_title:'Compilez-le en quelques minutes.',i_sub:'Il vous faut une toolchain Rust stable récente. X11 est la cible prise en charge aujourd’hui.',
++  i_title:'Compilez-le en quelques minutes.',i_sub:'Il vous faut Rust 1.95 ou plus récent. Sous Linux, la session X11 est prise en charge aujourd’hui (Wayland est prévu).',
+   i1:'Dépendances système (Debian / Ubuntu)',i2:'Compiler avec Cargo',i3:'Piloter le dock en cours d’exécution',copy:'Copier',copied:'Copié !',
+   r_title:'Roadmap',
+   r1t:'Fondations X11',r1:'Dock en trois zones, magnification gaussienne, lanceur intégré, rechargement à chaud TOML.',
+-- 
+2.43.0
+

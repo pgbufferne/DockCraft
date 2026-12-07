@@ -126,6 +126,14 @@ mod tests {
     }
 
     #[test]
+    fn only_a_window_or_renderer_error_blames_the_renderer() {
+        use dockcraft_ui::UiError;
+        // Régression : une seconde instance (socket IPC déjà pris) faisait réécrire `backend = "wgpu"` dans la configuration.
+        assert!(!UiError::App("une instance de DockCraft est déjà en cours d'exécution".into()).is_renderer_failure());
+        assert!(UiError::Gui("NoGlutinConfigs".into()).is_renderer_failure());
+    }
+
+    #[test]
     fn an_old_marker_means_the_previous_start_died() {
         assert_eq!(crashed_backend("glow 1000", 1100), Some(RenderBackend::Glow));
         assert_eq!(crashed_backend("wgpu 1000", 1100), Some(RenderBackend::Wgpu));

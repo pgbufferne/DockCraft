@@ -728,6 +728,15 @@ mod tests {
     }
 
     #[test]
+    fn the_example_file_documents_the_real_defaults() {
+        // `config/config.example.toml` annonce « valeurs par défaut ci-dessous » : il ne doit pas dériver du code.
+        let example = Config::parse(include_str!("../../../config/config.example.toml")).expect("l'exemple doit rester valide");
+        let d = Config::default();
+        assert_eq!(example.dock, d.dock, "section [dock] de l'exemple ≠ valeurs par défaut");
+        assert_eq!(example.render, d.render, "section [render] de l'exemple ≠ valeurs par défaut");
+    }
+
+    #[test]
     fn defaults_match_the_specification() {
         let d = DockConfig::default();
         assert_eq!((d.icon_size, d.magnification_enabled, d.magnification_scale, d.theme, d.opacity), (48.0, true, 1.6, ThemeMode::Auto, 0.85));

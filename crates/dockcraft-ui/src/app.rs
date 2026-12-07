@@ -45,10 +45,22 @@ use crate::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum UiError {
+    /// Fenêtre ou moteur de rendu (winit, OpenGL, wgpu) : seul cas où un changement de moteur peut aider.
     #[error("interface graphique: {0}")]
     Gui(String),
+    /// Échec dans notre propre code au démarrage (socket IPC déjà pris, serveur d'affichage…) : sans rapport avec le rendu.
+    #[error("démarrage de l'application: {0}")]
+    App(String),
     #[error(transparent)]
     Backend(#[from] BackendError),
+}
+
+impl UiError {
+    /// L'erreur vient-elle de la création de la fenêtre ou du moteur de rendu ? Seul ce cas justifie le repli glow → wgpu :
+    /// une seconde instance (socket IPC déjà pris) ne doit pas faire basculer la configuration sur un autre moteur.
+    pub fn is_renderer_failure(&self) -> bool {
+        matches!(self, UiError::Gui(_))
+    }
 }
 
 pub struct RunArgs {
@@ -289,8 +301,13 @@ impl DockApp {
         if let Some(path) = &socket_path {
             let handler = Arc::new(IpcHandler { model: Arc::clone(&model), index: Arc::clone(&index), tx: Mutex::new(ctx_tx), ctx: ctx.clone(), diag: Arc::clone(&diag) });
             // Socket Unix ou named pipe selon la plateforme : même appel (`dockcraft_platform::ipc_transport`).
-            ipc_transport::serve(path, handler)?;
-            tracing::info!("IPC à l'écoute sur {}", path.display());
+            match ipc_transport::serve(path, handler) {
+                Ok(_) => tracing::info!("IPC à l'écoute sur {}", path.display()),
+                // Une autre instance répond déjà : on s'arrête (le message est celui de `serve`).
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(e.into()),
+                // Tout autre échec (dossier d'exécution absent, droits…) prive seulement le Dock de sa CLI / de MCP.
+                Err(e) => tracing::warn!("IPC indisponible sur {} : {e} (le Dock démarre sans)", path.display()),
+            }
         }
 
         let icons = IconLoader::new(&ctx, Arc::clone(&backend));
@@ -1617,8 +1634,13 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
         ..Default::default()
     };
 
-    eframe::run_native("DockCraft", options, Box::new(move |cc| Ok(Box::new(DockApp::new(cc, args)?)))).map_err(|e| UiError::Gui(e.to_string()))
+    eframe::run_native("DockCraft", options, Box::new(move |cc| Ok(Box::new(DockApp::new(cc, args)?)))).map_err(|e| match e {
+        // Erreur remontée par `DockApp::new` (notre code), pas par le moteur de rendu.
+        eframe::Error::AppCreation(inner) => UiError::App(inner.to_string()),
+        other => UiError::Gui(other.to_string()),
+    })
 }
+
 fn pick_folder_dialog() -> Option<PathBuf> {
     #[cfg(windows)]
     {
