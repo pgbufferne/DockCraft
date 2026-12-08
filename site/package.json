@@ -1,0 +1,11 @@
+{
+  "name": "dockcraft-site",
+  "private": true,
+  "description": "Page web de DockCraft : CSS Tailwind compilé à l'avance, polices auto-hébergées",
+  "scripts": {
+    "build": "tailwindcss -i src/input.css -o assets/site.css --minify"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.17"
+  }
+}

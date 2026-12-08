@@ -1,0 +1,31 @@
+/*! DockCraft site — feuille de style générée par Tailwind CSS v3.4.17 (licence MIT, © Tailwind Labs, Inc., https://tailwindcss.com).
+    Sa couche de base reprend modern-normalize (licence MIT, © Nicolas Gallagher et Sindre Sorhus). Ne pas modifier à la main : `npm run build`. */
+/* Polices auto-hébergées (licence OFL, voir assets/fonts/) : aucune requête vers un service tiers.
+   Manrope est une police variable (graisses 200 à 800) ; JetBrains Mono est fournie en 400 et 500. Sous-ensemble « latin »
+   (français, anglais, ponctuation générale) ; les autres caractères (│, emojis) retombent sur la police système. */
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 200 800;
+  src: url(fonts/manrope-latin-wght-normal.woff2) format('woff2-variations'), url(fonts/manrope-latin-wght-normal.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url(fonts/jetbrains-mono-latin-400-normal.woff2) format('woff2');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url(fonts/jetbrains-mono-latin-500-normal.woff2) format('woff2');
+}
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
