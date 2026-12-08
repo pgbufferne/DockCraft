@@ -23,8 +23,8 @@ use std::{
 };
 
 // Réexportés : `Handler` / `ClientError` doivent exister sous Windows comme sous Unix.
-pub use dockcraft_core::ipc::{ClientError, Handler, parse_reply, serve_lines};
 use dockcraft_core::ipc::Command;
+pub use dockcraft_core::ipc::{ClientError, Handler, parse_reply, serve_lines};
 use serde_json::Value;
 use windows::{
     Win32::{
@@ -43,11 +43,7 @@ const BUFFER: u32 = 64 * 1024;
 
 /// `\\.\pipe\dockcraft-<nom d'utilisateur>` (caractères restreints à `[A-Za-z0-9_-]`).
 pub fn default_socket_path() -> PathBuf {
-    let user: String = std::env::var("USERNAME")
-        .unwrap_or_default()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
+    let user: String = std::env::var("USERNAME").unwrap_or_default().chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
     let user = if user.is_empty() { "user".to_owned() } else { user };
     PathBuf::from(format!(r"\\.\pipe\dockcraft-{user}"))
 }

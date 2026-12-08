@@ -1,6 +1,11 @@
 //! Lancement d'applications : détaché du Dock (son propre groupe de processus, entrées/sorties coupées).
 
-use std::{io, os::unix::process::CommandExt, path::{Path, PathBuf}, process::{Command, Stdio}};
+use std::{
+    io,
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
 
 use crate::desktop_entry::{DesktopEntry, expand_exec};
 
@@ -8,12 +13,7 @@ use crate::desktop_entry::{DesktopEntry, expand_exec};
 /// Les fichiers déposés sur l'icône remplacent les codes `%f %F %u %U`.
 pub fn launch_entry(entry: &DesktopEntry, action: Option<&str>, files: &[PathBuf]) -> io::Result<()> {
     let exec = match action {
-        Some(id) => entry
-            .actions
-            .iter()
-            .find(|a| a.id == id)
-            .map(|a| a.exec.as_str())
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("action « {id} » inconnue pour {}", entry.id)))?,
+        Some(id) => entry.actions.iter().find(|a| a.id == id).map(|a| a.exec.as_str()).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("action « {id} » inconnue pour {}", entry.id)))?,
         None => entry.exec.as_str(),
     };
     let mut argv = expand_exec(exec, entry, files);
@@ -21,9 +21,8 @@ pub fn launch_entry(entry: &DesktopEntry, action: Option<&str>, files: &[PathBuf
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "ligne Exec vide"));
     }
     if entry.terminal && action.is_none() {
-        let terminal = pick_terminal(std::env::var("TERMINAL").ok().as_deref(), command_in_path).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::NotFound, "aucun terminal trouvé pour lancer cette application (définir la variable TERMINAL)")
-        })?;
+        let terminal = pick_terminal(std::env::var("TERMINAL").ok().as_deref(), command_in_path)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "aucun terminal trouvé pour lancer cette application (définir la variable TERMINAL)"))?;
         argv.splice(0..0, terminal);
     }
     spawn_detached(&argv)
@@ -64,9 +63,7 @@ fn command_in_path(name: &str) -> bool {
     if name.contains('/') {
         return Path::new(name).metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
     }
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| dir.join(name).metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
-    })
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)))
 }
 
 /// Ouvre un dossier ou un fichier avec l'application par défaut.
@@ -81,14 +78,7 @@ pub fn open_trash() -> io::Result<()> {
 
 pub fn spawn_detached(argv: &[String]) -> io::Result<()> {
     let (prog, args) = argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "commande vide"))?;
-    let mut child = Command::new(prog)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .env_remove("DESKTOP_STARTUP_ID")
-        .spawn()?;
+    let mut child = Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).env_remove("DESKTOP_STARTUP_ID").spawn()?;
     // Évite les zombies sans bloquer l'UI.
     std::thread::spawn(move || {
         let _ = child.wait();

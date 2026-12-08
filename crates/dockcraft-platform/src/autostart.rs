@@ -81,18 +81,12 @@ fn desktop_exec_quote(arg: &str) -> String {
 /// on retrouve le chemin réel (le nouvel exécutable installé au même endroit) pour ne pas écrire un lancement cassé.
 #[cfg(any(target_os = "linux", test))]
 fn installed_exe_path(exe: std::path::PathBuf) -> std::path::PathBuf {
-    exe.to_str()
-        .and_then(|s| s.strip_suffix(" (deleted)"))
-        .map(std::path::PathBuf::from)
-        .filter(|real| real.exists())
-        .unwrap_or(exe)
+    exe.to_str().and_then(|s| s.strip_suffix(" (deleted)")).map(std::path::PathBuf::from).filter(|real| real.exists()).unwrap_or(exe)
 }
 
 #[cfg(target_os = "linux")]
 fn desktop_file_path() -> Option<std::path::PathBuf> {
-    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))?;
     Some(config_dir.join("autostart").join("dockcraft.desktop"))
 }
 
@@ -119,16 +113,9 @@ fn win32_set_enabled(enable: bool) -> std::io::Result<()> {
             .creation_flags(CREATE_NO_WINDOW)
             .status()?
     } else {
-        std::process::Command::new("reg")
-            .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "DockCraft", "/f"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()?
+        std::process::Command::new("reg").args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "DockCraft", "/f"]).creation_flags(CREATE_NO_WINDOW).status()?
     };
-    if status.success() || !enable {
-        Ok(())
-    } else {
-        Err(std::io::Error::other("échec de la mise à jour du Registre Windows"))
-    }
+    if status.success() || !enable { Ok(()) } else { Err(std::io::Error::other("échec de la mise à jour du Registre Windows")) }
 }
 
 #[cfg(test)]

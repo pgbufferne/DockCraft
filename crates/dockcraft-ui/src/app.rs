@@ -28,19 +28,16 @@ use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKin
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::{Value, json};
 
-
 use crate::{
     icons::IconLoader,
     launcher::{Launcher, Outcome},
-    render::{Frame, bounce_offset, palette},
     menu_builders::{self, AppEntryData, AppMenuData, CategoryData, WindowEntry},
     menu_ui::{MenuCommand, MenuItem, MenuSession},
-    settings_ui::{PrefsEnv, PrefsWindow, Tab},
-    visibility::{Inputs, Visibility, Zone},
-    stack_ui::{StackOutcome, StackPopup},
     preview_ui::{PreviewOutcome, PreviewWindowItem, WindowPreviewPopup},
-
-
+    render::{Frame, bounce_offset, palette},
+    settings_ui::{PrefsEnv, PrefsWindow, Tab},
+    stack_ui::{StackOutcome, StackPopup},
+    visibility::{Inputs, Visibility, Zone},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -145,7 +142,6 @@ fn window_rect(pos: DockPosition, m: &Metrics, mon: PxRect, ppp: f32) -> PxRect 
     }
 }
 
-
 /// Ce qui est sous le curseur lors d'un clic droit : détermine le menu affiché.
 #[derive(Debug, Clone)]
 enum MenuTarget {
@@ -218,12 +214,11 @@ struct DockApp {
     metrics: Metrics,
 
     launcher: Option<Launcher>,
-    launcher_closed_at: Option<Instant>,    
+    launcher_closed_at: Option<Instant>,
     menu: Option<MenuSession>,
     stack_popup: Option<StackPopup>,
     preview_popup: Option<WindowPreviewPopup>,
     ignore_next_stack_click: bool,
-
 
     /// Levé par le thread qui vide la corbeille : l'icône (pleine/vide) doit être réévaluée.
     trash_refresh: Arc<AtomicBool>,
@@ -291,7 +286,6 @@ impl DockApp {
                 None
             }
         };
-
 
         // Commandes IPC (CLI / agents MCP).
         let diag = Arc::new(Mutex::new(Value::Null));
@@ -367,22 +361,18 @@ impl DockApp {
         self.model.lock().unwrap_or_else(|e| e.into_inner())
     }
     fn add_stack_folder(&mut self, ctx: &egui::Context, folder: PathBuf) {
-    if !folder.is_dir() {
-        return;
-    }
-    let path_str = folder.to_string_lossy().into_owned();
-    let already = self.cfg.stacks.iter().any(|s| dockcraft_core::config::expand_tilde(&s.path) == folder || s.path == path_str);
-    if !already {
-        self.edit_config(ctx, |c| {
-            c.stacks.push(StackConfig {
-                path: path_str,
-                label: None,
-                display: dockcraft_core::config::StackDisplay::Fan,
+        if !folder.is_dir() {
+            return;
+        }
+        let path_str = folder.to_string_lossy().into_owned();
+        let already = self.cfg.stacks.iter().any(|s| dockcraft_core::config::expand_tilde(&s.path) == folder || s.path == path_str);
+        if !already {
+            self.edit_config(ctx, |c| {
+                c.stacks.push(StackConfig { path: path_str, label: None, display: dockcraft_core::config::StackDisplay::Fan });
             });
-        });
-        self.flush_config();
+            self.flush_config();
+        }
     }
-}
 
     // ── configuration : application immédiate, sauvegarde différée ──────────
 
@@ -557,11 +547,13 @@ impl DockApp {
                     ctx.request_repaint();
                 }
                 if let Some(want) = self.wanted_rect.filter(|w| *w != g)
-                    && self.reasserts < 3 && self.geom_polls.is_multiple_of(8) {
-                        self.reasserts += 1;
-                        tracing::debug!("fenêtre du Dock: demandé {want:?}, obtenu {g:?} — nouvelle demande");
-                        let _ = self.backend.place_window(win, want);
-                    }
+                    && self.reasserts < 3
+                    && self.geom_polls.is_multiple_of(8)
+                {
+                    self.reasserts += 1;
+                    tracing::debug!("fenêtre du Dock: demandé {want:?}, obtenu {g:?} — nouvelle demande");
+                    let _ = self.backend.place_window(win, want);
+                }
             }
             Err(e) => tracing::warn!("géométrie de la fenêtre: {e}"),
         }
@@ -594,11 +586,8 @@ impl DockApp {
     /// le centre du **moniteur** vu depuis la position **réelle** de la fenêtre.
     fn strip_center(&self, ppp: f32, fr: &Frame) -> f32 {
         let Some(g) = self.win_geom else { return fr.main_len() / 2.0 };
-        let (monitor_center, window_origin) = if self.cfg.dock.position.is_horizontal() {
-            (self.monitor.x as f32 + self.monitor.w as f32 / 2.0, g.x as f32)
-        } else {
-            (self.monitor.y as f32 + self.monitor.h as f32 / 2.0, g.y as f32)
-        };
+        let (monitor_center, window_origin) =
+            if self.cfg.dock.position.is_horizontal() { (self.monitor.x as f32 + self.monitor.w as f32 / 2.0, g.x as f32) } else { (self.monitor.y as f32 + self.monitor.h as f32 / 2.0, g.y as f32) };
         (monitor_center - window_origin) / ppp
     }
 
@@ -655,7 +644,13 @@ impl DockApp {
         let monitors = self
             .screen
             .as_ref()
-            .map(|s| ordered_monitors(s).iter().enumerate().map(|(i, m)| format!("{i} — {} ({}×{}){}", if m.name.is_empty() { "écran" } else { &m.name }, m.rect.w, m.rect.h, if m.primary { " · principal" } else { "" })).collect())
+            .map(|s| {
+                ordered_monitors(s)
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| format!("{i} — {} ({}×{}){}", if m.name.is_empty() { "écran" } else { &m.name }, m.rect.w, m.rect.h, if m.primary { " · principal" } else { "" }))
+                    .collect()
+            })
             .unwrap_or_default();
         let m = self.monitor;
         PrefsEnv {
@@ -730,7 +725,7 @@ impl DockApp {
                 let pinned = item.app_id.as_ref().is_some_and(|a| model.pinned.contains(a));
                 menu_builders::app_menu_items(&AppMenuData { app_id: item.app_id.clone(), windows, actions, pinned }, &self.cfg, lang)
             }
-           ItemKind::Minimized => {
+            ItemKind::Minimized => {
                 if item.windows.len() > 1 {
                     let model = self.model();
                     let windows = item
@@ -798,7 +793,6 @@ impl DockApp {
         let dock_icon_hovered = self.hovered.as_ref().is_some_and(|h| h.key == popup.item_key && !h.windows.is_empty());
         let pointer_down = ctx.input(|i| i.pointer.any_down()) || self.backend.any_pointer_button_down();
         match popup.show(ctx, &*self.backend, &mut self.icons, dark, ctx.pixels_per_point(), dock_icon_hovered, pointer_down) {
-
             PreviewOutcome::Keep => self.preview_popup = Some(popup),
             PreviewOutcome::Close => {}
             PreviewOutcome::Activate(w) => {
@@ -813,7 +807,6 @@ impl DockApp {
             }
         }
     }
-
 
     /// Modifie la configuration (appliquée tout de suite, sauvegardée avec le debounce habituel).
     fn edit_config(&mut self, ctx: &egui::Context, edit: impl FnOnce(&mut Config)) {
@@ -905,7 +898,6 @@ impl DockApp {
             // `_NET_CLOSE_WINDOW` : fermeture « polie » par le WM (l'appli peut demander confirmation).
             MenuCommand::CloseWindows(ids) => ids.into_iter().for_each(|w| warn("fermeture de la fenêtre", self.backend.close_window(w).map_err(|e| e.to_string()))),
             // ── zone 3 ──
-
             MenuCommand::SetStackDisplay { key, display } => {
                 self.edit_config(ctx, |c| {
                     if let Some(s) = c.stacks.iter_mut().find(|s| format!("stack:{}", s.path) == key) {
@@ -951,7 +943,7 @@ impl DockApp {
         let Some(mut launcher) = self.launcher.take() else { return };
         let dark = self.dark_mode(ctx);
         let lang = self.cfg.dock.language;
-        match launcher.show(ctx, &*self.backend,&mut self.icons, dark, self.monitor, ctx.pixels_per_point(), lang) {
+        match launcher.show(ctx, &*self.backend, &mut self.icons, dark, self.monitor, ctx.pixels_per_point(), lang) {
             Outcome::Keep => self.launcher = Some(launcher),
             Outcome::Close => {
                 self.launcher_closed_at = Some(Instant::now());
@@ -984,21 +976,14 @@ impl DockApp {
 
             // Application en arrière-plan (systray) sans fenêtre : un clic la relance.
             // On évite le log d'erreur si l'item n'a pas d'app_id associé.
-            ItemKind::App if item.windows.is_empty() => {
-                item.app_id.as_deref().map_or(Ok(()), |_id| self.launch_app(item, &[]))
-            }
+            ItemKind::App if item.windows.is_empty() => item.app_id.as_deref().map_or(Ok(()), |_id| self.launch_app(item, &[])),
             ItemKind::App | ItemKind::Minimized => {
                 use dockcraft_core::config::ActiveClickAction;
                 let action = self.cfg.dock.active_click_action;
                 let (active_win, visible_wins) = {
                     let model = self.model();
                     let active_in_item = model.active.filter(|a| item.windows.contains(a));
-                    let visible: Vec<_> = item
-                        .windows
-                        .iter()
-                        .copied()
-                        .filter(|id| model.windows.iter().any(|w| w.id == *id && !w.minimized))
-                        .collect();
+                    let visible: Vec<_> = item.windows.iter().copied().filter(|id| model.windows.iter().any(|w| w.id == *id && !w.minimized)).collect();
                     (active_in_item, visible)
                 };
 
@@ -1010,9 +995,7 @@ impl DockApp {
                             }
                             Ok(())
                         }
-                        ActiveClickAction::MinimizeActive if visible_wins.len() == 1 => {
-                            self.backend.minimize_window(visible_wins[0]).map_err(|e| e.to_string())
-                        }
+                        ActiveClickAction::MinimizeActive if visible_wins.len() == 1 => self.backend.minimize_window(visible_wins[0]).map_err(|e| e.to_string()),
                         ActiveClickAction::MinimizeActive if item.windows.len() > 1 => {
                             let target = self.model().next_window(&item.windows);
                             target.map_or(Ok(()), |w| self.backend.activate_window(w).map_err(|e| e.to_string()))
@@ -1028,8 +1011,6 @@ impl DockApp {
                     target.map_or(Ok(()), |w| self.backend.activate_window(w).map_err(|e| e.to_string()))
                 }
             }
-
-
 
             ItemKind::Stack => item.folder.as_deref().map_or(Ok(()), |p| launch::open_path(p).map_err(|e| e.to_string())),
             ItemKind::Trash => launch::open_trash().map_err(|e| e.to_string()),
@@ -1096,7 +1077,7 @@ impl DockApp {
         let layout = std::mem::take(&mut self.layout);
         let slots = layout.slots(self.cfg.dock.strict_zones);
 
-         // 1. Calcul adaptatif de la taille (palier 1 : regroupement Zone 3 ; palier 2 : réduction jusqu'à 24 px ; palier 3 : défilement molette).
+        // 1. Calcul adaptatif de la taille (palier 1 : regroupement Zone 3 ; palier 2 : réduction jusqu'à 24 px ; palier 3 : défilement molette).
         const MIN_ICON_SIZE: f32 = 24.0;
         let avail_len = (base.main_len() - 2.0 * m.margin - m.grow).max(64.0);
         let cap = ((avail_len - 2.0 * m.pad) / (m.icon + m.gap)).floor().max(4.0) as usize;
@@ -1139,7 +1120,6 @@ impl DockApp {
             self.geom_polls = self.geom_polls.max(15);
         }
 
-
         // 2. Horloge et zone du curseur.
         let now = Instant::now();
         let dt = now.duration_since(self.last_tick).as_secs_f32().min(0.1);
@@ -1150,7 +1130,11 @@ impl DockApp {
         let dock_open = hide_mode == HideMode::AlwaysVisible || self.visibility.is_revealed() || self.visibility.value() > 0.02;
         let zone = match pointer {
             Some(p) if dock_open => {
-                if base.cross_of(p) <= reach { Zone::Dock } else { Zone::Away }
+                if base.cross_of(p) <= reach {
+                    Zone::Dock
+                } else {
+                    Zone::Away
+                }
             }
             Some(p) if base.cross_of(p) <= EDGE_PX / ppp => Zone::Edge,
             _ => Zone::Away,
@@ -1163,22 +1147,17 @@ impl DockApp {
 
         // 3. Masquage : machine à états (délai de réapparition, esquive de la fenêtre active…).
         let overlaps = hide_mode == HideMode::IntelligentDodge && self.active_overlaps_dock(ppp);
-         let force = self.launcher.is_some() || self.menu.is_some() || self.stack_popup.is_some() || self.preview_popup.is_some();
+        let force = self.launcher.is_some() || self.menu.is_some() || self.stack_popup.is_some() || self.preview_popup.is_some();
         self.visibility.update(now, dt, &Inputs { mode: hide_mode, reveal_delay: Duration::from_millis(self.cfg.dock.reveal_delay_ms), overlaps_active_window: overlaps, zone, force_visible: force });
-         if self.visibility.value() <= 0.001 {
+        if self.visibility.value() <= 0.001 {
             // Entièrement masqué : seule la bande de contact sous le Dock réel reçoit le curseur.
-            let (s0, s1) = if self.strip_extent.1 > self.strip_extent.0 {
-                (self.strip_extent.0.max(0.0), self.strip_extent.1.min(base.main_len()))
-            } else {
-                (0.0, base.main_len())
-            };
+            let (s0, s1) = if self.strip_extent.1 > self.strip_extent.0 { (self.strip_extent.0.max(0.0), self.strip_extent.1.min(base.main_len())) } else { (0.0, base.main_len()) };
             let strip_rect = base.rect((s0, s1), (0.0, EDGE_PX / ppp));
             let was_empty_or_different = self.last_region.as_ref().is_none_or(|r| r.first().is_none_or(|first| first.h > EDGE_PX.ceil() as u32 + 2 && first.w > EDGE_PX.ceil() as u32 + 2));
             self.update_input_region(strip_rect, ppp);
-            if was_empty_or_different
-                && let Some(win) = self.native {
-                    let _ = self.backend.setup_dock_window(win, self.cfg.dock.position);
-                }
+            if was_empty_or_different && let Some(win) = self.native {
+                let _ = self.backend.setup_dock_window(win, self.cfg.dock.position);
+            }
             self.layout = layout;
             self.schedule_wakes(&ctx, now);
             return;
@@ -1224,11 +1203,7 @@ impl DockApp {
         let strip_layout = magnify::layout_strip(&strip, origin, cursor, &params);
 
         // 6. Socle « verre » (borné à l'écran en cas de défilement).
-        let (vis_start, vis_end) = if max_scroll > 0.0 {
-            (m.margin, base.main_len() - m.margin)
-        } else {
-            (strip_layout.start - eff_pad, strip_layout.end + eff_pad)
-        };
+        let (vis_start, vis_end) = if max_scroll > 0.0 { (m.margin, base.main_len() - m.margin) } else { (strip_layout.start - eff_pad, strip_layout.end + eff_pad) };
         let shelf = fr.rect((vis_start, vis_end), (m.margin, m.margin + eff_shelf));
         let painter = ui.painter();
         let radius = CornerRadius::from(self.cfg.dock.corner_radius * fit_scale.max(0.75));
@@ -1270,11 +1245,10 @@ impl DockApp {
                     });
                     let is_dragged = item.app_id.as_ref().is_some_and(|a| self.drag_pinned.as_deref() == Some(a.as_str()));
                     let mut rect = fr.rect((span.start, span.end()), (icon_cross + lift, icon_cross + lift + span.size));
-                    if is_dragged
-                        && let Some(p) = pointer {
-                            let delta = fr.main_of(p) - span.center();
-                            rect = if pos.is_horizontal() { rect.translate(vec2(delta, -4.0)) } else { rect.translate(vec2(4.0, delta)) };
-                        }
+                    if is_dragged && let Some(p) = pointer {
+                        let delta = fr.main_of(p) - span.center();
+                        rect = if pos.is_horizontal() { rect.translate(vec2(delta, -4.0)) } else { rect.translate(vec2(4.0, delta)) };
+                    }
 
                     let tint = if is_dragged { Color32::from_white_alpha(200) } else { Color32::WHITE };
                     match self.icons.texture(&item.icon, tex_px) {
@@ -1313,24 +1287,26 @@ impl DockApp {
                         }
                         if let (Some(drag_id), Some(p)) = (&self.drag_pinned, pointer) {
                             let cursor_main = fr.main_of(p);
-                            if cursor_main >= span.start && cursor_main <= span.end()
+                            if cursor_main >= span.start
+                                && cursor_main <= span.end()
                                 && let Some(target_id) = &item.app_id
-                                    && drag_id != target_id {
-                                        let moved = {
-                                            let mut model = self.model();
-                                            let from = model.pinned.iter().position(|x| x == drag_id);
-                                            let to = model.pinned.iter().position(|x| x == target_id);
-                                            if let (Some(f), Some(t)) = (from, to) {
-                                                model.move_pinned(f, t);
-                                                true
-                                            } else {
-                                                false
-                                            }
-                                        };
-                                        if moved {
-                                            self.layout_dirty = true;
-                                        }
+                                && drag_id != target_id
+                            {
+                                let moved = {
+                                    let mut model = self.model();
+                                    let from = model.pinned.iter().position(|x| x == drag_id);
+                                    let to = model.pinned.iter().position(|x| x == target_id);
+                                    if let (Some(f), Some(t)) = (from, to) {
+                                        model.move_pinned(f, t);
+                                        true
+                                    } else {
+                                        false
                                     }
+                                };
+                                if moved {
+                                    self.layout_dirty = true;
+                                }
+                            }
                         }
                     }
 
@@ -1344,12 +1320,13 @@ impl DockApp {
                     }
 
                     // Clic droit : le menu dépend de l'élément survolé (icône d'app, lanceur, zone 3…).
-                    if resp.secondary_clicked() && self.drag_pinned.is_none()
-                        && let Some(p) = resp.interact_pointer_pos() {
-                            menu_request = Some((MenuTarget::Item((*item).clone()), p));
-                        }
-}
-                
+                    if resp.secondary_clicked()
+                        && self.drag_pinned.is_none()
+                        && let Some(p) = resp.interact_pointer_pos()
+                    {
+                        menu_request = Some((MenuTarget::Item((*item).clone()), p));
+                    }
+                }
             }
         }
 
@@ -1357,12 +1334,13 @@ impl DockApp {
         for (si, rect) in separators {
             let resp = ui.interact(rect, ui.scope_id().with(("sep", si)), Sense::click());
             if resp.secondary_clicked()
-                && let Some(p) = resp.interact_pointer_pos() {
-                    menu_request = Some((MenuTarget::Global, p)); // trait séparateur : menu global direct
-                }
+                && let Some(p) = resp.interact_pointer_pos()
+            {
+                menu_request = Some((MenuTarget::Global, p)); // trait séparateur : menu global direct
+            }
         }
 
-         // 9. Aperçu au survol (Désactivé = étiquette macOS simple ; Liste / Miniatures = popup interactif).
+        // 9. Aperçu au survol (Désactivé = étiquette macOS simple ; Liste / Miniatures = popup interactif).
         let preview_mode = self.cfg.dock.hover_window_preview;
         if let (true, Some(hov), Some((text, rect))) = (self.menu.is_none() && self.stack_popup.is_none(), hovered.as_ref(), label) {
             if preview_mode != HoverPreviewMode::Off && !hovered_windows.is_empty() {
@@ -1371,12 +1349,7 @@ impl DockApp {
                     hovered_windows
                         .iter()
                         .filter_map(|id| model.windows.iter().find(|w| w.id == *id))
-                        .map(|w| PreviewWindowItem {
-                            id: w.id,
-                            title: w.title.clone(),
-                            minimized: w.minimized,
-                            active: model.active == Some(w.id),
-                        })
+                        .map(|w| PreviewWindowItem { id: w.id, title: w.title.clone(), minimized: w.minimized, active: model.active == Some(w.id) })
                         .collect()
                 };
                 if !items.is_empty() {
@@ -1396,15 +1369,7 @@ impl DockApp {
                             p.update_target(items, anchor);
                         }
                         _ => {
-                            self.preview_popup = Some(WindowPreviewPopup::new(
-                                hov.key.clone(),
-                                text,
-                                preview_mode,
-                                items,
-                                anchor,
-                                pos,
-                                monitor,
-                            ));
+                            self.preview_popup = Some(WindowPreviewPopup::new(hov.key.clone(), text, preview_mode, items, anchor, pos, monitor));
                         }
                     }
                 }
@@ -1425,7 +1390,6 @@ impl DockApp {
                 painter.galley(pos2(bubble.left() + 8.0, bubble.top() + 4.0), galley, pal.label_fg);
             }
         }
-
 
         // 10. Région cliquable : le reste de la fenêtre (transparent) laisse passer les clics.
         let reach_out = if self.intensity > 0.01 || inside.is_some() { m.margin + eff_shelf + eff_grow + eff_icon * 0.5 } else { m.margin + eff_shelf };
@@ -1455,10 +1419,11 @@ impl DockApp {
             }
             if !files.is_empty()
                 && let Some(item) = self.hovered.clone().filter(|i| i.kind == ItemKind::App)
-                    && let Some(_id) = item.app_id.as_deref()
-                        && let Err(e) = self.launch_app(&item, &files) {
-                            tracing::warn!("ouverture de fichiers avec « {} »: {e}", item.label);
-                        }
+                && let Some(_id) = item.app_id.as_deref()
+                && let Err(e) = self.launch_app(&item, &files)
+            {
+                tracing::warn!("ouverture de fichiers avec « {} »: {e}", item.label);
+            }
         }
 
         if let Some((item, rect)) = clicked {
@@ -1481,9 +1446,8 @@ impl DockApp {
                     let monitor = Rect::from_min_size(pos2(mon.x as f32 / ppp, mon.y as f32 / ppp), vec2(mon.w as f32 / ppp, mon.h as f32 / ppp));
                     self.stack_popup = Some(StackPopup::new(folder, item.label.clone(), item.stack_display.unwrap_or_default(), local_anchor + origin, pos, monitor, self.cfg.dock.language));
                 }
-
             } else {
-                    self.click(&ctx, &item);
+                self.click(&ctx, &item);
             }
         }
 
@@ -1551,7 +1515,6 @@ impl eframe::App for DockApp {
             let layout = self.model().build_layout_with_capacity(&self.cfg, &*self.index, self.max_dock_items, lang);
             self.layout = layout;
         }
-
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1564,8 +1527,6 @@ impl eframe::App for DockApp {
         self.show_prefs(&ctx);
     }
 
-
-    
     /// Fond totalement transparent : seul ce que `paint` dessine est visible.
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
@@ -1591,13 +1552,11 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
     let mon = select_monitor(&screen, args.config.dock.monitor_index).rect;
     let r = window_rect(args.config.dock.position, &m, mon, 1.0);
 
-    let app_icon = image::load_from_memory(include_bytes!("../../../assets/dockcraft.png"))
-        .ok()
-        .map(|img| {
-            let rgba = img.to_rgba8();
-            let (w, h) = rgba.dimensions();
-            egui::IconData { rgba: rgba.into_raw(), width: w, height: h }
-        });
+    let app_icon = image::load_from_memory(include_bytes!("../../../assets/dockcraft.png")).ok().map(|img| {
+        let rgba = img.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        egui::IconData { rgba: rgba.into_raw(), width: w, height: h }
+    });
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("DockCraft")
@@ -1637,27 +1596,21 @@ fn pick_folder_dialog() -> Option<PathBuf> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let script = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = 'Choisir un dossier à ajouter au Dock'; if ($f.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $f.SelectedPath }";
-        let out = std::process::Command::new("powershell")
-            .args(["-NoProfile", "-STA", "-Command", script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
+        let out = std::process::Command::new("powershell").args(["-NoProfile", "-STA", "-Command", script]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         (!s.is_empty()).then(|| PathBuf::from(s))
     }
     #[cfg(not(windows))]
     {
-        for (bin, args) in [
-            ("zenity", vec!["--file-selection", "--directory", "--title=Ajouter un dossier au Dock"]),
-            ("kdialog", vec!["--getexistingdirectory", "."]),
-        ] {
+        for (bin, args) in [("zenity", vec!["--file-selection", "--directory", "--title=Ajouter un dossier au Dock"]), ("kdialog", vec!["--getexistingdirectory", "."])] {
             if let Ok(out) = std::process::Command::new(bin).args(&args).output()
-                && out.status.success() {
-                    let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
-                    if !s.is_empty() {
-                        return Some(PathBuf::from(s));
-                    }
+                && out.status.success()
+            {
+                let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+                if !s.is_empty() {
+                    return Some(PathBuf::from(s));
                 }
+            }
         }
         None
     }

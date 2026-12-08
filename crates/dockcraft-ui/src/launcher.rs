@@ -45,16 +45,7 @@ impl Launcher {
             })
             .collect();
         entries.sort_by_key(|(_, e)| e.name.to_lowercase());
-        Self {
-            query: String::new(),
-            entries,
-            selected: 0,
-            scroll_to_selected: false,
-            focus_search: true,
-            had_focus: false,
-            styled: false,
-            opened: Instant::now(),
-        }
+        Self { query: String::new(), entries, selected: 0, scroll_to_selected: false, focus_search: true, had_focus: false, styled: false, opened: Instant::now() }
     }
 
     /// Entrées correspondant à tous les mots de la requête (copie de simples `Arc`).
@@ -66,16 +57,7 @@ impl Launcher {
     /// Dessine la fenêtre (à appeler à chaque image tant qu'elle doit rester ouverte).
     // Fonction de dessin appelée à chaque image : ses paramètres sont tous nécessaires et indépendants.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
-        backend: &dyn DesktopBackend,
-        icons: &mut IconLoader,
-        dark: bool,
-        monitor: PxRect,
-        ppp: f32,
-        lang: Language,
-    ) -> Outcome {
+    pub fn show(&mut self, ctx: &egui::Context, backend: &dyn DesktopBackend, icons: &mut IconLoader, dark: bool, monitor: PxRect, ppp: f32, lang: Language) -> Outcome {
         let s = dockcraft_core::i18n::strings(lang);
         let (mx, my, mw, mh) = (monitor.x as f32 / ppp, monitor.y as f32 / ppp, monitor.w as f32 / ppp, monitor.h as f32 / ppp);
         let builder = egui::ViewportBuilder::default()
@@ -89,7 +71,6 @@ impl Launcher {
             .with_window_type(egui::X11WindowType::Normal)
             .with_inner_size([WIDTH, HEIGHT])
             .with_position([mx + (mw - WIDTH) / 2.0, my + (mh - HEIGHT) / 2.0 - 40.0]);
-
 
         let mut outcome = Outcome::Keep;
         let mut launcher_hovered = false;
@@ -106,13 +87,22 @@ impl Launcher {
                 self.styled = true;
             }
 
-
-
-
             let (bg, fg, dim, accent, border) = if dark {
-                (Color32::from_rgba_unmultiplied(30, 32, 40, 242), Color32::from_rgb(236, 238, 244), Color32::from_rgb(150, 156, 170), Color32::from_rgba_unmultiplied(120, 150, 255, 70), Color32::from_rgba_unmultiplied(255, 255, 255, 40))
+                (
+                    Color32::from_rgba_unmultiplied(30, 32, 40, 242),
+                    Color32::from_rgb(236, 238, 244),
+                    Color32::from_rgb(150, 156, 170),
+                    Color32::from_rgba_unmultiplied(120, 150, 255, 70),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 40),
+                )
             } else {
-                (Color32::from_rgba_unmultiplied(248, 249, 252, 242), Color32::from_rgb(30, 32, 38), Color32::from_rgb(110, 116, 130), Color32::from_rgba_unmultiplied(60, 100, 230, 60), Color32::from_rgba_unmultiplied(0, 0, 0, 40))
+                (
+                    Color32::from_rgba_unmultiplied(248, 249, 252, 242),
+                    Color32::from_rgb(30, 32, 38),
+                    Color32::from_rgb(110, 116, 130),
+                    Color32::from_rgba_unmultiplied(60, 100, 230, 60),
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 40),
+                )
             };
 
             // Fermeture : Échap, demande du WM, ou perte du focus après l'avoir eu.
@@ -126,10 +116,18 @@ impl Launcher {
             let total = self.filtered().len();
             let moved = ctx.input(|i| {
                 let mut d: i64 = 0;
-                if i.key_pressed(Key::ArrowRight) { d += 1 }
-                if i.key_pressed(Key::ArrowLeft) { d -= 1 }
-                if i.key_pressed(Key::ArrowDown) { d += COLUMNS as i64 }
-                if i.key_pressed(Key::ArrowUp) { d -= COLUMNS as i64 }
+                if i.key_pressed(Key::ArrowRight) {
+                    d += 1
+                }
+                if i.key_pressed(Key::ArrowLeft) {
+                    d -= 1
+                }
+                if i.key_pressed(Key::ArrowDown) {
+                    d += COLUMNS as i64
+                }
+                if i.key_pressed(Key::ArrowUp) {
+                    d -= COLUMNS as i64
+                }
                 d
             });
             if moved != 0 && total > 0 {
@@ -140,7 +138,8 @@ impl Launcher {
 
             egui::Frame::NONE.fill(bg).corner_radius(CornerRadius::from(18.0)).stroke(Stroke::new(1.0, border)).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
                 ui.visuals_mut().override_text_color = Some(fg);
-                let search = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(s.search_hint).font(FontId::proportional(19.0)).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
+                let search =
+                    ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(s.search_hint).font(FontId::proportional(19.0)).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
                 if self.focus_search || !search.has_focus() {
                     search.request_focus();
                     self.focus_search = false;
@@ -154,14 +153,9 @@ impl Launcher {
                 let list = self.filtered();
                 if list.is_empty() {
                     let available = ui.available_size();
-                    ui.allocate_ui_with_layout(
-                        available,
-                        egui::Layout::centered_and_justified(egui::Direction::TopDown),
-
-                        |ui| {
-                            ui.label(egui::RichText::new(s.no_apps).color(dim).size(16.0));
-                        },
-                    );
+                    ui.allocate_ui_with_layout(available, egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                        ui.label(egui::RichText::new(s.no_apps).color(dim).size(16.0));
+                    });
                     return;
                 }
                 self.selected = self.selected.min(list.len() - 1);
@@ -209,13 +203,12 @@ impl Launcher {
                             }
                         });
                     }
-                    });
-                    if enter
-                        && let Some(e) = list.get(self.selected) {
-                            outcome = Outcome::Launch(Arc::clone(e));
-                        }
                 });
+                if enter && let Some(e) = list.get(self.selected) {
+                    outcome = Outcome::Launch(Arc::clone(e));
+                }
             });
+        });
 
         if !launcher_hovered && backend.any_pointer_button_down() && self.opened.elapsed().as_millis() > 250 {
             outcome = Outcome::Close;

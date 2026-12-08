@@ -144,12 +144,8 @@ impl PrefsWindow {
         let cfg = self.lock().cfg.clone();
         let lang = cfg.dock.language;
         let s = dockcraft_core::i18n::strings(lang);
-        let builder = ViewportBuilder::default()
-            .with_title(s.menu_prefs)
-            .with_app_id("dockcraft-prefs")
-            .with_inner_size(PREFS_SIZE)
-            .with_min_inner_size([620.0, 460.0])
-            .with_position(center - PREFS_SIZE / 2.0);
+        let builder =
+            ViewportBuilder::default().with_title(s.menu_prefs).with_app_id("dockcraft-prefs").with_inner_size(PREFS_SIZE).with_min_inner_size([620.0, 460.0]).with_position(center - PREFS_SIZE / 2.0);
         let shared = Arc::clone(&self.shared);
         let parent = ctx.clone();
         ctx.show_viewport_deferred(self.id, builder, move |ui, _class| draw_prefs(ui, &shared, &parent));
@@ -252,10 +248,12 @@ fn paint_tab_icon(p: &Painter, tab: Tab, c: Pos2, color: Color32) {
     match tab {
         Tab::Appearance => {
             p.circle_stroke(c, 10.0, s);
-            let pts: Vec<Pos2> = (0..=16).map(|i| {
-                let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 16.0;
-                c + vec2(a.cos(), a.sin()) * 10.0 * -1.0
-            }).collect();
+            let pts: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::FRAC_PI_2 + std::f32::consts::PI * i as f32 / 16.0;
+                    c + vec2(a.cos(), a.sin()) * 10.0 * -1.0
+                })
+                .collect();
             p.add(Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         Tab::Position => {
@@ -331,7 +329,6 @@ fn row(ui: &mut Ui, c: &Colors, title: &str, hint: Option<&str>, control: impl F
     });
 }
 
-
 /// Interrupteur façon macOS.
 fn toggle(ui: &mut Ui, c: &Colors, on: &mut bool) {
     let (rect, resp) = ui.allocate_exact_size(vec2(40.0, 23.0), Sense::click());
@@ -375,7 +372,6 @@ fn segmented<T: PartialEq + Copy>(ui: &mut Ui, c: &Colors, value: &mut T, option
     }
     changed
 }
-
 
 fn slider_f32(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>, format: impl Fn(f64) -> String + 'static) {
     ui.add(egui::Slider::new(value, range).custom_formatter(move |v, _| format(v)).custom_parser(|s| s.trim().trim_end_matches(['%', 'p', 'x', ' ']).replace(',', ".").parse::<f64>().ok()));
@@ -478,7 +474,13 @@ fn edge_picker(ui: &mut Ui, c: &Colors, pos: &mut DockPosition, lang: Language) 
     for (which, r) in zones {
         let resp = ui.interact(r.expand(8.0), ui.scope_id().with(("edge", which as u8)), Sense::click());
         let selected = *pos == which;
-        let fill = if selected { c.accent } else if resp.hovered() { c.dim.gamma_multiply(0.55) } else { c.dim.gamma_multiply(0.28) };
+        let fill = if selected {
+            c.accent
+        } else if resp.hovered() {
+            c.dim.gamma_multiply(0.55)
+        } else {
+            c.dim.gamma_multiply(0.28)
+        };
         ui.painter().rect_filled(r, CornerRadius::from(7.0), fill);
         if selected {
             let horizontal = which.is_horizontal();
@@ -517,26 +519,13 @@ fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
                 ui,
                 c,
                 &mut d.active_click_action,
-                &[
-                    (ActiveClickAction::None, s.click_none),
-                    (ActiveClickAction::MinimizeActive, s.click_minimize_active),
-                    (ActiveClickAction::MinimizeAll, s.click_minimize_all),
-                ],
+                &[(ActiveClickAction::None, s.click_none), (ActiveClickAction::MinimizeActive, s.click_minimize_active), (ActiveClickAction::MinimizeAll, s.click_minimize_all)],
             );
         });
         divider(ui, c);
         row(ui, c, s.label_window_list, Some(s.hint_window_list), |ui| {
             use dockcraft_core::config::HoverPreviewMode;
-            segmented(
-                ui,
-                c,
-                &mut d.hover_window_preview,
-                &[
-                    (HoverPreviewMode::Off, s.preview_off),
-                    (HoverPreviewMode::List, s.preview_list),
-                    (HoverPreviewMode::Thumbnails, s.preview_thumbnails),
-                ],
-            );
+            segmented(ui, c, &mut d.hover_window_preview, &[(HoverPreviewMode::Off, s.preview_off), (HoverPreviewMode::List, s.preview_list), (HoverPreviewMode::Thumbnails, s.preview_thumbnails)]);
         });
     });
 }
@@ -550,9 +539,10 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
         let before = enabled;
         toggle_row(ui, c, s.label_autostart, Some(s.hint_autostart), &mut enabled);
         if enabled != before
-            && let Err(e) = autostart::set_enabled(enabled) {
-                tracing::warn!("démarrage automatique: {e}");
-            }
+            && let Err(e) = autostart::set_enabled(enabled)
+        {
+            tracing::warn!("démarrage automatique: {e}");
+        }
     });
 
     section_title(ui, c, s.section_render);
@@ -625,12 +615,11 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             *reset_confirm = true;
         }
     });
-        section_title(ui, c, s.section_about);
+    section_title(ui, c, s.section_about);
     card(ui, c, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("DockCraft").size(15.0).color(c.text).strong());
             ui.label(RichText::new(format!("v{} · GPL-3.0", env!("CARGO_PKG_VERSION"))).size(12.5).color(c.accent).strong());
-
         });
         ui.label(RichText::new(s.about_desc).size(12.0).color(c.dim));
         divider(ui, c);
@@ -646,17 +635,9 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
                 let _ = launch::open_path(std::path::Path::new("https://github.com/issues/new"));
             }
             if ui.button(s.btn_copy_sysinfo).clicked() {
-                let info = format!(
-                    "DockCraft v{} ({} / {}, backend: {}, rendu: {})",
-                    env!("CARGO_PKG_VERSION"),
-                    std::env::consts::OS,
-                    std::env::consts::ARCH,
-                    env.backend,
-                    cfg.render.backend.name()
-                );
+                let info = format!("DockCraft v{} ({} / {}, backend: {}, rendu: {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, env.backend, cfg.render.backend.name());
                 ui.ctx().copy_text(info);
             }
         });
     });
-
 }

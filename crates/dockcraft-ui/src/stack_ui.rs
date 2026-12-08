@@ -45,18 +45,7 @@ impl StackPopup {
         let entries = read_entries(&folder);
         let size = popup_size(display, entries.len());
         let pos = popup_origin(anchor, size, dock_pos, monitor);
-        Self {
-            folder,
-            title,
-            display,
-            entries,
-            pos,
-            size,
-            opened: Instant::now(),
-            focus_requested: false,
-            styled: false,
-            lang,
-        }
+        Self { folder, title, display, entries, pos, size, opened: Instant::now(), focus_requested: false, styled: false, lang }
     }
 
     pub fn show(&mut self, ctx: &egui::Context, backend: &dyn DesktopBackend, icons: &mut IconLoader, dark: bool, ppp: f32, outside_click: bool) -> StackOutcome {
@@ -216,91 +205,81 @@ impl StackPopup {
 
             let (btn_rect, btn_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
             ui.painter().rect_filled(btn_rect, CornerRadius::from(7.0), hover_bg);
-            let footer_label = if self.display == StackDisplay::Fan && self.entries.len() > 8 {
-                (s.view_items_in_fm)(self.entries.len())
-            } else {
-                s.menu_open_fm.to_owned()
-            };
+            let footer_label = if self.display == StackDisplay::Fan && self.entries.len() > 8 { (s.view_items_in_fm)(self.entries.len()) } else { s.menu_open_fm.to_owned() };
 
             ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, footer_label, FontId::proportional(12.0), fg);
-if btn_resp.clicked() {
-chosen = Some(self.folder.clone());
-}
-});
-chosen
-}
+            if btn_resp.clicked() {
+                chosen = Some(self.folder.clone());
+            }
+        });
+        chosen
+    }
 }
 fn draw_entry_icon(painter: &egui::Painter, icons: &mut IconLoader, entry: &StackEntry, rect: Rect, tex_px: u32, fg: Color32) {
-let tex = icons.texture(&entry.native_icon, tex_px).or_else(|| icons.texture(&entry.fallback_icon, tex_px));
-if let Some(tex) = tex {
-painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-} else {
-let fill = if entry.is_dir { Color32::from_rgb(76, 154, 245) } else { Color32::from_rgb(130, 140, 158) };
-painter.rect_filled(rect.shrink(3.0), CornerRadius::from(6.0), fill);
-let tag = if entry.is_dir { "D" } else { "F" };
-painter.text(rect.center(), Align2::CENTER_CENTER, tag, FontId::proportional(rect.width() * 0.42), fg);
-}
+    let tex = icons.texture(&entry.native_icon, tex_px).or_else(|| icons.texture(&entry.fallback_icon, tex_px));
+    if let Some(tex) = tex {
+        painter.image(tex, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    } else {
+        let fill = if entry.is_dir { Color32::from_rgb(76, 154, 245) } else { Color32::from_rgb(130, 140, 158) };
+        painter.rect_filled(rect.shrink(3.0), CornerRadius::from(6.0), fill);
+        let tag = if entry.is_dir { "D" } else { "F" };
+        painter.text(rect.center(), Align2::CENTER_CENTER, tag, FontId::proportional(rect.width() * 0.42), fg);
+    }
 }
 fn truncate_label(s: &str, max_chars: usize) -> String {
-if s.chars().count() <= max_chars {
-s.to_owned()
-} else {
-s.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…"
-
-}
+    if s.chars().count() <= max_chars { s.to_owned() } else { s.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…" }
 }
 fn strip_shortcut_ext(name: &str) -> String {
-name.strip_suffix(".lnk").or_else(|| name.strip_suffix(".desktop")).unwrap_or(name).to_owned()
+    name.strip_suffix(".lnk").or_else(|| name.strip_suffix(".desktop")).unwrap_or(name).to_owned()
 }
 fn read_entries(folder: &Path) -> Vec<StackEntry> {
     let Ok(rd) = fs::read_dir(folder) else { return Vec::new() };
     let mut out: Vec<StackEntry> = rd
-
-.flatten()
-.filter_map(|e| {
-let raw_name = e.file_name().to_string_lossy().into_owned();
-if raw_name.starts_with('.') || raw_name.eq_ignore_ascii_case("desktop.ini") {
-return None;
-}
-let path = e.path();
-let link_meta = fs::symlink_metadata(&path).ok()?;
-#[cfg(windows)]
-{
-use std::os::windows::fs::MetadataExt;
-if link_meta.file_attributes() & (0x2 | 0x4) != 0 {
-return None;
-}
-}
-#[cfg(not(windows))]
-let _ = link_meta; // Windows seul lit les attributs « caché » / « système »
-let meta = fs::metadata(&path).ok()?;
-let is_dir = meta.is_dir();
-let modified = meta.modified().ok().unwrap_or(SystemTime::UNIX_EPOCH);
-let fallback_icon = IconRef::Named(icon_name_for(&path, is_dir).to_owned());
-#[cfg(windows)]
-let native_icon = IconRef::Named(path.to_string_lossy().into_owned());
-#[cfg(not(windows))]
-let native_icon = fallback_icon.clone();
-let name = strip_shortcut_ext(&raw_name);
-Some(StackEntry { name, path, native_icon, fallback_icon, is_dir, modified })
-})
-.collect();
-out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-out
+        .flatten()
+        .filter_map(|e| {
+            let raw_name = e.file_name().to_string_lossy().into_owned();
+            if raw_name.starts_with('.') || raw_name.eq_ignore_ascii_case("desktop.ini") {
+                return None;
+            }
+            let path = e.path();
+            let link_meta = fs::symlink_metadata(&path).ok()?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if link_meta.file_attributes() & (0x2 | 0x4) != 0 {
+                    return None;
+                }
+            }
+            #[cfg(not(windows))]
+            let _ = link_meta; // Windows seul lit les attributs « caché » / « système »
+            let meta = fs::metadata(&path).ok()?;
+            let is_dir = meta.is_dir();
+            let modified = meta.modified().ok().unwrap_or(SystemTime::UNIX_EPOCH);
+            let fallback_icon = IconRef::Named(icon_name_for(&path, is_dir).to_owned());
+            #[cfg(windows)]
+            let native_icon = IconRef::Named(path.to_string_lossy().into_owned());
+            #[cfg(not(windows))]
+            let native_icon = fallback_icon.clone();
+            let name = strip_shortcut_ext(&raw_name);
+            Some(StackEntry { name, path, native_icon, fallback_icon, is_dir, modified })
+        })
+        .collect();
+    out.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    out
 }
 fn icon_name_for(path: &Path, is_dir: bool) -> &'static str {
-if is_dir {
-return "folder";
-}
-match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
-"png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" => "image-x-generic",
-"mp3" | "wav" | "ogg" | "flac" | "m4a" => "audio-x-generic",
-"mp4" | "mkv" | "webm" | "avi" | "mov" => "video-x-generic",
-"pdf" => "application-pdf",
-"zip" | "tar" | "gz" | "xz" | "7z" | "rar" | "deb" => "application-x-archive",
-"exe" | "msi" | "lnk" | "desktop" | "appimage" | "sh" => "application-x-executable",
-_ => "text-x-generic",
-}
+    if is_dir {
+        return "folder";
+    }
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "bmp" => "image-x-generic",
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" => "audio-x-generic",
+        "mp4" | "mkv" | "webm" | "avi" | "mov" => "video-x-generic",
+        "pdf" => "application-pdf",
+        "zip" | "tar" | "gz" | "xz" | "7z" | "rar" | "deb" => "application-x-archive",
+        "exe" | "msi" | "lnk" | "desktop" | "appimage" | "sh" => "application-x-executable",
+        _ => "text-x-generic",
+    }
 }
 fn popup_size(display: StackDisplay, count: usize) -> Vec2 {
     if count == 0 {
@@ -322,16 +301,12 @@ fn popup_size(display: StackDisplay, count: usize) -> Vec2 {
     }
 }
 
-
 fn popup_origin(anchor: Pos2, size: Vec2, dock_pos: DockPosition, monitor: Rect) -> Pos2 {
-let raw = match dock_pos {
-DockPosition::Top => pos2(anchor.x - size.x / 2.0, anchor.y + 8.0),
-DockPosition::Bottom => pos2(anchor.x - size.x / 2.0, anchor.y - size.y - 8.0),
-DockPosition::Left => pos2(anchor.x + 8.0, anchor.y - size.y / 2.0),
-DockPosition::Right => pos2(anchor.x - size.x - 8.0, anchor.y - size.y / 2.0),
-};
-pos2(
-raw.x.clamp(monitor.left() + 8.0, (monitor.right() - size.x - 8.0).max(monitor.left() + 8.0)),
-raw.y.clamp(monitor.top() + 8.0, (monitor.bottom() - size.y - 8.0).max(monitor.top() + 8.0)),
-)
+    let raw = match dock_pos {
+        DockPosition::Top => pos2(anchor.x - size.x / 2.0, anchor.y + 8.0),
+        DockPosition::Bottom => pos2(anchor.x - size.x / 2.0, anchor.y - size.y - 8.0),
+        DockPosition::Left => pos2(anchor.x + 8.0, anchor.y - size.y / 2.0),
+        DockPosition::Right => pos2(anchor.x - size.x - 8.0, anchor.y - size.y / 2.0),
+    };
+    pos2(raw.x.clamp(monitor.left() + 8.0, (monitor.right() - size.x - 8.0).max(monitor.left() + 8.0)), raw.y.clamp(monitor.top() + 8.0, (monitor.bottom() - size.y - 8.0).max(monitor.top() + 8.0)))
 }

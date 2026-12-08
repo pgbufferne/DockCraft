@@ -1,6 +1,10 @@
 //! Résolution d'icônes : thème Freedesktop (SVG/PNG rasterisés avec `resvg` / `image`).
 
-use std::{fs, path::{Path, PathBuf}, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use crate::backend::IconImage;
 
@@ -17,9 +21,10 @@ pub fn detect_icon_theme() -> String {
     }
     let cfg = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
     if let Some(text) = cfg.and_then(|c| fs::read_to_string(c.join("gtk-3.0/settings.ini")).ok())
-        && let Some(v) = text.lines().find_map(|l| l.strip_prefix("gtk-icon-theme-name=")) {
-            return v.trim().to_owned();
-        }
+        && let Some(v) = text.lines().find_map(|l| l.strip_prefix("gtk-icon-theme-name="))
+    {
+        return v.trim().to_owned();
+    }
     "hicolor".to_owned()
 }
 
@@ -31,9 +36,7 @@ pub fn lookup_icon_path(name: &str, size_px: u32, theme: &str) -> Option<PathBuf
     }
     let size = u16::try_from(size_px).unwrap_or(512);
     let find = |theme: &str| freedesktop_icons::lookup(name).with_size(size).with_theme(theme).with_cache().find();
-    find(theme)
-        .or_else(|| find("hicolor"))
-        .or_else(|| ["png", "svg"].iter().map(|e| PathBuf::from(format!("/usr/share/pixmaps/{name}.{e}"))).find(|p| p.exists()))
+    find(theme).or_else(|| find("hicolor")).or_else(|| ["png", "svg"].iter().map(|e| PathBuf::from(format!("/usr/share/pixmaps/{name}.{e}"))).find(|p| p.exists()))
 }
 
 /// Charge et met à l'échelle (carré `size_px`, ratio conservé) ; alpha prémultiplié.

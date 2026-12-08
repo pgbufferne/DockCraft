@@ -16,8 +16,8 @@ use windows::{
         Graphics::Dwm::{DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
         System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
         UI::WindowsAndMessaging::{
-            EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-            GetClassNameW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+            EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+            GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
         },
     },
     core::{BOOL, PWSTR},
@@ -109,7 +109,6 @@ fn exe_has_icon(exe: &str) -> bool {
     count > 0 && count != u32::MAX
 }
 
-
 /// Verdicts booléens coûteux à calculer (`ExtractIconExW` ouvre et parcourt le PE), mémorisés par clé.
 /// Un « oui » est définitif ; un « non » expire vite (exécutable en cours de mise à jour, par exemple).
 fn cached_verdict(key: &str, compute: impl FnOnce() -> bool) -> bool {
@@ -118,9 +117,10 @@ fn cached_verdict(key: &str, compute: impl FnOnce() -> bool) -> bool {
     let cache = CACHE.get_or_init(Default::default);
     let hit = lock(cache).get(key).copied();
     if let Some((verdict, at)) = hit
-        && (verdict || at.elapsed() < NEGATIVE_TTL) {
-            return verdict;
-        }
+        && (verdict || at.elapsed() < NEGATIVE_TTL)
+    {
+        return verdict;
+    }
     let verdict = compute();
     lock(cache).insert(key.to_owned(), (verdict, Instant::now()));
     verdict
@@ -226,8 +226,7 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
         let mut pid = 0u32;
         GetWindowThreadProcessId(h, Some(&mut pid));
         let exe = process_exe(pid);
-        let is_own = pid == std::process::id()
-            || exe.as_deref().zip(own_exe()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
+        let is_own = pid == std::process::id() || exe.as_deref().zip(own_exe()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
         if is_own {
             let is_prefs = title.contains("Réglages du Dock") || title.contains("Dock Settings");
             if !is_prefs {
@@ -261,15 +260,7 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
             Some(aumid) => Some(uwp_app_key(aumid)),
             None => exe_stem,
         };
-        Some(WindowInfo {
-            id: WindowId(id_of(h)),
-            title,
-            wm_class,
-            app_id,
-            pid: (pid != 0).then_some(pid),
-            minimized: IsIconic(h).as_bool(),
-            ..Default::default()
-        })
+        Some(WindowInfo { id: WindowId(id_of(h)), title, wm_class, app_id, pid: (pid != 0).then_some(pid), minimized: IsIconic(h).as_bool(), ..Default::default() })
     }
 }
 
@@ -278,21 +269,18 @@ impl Inner {
         // On garde la liste brute : les fenêtres invisibles (systray) sont utiles pour détecter
         // les applications en arrière-plan, même si `read_window` les rejette.
         let all_hwnds = top_level_windows();
-        let mut windows: Vec<WindowInfo> = all_hwnds
-            .iter()
-            .filter_map(|&h| read_window(h, &self.index))
-            .collect();
+        let mut windows: Vec<WindowInfo> = all_hwnds.iter().filter_map(|&h| read_window(h, &self.index)).collect();
 
         // Applications tournant en arrière-plan / systray : uniquement les vraies applications
         // utilisateur (hors composants système Windows et sous-processus helpers).
-        let visible_apps: std::collections::HashSet<String> =
-            windows.iter().filter_map(|w| w.app_id.clone()).collect();
+        let visible_apps: std::collections::HashSet<String> = windows.iter().filter_map(|w| w.app_id.clone()).collect();
         let mut visible_exes: std::collections::HashSet<String> = std::collections::HashSet::new();
         for w in &windows {
             if let Some(pid) = w.pid
-                && let Some(exe) = process_exe(pid) {
-                    visible_exes.insert(exe.to_ascii_lowercase());
-                }
+                && let Some(exe) = process_exe(pid)
+            {
+                visible_exes.insert(exe.to_ascii_lowercase());
+            }
         }
 
         let mut bg_set = std::collections::HashSet::new();
@@ -330,9 +318,7 @@ impl Inner {
             if exe_low.starts_with("c:\\windows\\")
                 || is_sys_uwp
                 || exe_low.ends_with("\\explorer.exe")
-                || ["helper", "webview", "crashpad", "updater", "update", "service", "agent", "broker", "unins", "setup", "redist"]
-                    .iter()
-                    .any(|kw| stem.contains(kw))
+                || ["helper", "webview", "crashpad", "updater", "update", "service", "agent", "broker", "unins", "setup", "redist"].iter().any(|kw| stem.contains(kw))
             {
                 continue;
             }
@@ -342,23 +328,17 @@ impl Inner {
 
             // Seulement maintenant (sur un vrai exécutable tiers ayant une icône) on vérifie qu'il a une fenêtre nommée.
             let win_title = title(h);
-            if win_title.is_empty()
-                || matches!(win_title.as_str(), "Default IME" | "MSCTFIME UI")
-                || win_title.starts_with("GDI+ Window")
-            {
+            if win_title.is_empty() || matches!(win_title.as_str(), "Default IME" | "MSCTFIME UI") || win_title.starts_with("GDI+ Window") {
                 continue;
             }
 
             if let Some(entry) = self.index.resolve_exe(Path::new(&exe)) {
-                let is_start_menu_app = entry.id.to_ascii_lowercase().ends_with(".lnk")
-                    || entry.id.eq_ignore_ascii_case("ms-teams.exe");
+                let is_start_menu_app = entry.id.to_ascii_lowercase().ends_with(".lnk") || entry.id.eq_ignore_ascii_case("ms-teams.exe");
                 if !visible_apps.contains(&entry.id) && is_start_menu_app {
                     bg_set.insert(entry.id.clone());
                 }
             }
         }
-
-
 
         let mut background_apps: Vec<String> = bg_set.into_iter().collect();
         background_apps.sort();

@@ -88,11 +88,7 @@ fn get<'a>(kv: &'a [(String, String)], key: &str) -> Option<&'a str> {
 
 /// `Name[fr_FR]`, puis `Name[fr]`, puis `Name`.
 fn localized(kv: &[(String, String)], key: &str, locales: &[String]) -> Option<String> {
-    locales
-        .iter()
-        .find_map(|l| get(kv, &format!("{key}[{l}]")))
-        .or_else(|| get(kv, key))
-        .map(unescape)
+    locales.iter().find_map(|l| get(kv, &format!("{key}[{l}]"))).or_else(|| get(kv, key)).map(unescape)
 }
 
 fn flag(kv: &[(String, String)], key: &str) -> bool {
@@ -125,12 +121,7 @@ impl DesktopEntry {
             return None;
         }
         // Respecte OnlyShowIn / NotShowIn selon $XDG_CURRENT_DESKTOP (ex. OnlyShowIn=KDE; sous Cinnamon).
-        let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP")
-            .unwrap_or_default()
-            .split(':')
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_ascii_lowercase())
-            .collect();
+        let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default().split(':').filter(|s| !s.is_empty()).map(|s| s.to_ascii_lowercase()).collect();
         if !desktops.is_empty() {
             let only = list(get(main, "OnlyShowIn"));
             if !only.is_empty() && !only.iter().any(|d| desktops.contains(&d.to_ascii_lowercase())) {
@@ -324,11 +315,7 @@ fn exec_key(exec: &str) -> Option<String> {
     let toks = split_exec(exec);
     let mut it = toks.iter().map(String::as_str).skip_while(|t| *t == "env" || (t.contains('=') && !t.starts_with('/')));
     let prog = it.next()?;
-    let key = if basename(prog) == "flatpak" {
-        it.skip_while(|t| *t != "run").skip(1).find(|t| !t.starts_with('-')).map(str::to_owned)?
-    } else {
-        basename(prog).to_owned()
-    };
+    let key = if basename(prog) == "flatpak" { it.skip_while(|t| *t != "run").skip(1).find(|t| !t.starts_with('-')).map(str::to_owned)? } else { basename(prog).to_owned() };
     Some(key.to_lowercase())
 }
 
@@ -362,9 +349,10 @@ fn process_candidates(pid: u32) -> Vec<String> {
         out.extend(candidates_from_cmdline(&args));
     }
     if let Ok(exe) = fs::read_link(format!("/proc/{pid}/exe"))
-        && let Some(n) = exe.file_name() {
-            out.push(n.to_string_lossy().to_lowercase());
-        }
+        && let Some(n) = exe.file_name()
+    {
+        out.push(n.to_string_lossy().to_lowercase());
+    }
     out
 }
 
@@ -530,13 +518,15 @@ impl DesktopIndex {
         }
         classes.into_iter().find_map(|c| pick(&inner.by_name, c))
     }
-        /// Détecte les applications installées (`!no_display`) tournant actuellement pour l'utilisateur courant.
+    /// Détecte les applications installées (`!no_display`) tournant actuellement pour l'utilisateur courant.
     pub fn running_background_apps(&self, visible_pids: &HashSet<u32>) -> Vec<String> {
         let Ok(inner) = self.inner.read() else { return Vec::new() };
-        let my_uid = std::fs::metadata("/proc/self").map(|m| {
-            use std::os::unix::fs::MetadataExt;
-            m.uid()
-        }).unwrap_or(u32::MAX);
+        let my_uid = std::fs::metadata("/proc/self")
+            .map(|m| {
+                use std::os::unix::fs::MetadataExt;
+                m.uid()
+            })
+            .unwrap_or(u32::MAX);
 
         let Ok(rd) = fs::read_dir("/proc") else { return Vec::new() };
         let mut found = HashSet::new();
@@ -560,12 +550,7 @@ impl DesktopIndex {
                     let app = &inner.entries[i];
                     if !app.no_display {
                         let low = app.id.to_ascii_lowercase();
-                        if !low.starts_with("dockcraft")
-                            && !low.starts_with("xdg-desktop-portal")
-                            && !low.contains("portal-")
-                            && !low.contains("cinnamon")
-                            && !low.contains("nemo-desktop")
-                        {
+                        if !low.starts_with("dockcraft") && !low.starts_with("xdg-desktop-portal") && !low.contains("portal-") && !low.contains("cinnamon") && !low.contains("nemo-desktop") {
                             found.insert(app.id.clone());
                         }
                     }
@@ -576,7 +561,6 @@ impl DesktopIndex {
         out.sort();
         out
     }
-
 }
 
 impl Inner {
@@ -594,7 +578,9 @@ impl Inner {
         }
         if let Some(k) = exec_key(&e.exec) {
             match self.by_exec.entry(k) {
-                std::collections::hash_map::Entry::Vacant(v) => { v.insert(i); }
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert(i);
+                }
                 std::collections::hash_map::Entry::Occupied(mut o) => {
                     if self.entries[*o.get()].no_display && !e.no_display {
                         o.insert(i);
@@ -602,7 +588,6 @@ impl Inner {
                 }
             }
         }
-
 
         self.by_name.entry(e.name.to_lowercase()).or_insert(i);
         self.entries.push(Arc::new(e));

@@ -1,13 +1,15 @@
 //! Corbeille Freedesktop (`$XDG_DATA_HOME/Trash`, par défaut `~/.local/share/Trash`).
 
-use std::{fs, io, path::{Path, PathBuf}, process::{Command, Stdio}};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
 
 /// Répertoire de la corbeille de l'utilisateur.
 pub fn trash_dir() -> PathBuf {
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".local/share"));
+    let data_home =
+        std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(|| std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default().join(".local/share"));
     data_home.join("Trash")
 }
 

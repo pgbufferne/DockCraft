@@ -33,16 +33,11 @@ fn canonical(index: &AppIndex, name: &str) -> Option<String> {
     if entry.no_display || entry.icon.is_none() || entry.id.starts_with("userapp-") {
         let bin = entry.exec.split_whitespace().next().unwrap_or("");
         let bin_name = Path::new(bin).file_name();
-        if let Some(public) = index.entries().into_iter().find(|e| {
-            !e.no_display
-                && e.icon.is_some()
-                && !e.id.starts_with("userapp-")
-                && e.exec
-                    .split_whitespace()
-                    .next()
-                    .and_then(|b| Path::new(b).file_name())
-                    == bin_name
-        }) {
+        if let Some(public) = index
+            .entries()
+            .into_iter()
+            .find(|e| !e.no_display && e.icon.is_some() && !e.id.starts_with("userapp-") && e.exec.split_whitespace().next().and_then(|b| Path::new(b).file_name()) == bin_name)
+        {
             return Some(public.id.clone());
         }
     }
@@ -91,8 +86,20 @@ const BROWSERS: &[&str] = &["firefox-esr", "firefox", "org.mozilla.firefox", "ch
 /// Il n'existe pas de type MIME pour « le terminal » : on prend le premier installé.
 #[cfg(not(windows))]
 const TERMINALS: &[&str] = &[
-    "org.gnome.Terminal", "org.gnome.Console", "xfce4-terminal", "org.kde.konsole", "konsole", "mate-terminal", "tilix", "alacritty", "kitty", "foot",
-    "terminator", "lxterminal", "qterminal", "xterm",
+    "org.gnome.Terminal",
+    "org.gnome.Console",
+    "xfce4-terminal",
+    "org.kde.konsole",
+    "konsole",
+    "mate-terminal",
+    "tilix",
+    "alacritty",
+    "kitty",
+    "foot",
+    "terminator",
+    "lxterminal",
+    "qterminal",
+    "xterm",
 ];
 
 /// Application par défaut d'un type MIME (`xdg-mime query default inode/directory` → `nemo.desktop`).

@@ -79,10 +79,8 @@ impl Inner {
     pub(super) fn set_input_region(&self, w: Window, region: Option<&[PxRect]>) -> Result<()> {
         match region {
             Some(rects) => {
-                let rects: Vec<Rectangle> = rects
-                    .iter()
-                    .map(|r| Rectangle { x: r.x as i16, y: r.y as i16, width: r.w.min(u32::from(u16::MAX)) as u16, height: r.h.min(u32::from(u16::MAX)) as u16 })
-                    .collect();
+                let rects: Vec<Rectangle> =
+                    rects.iter().map(|r| Rectangle { x: r.x as i16, y: r.y as i16, width: r.w.min(u32::from(u16::MAX)) as u16, height: r.h.min(u32::from(u16::MAX)) as u16 }).collect();
                 self.conn.shape_rectangles(shape::SO::SET, shape::SK::INPUT, ClipOrdering::UNSORTED, w, 0, 0, &rects)?;
             }
             None => {

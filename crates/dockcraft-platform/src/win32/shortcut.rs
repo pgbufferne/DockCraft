@@ -3,7 +3,10 @@
 //! COM doit être initialisé sur le fil appelant ([`ComGuard`]). Les index sont construits sur un fil
 //! dédié en mode « appartement » (STA) : le fil principal appartient à winit, qui initialise OLE lui-même.
 
-use std::{os::windows::ffi::OsStrExt, path::{Path, PathBuf}};
+use std::{
+    os::windows::ffi::OsStrExt,
+    path::{Path, PathBuf},
+};
 
 use windows::{
     Win32::{

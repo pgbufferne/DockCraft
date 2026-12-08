@@ -19,10 +19,7 @@ use x11rb::{
     rust_connection::RustConnection,
 };
 
-use crate::{
-    backend::*,
-    desktop_entry::DesktopIndex,
-};
+use crate::{backend::*, desktop_entry::DesktopIndex};
 use atoms::Atoms;
 
 macro_rules! from_x11_error {

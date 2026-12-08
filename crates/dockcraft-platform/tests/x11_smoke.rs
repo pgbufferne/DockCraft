@@ -84,12 +84,27 @@ fn dock_properties_window_tracking_and_commands() {
     let backend = X11Backend::connect(Arc::new(AppIndex::from_dirs(vec![dir.clone()]))).unwrap();
 
     let (dock, client) = (make_window(&c, root), make_window(&c, root));
-    let [net_state, type_atom, dock_atom, sticky, above, desktop_atom, strut_partial, strut_legacy, client_list, active_atom, hidden, net_name, utf8, net_pid, net_icon, wm_change_state, close_atom] = [
-        "_NET_WM_STATE", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_DOCK", "_NET_WM_STATE_STICKY", "_NET_WM_STATE_ABOVE", "_NET_WM_DESKTOP",
-        "_NET_WM_STRUT_PARTIAL", "_NET_WM_STRUT", "_NET_CLIENT_LIST", "_NET_ACTIVE_WINDOW", "_NET_WM_STATE_HIDDEN", "_NET_WM_NAME", "UTF8_STRING",
-        "_NET_WM_PID", "_NET_WM_ICON", "WM_CHANGE_STATE", "_NET_CLOSE_WINDOW",
-    ]
-    .map(|n| atom(&c, n));
+    let [net_state, type_atom, dock_atom, sticky, above, desktop_atom, strut_partial, strut_legacy, client_list, active_atom, hidden, net_name, utf8, net_pid, net_icon, wm_change_state, close_atom] =
+        [
+            "_NET_WM_STATE",
+            "_NET_WM_WINDOW_TYPE",
+            "_NET_WM_WINDOW_TYPE_DOCK",
+            "_NET_WM_STATE_STICKY",
+            "_NET_WM_STATE_ABOVE",
+            "_NET_WM_DESKTOP",
+            "_NET_WM_STRUT_PARTIAL",
+            "_NET_WM_STRUT",
+            "_NET_CLIENT_LIST",
+            "_NET_ACTIVE_WINDOW",
+            "_NET_WM_STATE_HIDDEN",
+            "_NET_WM_NAME",
+            "UTF8_STRING",
+            "_NET_WM_PID",
+            "_NET_WM_ICON",
+            "WM_CHANGE_STATE",
+            "_NET_CLOSE_WINDOW",
+        ]
+        .map(|n| atom(&c, n));
 
     // ── 1. Propriétés EWMH du dock ──────────────────────────────────────────────
     backend.setup_dock_window(u64::from(dock), DockPosition::Bottom).unwrap();
@@ -156,9 +171,10 @@ fn dock_properties_window_tracking_and_commands() {
         let end = Instant::now() + Duration::from_secs(3);
         while let Some(left) = end.checked_duration_since(Instant::now()) {
             if let Ok(BackendEvent::Snapshot(s)) = rx.recv_timeout(left)
-                && pred(&s) {
-                    return s;
-                }
+                && pred(&s)
+            {
+                return s;
+            }
         }
         panic!("événement attendu non reçu");
     };

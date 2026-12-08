@@ -16,8 +16,10 @@ use windows::{
     core::PCWSTR,
 };
 
-
-use super::{icons::{aumid_icon, hicon_to_image}, shortcut::{expand_env, wide}};
+use super::{
+    icons::{aumid_icon, hicon_to_image},
+    shortcut::{expand_env, wide},
+};
 use crate::backend::IconImage;
 
 /// Noms Freedesktop de l'icône « toutes les applications » (grille 3×3) : Windows n'a pas d'équivalent.
@@ -100,11 +102,7 @@ pub fn resolve_icon(name: &str, size_px: u32, _theme: &str) -> Option<IconImage>
     let (file, index) = split_location(&expand_env(name));
     let wfile = wide(file.as_ref());
     // SAFETY : `wfile` est terminé par un NUL et vit pendant les appels ; toute icône obtenue est détruite.
-    let ext = std::path::Path::new(&file)
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let ext = std::path::Path::new(&file).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let is_binary_or_link = matches!(ext.as_str(), "exe" | "dll" | "ico" | "icl" | "cpl" | "scr" | "lnk");
 
     // SAFETY : `wfile` est terminé par un NUL et vit pendant les appels ; toute icône obtenue est détruite.

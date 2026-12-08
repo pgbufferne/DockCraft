@@ -123,26 +123,14 @@ impl Inner {
             }
         }
         let active = self.active_window()?;
-        let active_geometry = active
-            .filter(|a| windows.iter().any(|w| w.id.0 == u64::from(*a) && !w.minimized))
-            .and_then(|a| self.window_geometry(a).ok());
+        let active_geometry = active.filter(|a| windows.iter().any(|w| w.id.0 == u64::from(*a) && !w.minimized)).and_then(|a| self.window_geometry(a).ok());
 
-        let visible_apps: std::collections::HashSet<&str> =
-            windows.iter().filter_map(|w| w.app_id.as_deref()).collect();
-        let background_apps: Vec<String> = self
-            .tray_apps()
-            .into_iter()
-            .filter(|id| !visible_apps.contains(id.as_str()))
-            .collect();
+        let visible_apps: std::collections::HashSet<&str> = windows.iter().filter_map(|w| w.app_id.as_deref()).collect();
+        let background_apps: Vec<String> = self.tray_apps().into_iter().filter(|id| !visible_apps.contains(id.as_str())).collect();
 
-        Ok(DesktopSnapshot {
-            windows,
-            active: active.map(|w| WindowId(u64::from(w))),
-            active_geometry,
-            background_apps,
-        })
+        Ok(DesktopSnapshot { windows, active: active.map(|w| WindowId(u64::from(w))), active_geometry, background_apps })
     }
-     /// Détecte universellement (Cinnamon, XFCE, KDE, i3…) les applications GUI ayant
+    /// Détecte universellement (Cinnamon, XFCE, KDE, i3…) les applications GUI ayant
     /// une fenêtre cachée/minimisée dans le serveur X11 mais absente de `_NET_CLIENT_LIST`.
     /// Détecte universellement (Cinnamon, XFCE, KDE, i3…) les applications GUI ayant
     /// une fenêtre cachée/minimisée dans le serveur X11 mais absente de `_NET_CLIENT_LIST`.
@@ -162,7 +150,6 @@ impl Inner {
             }
         }
 
-
         for w in candidates {
             let Ok(c_pid) = self.get(w, self.atoms._NET_WM_PID, AtomEnum::CARDINAL, 1) else { continue };
             let Ok(c_class) = self.get(w, AtomEnum::WM_CLASS, AtomEnum::STRING, 256) else { continue };
@@ -172,11 +159,7 @@ impl Inner {
             if pid == Some(my_pid) {
                 continue;
             }
-            let class_raw = reply(c_class)
-                .ok()
-                .flatten()
-                .map(|r| String::from_utf8_lossy(&r.value).into_owned())
-                .unwrap_or_default();
+            let class_raw = reply(c_class).ok().flatten().map(|r| String::from_utf8_lossy(&r.value).into_owned()).unwrap_or_default();
             let mut parts = class_raw.split('\0').filter(|s| !s.is_empty());
             let (wm_instance, wm_class) = (parts.next(), parts.next());
             let gtk_app_id = reply(c_gtk).ok().flatten().and_then(|r| text(&r));
@@ -186,23 +169,17 @@ impl Inner {
                 continue;
             }
 
-            let hints = WindowHints {
-                wm_class,
-                wm_instance,
-                gtk_application_id: gtk_app_id.as_deref(),
-                pid,
-            };
+            let hints = WindowHints { wm_class, wm_instance, gtk_application_id: gtk_app_id.as_deref(), pid };
             if let Some(entry) = self.index.resolve(&hints)
-                && !entry.no_display && !out.contains(&entry.id) {
-                    out.push(entry.id.clone());
-                }
-
+                && !entry.no_display
+                && !out.contains(&entry.id)
+            {
+                out.push(entry.id.clone());
+            }
         }
 
         out
     }
-
-
 
     /// `_NET_WM_ICON` : suite de blocs `[largeur, hauteur, largeur×hauteur pixels ARGB]`.
     /// Choisit la plus petite icône ≥ `min_size`, sinon la plus grande disponible.

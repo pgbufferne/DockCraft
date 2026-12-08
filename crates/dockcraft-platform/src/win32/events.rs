@@ -19,9 +19,7 @@ use windows::Win32::{
     System::Threading::GetCurrentThreadId,
     UI::{
         Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
-        WindowsAndMessaging::{
-            GetMessageW, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, SetTimer, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_TIMER, WM_USER,
-        },
+        WindowsAndMessaging::{GetMessageW, MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, PostThreadMessageW, SetTimer, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_TIMER, WM_USER},
     },
 };
 
@@ -74,10 +72,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_
 }
 
 pub(super) fn spawn(inner: Arc<Inner>, tx: Sender<BackendEvent>, wake: WakeFn) -> Result<()> {
-    std::thread::Builder::new()
-        .name("dockcraft-win32-events".into())
-        .spawn(move || run(&inner, &tx, &wake))
-        .map_err(BackendError::from)?;
+    std::thread::Builder::new().name("dockcraft-win32-events".into()).spawn(move || run(&inner, &tx, &wake)).map_err(BackendError::from)?;
     Ok(())
 }
 
@@ -102,10 +97,7 @@ fn run(inner: &Inner, tx: &Sender<BackendEvent>, wake: &WakeFn) {
             (EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_NAMECHANGE),
             (EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED),
         ];
-        let hooks: Vec<HWINEVENTHOOK> = ranges
-            .iter()
-            .map(|&(lo, hi)| SetWinEventHook(lo, hi, Default::default(), Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS))
-            .collect();
+        let hooks: Vec<HWINEVENTHOOK> = ranges.iter().map(|&(lo, hi)| SetWinEventHook(lo, hi, Default::default(), Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS)).collect();
         if hooks.iter().any(|h| h.is_invalid()) {
             tracing::warn!("SetWinEventHook a échoué pour au moins un type d'événement");
         }

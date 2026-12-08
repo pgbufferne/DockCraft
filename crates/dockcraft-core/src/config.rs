@@ -28,9 +28,17 @@ use crate::model::AppId;
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("accès à {path}: {source}")]
-    Io { path: PathBuf, #[source] source: io::Error },
+    Io {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
     #[error("TOML invalide dans {path}: {source}")]
-    Parse { path: PathBuf, #[source] source: toml::de::Error },
+    Parse {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
     #[error("sérialisation TOML: {0}")]
     Serialize(#[from] toml::ser::Error),
     #[error("surveillance du fichier de configuration: {0}")]
@@ -870,7 +878,10 @@ mod tests {
         c.dock.position = DockPosition::Right;
         c.dock.hover_window_preview = HoverPreviewMode::Thumbnails;
         let text = c.to_toml().unwrap();
-        assert!(text.contains("hide_mode = \"intelligent_dodge\"") && text.contains("position = \"right\"") && text.contains("theme = \"auto\"") && text.contains("hover_window_preview = \"thumbnails\""), "{text}");
+        assert!(
+            text.contains("hide_mode = \"intelligent_dodge\"") && text.contains("position = \"right\"") && text.contains("theme = \"auto\"") && text.contains("hover_window_preview = \"thumbnails\""),
+            "{text}"
+        );
     }
 
     #[test]

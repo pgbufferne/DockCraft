@@ -99,10 +99,7 @@ pub fn launcher_menu_items(categories: Vec<CategoryData>, cfg: &Config, lang: La
         by_category = by_category.disabled();
     }
     with_dock_submenu(
-        join_groups(vec![
-            vec![MenuItem::cmd(s.menu_open_launcher, MenuCommand::OpenLauncher)],
-            vec![by_category, MenuItem::cmd(s.menu_refresh_apps, MenuCommand::RefreshApps)],
-        ]),
+        join_groups(vec![vec![MenuItem::cmd(s.menu_open_launcher, MenuCommand::OpenLauncher)], vec![by_category, MenuItem::cmd(s.menu_refresh_apps, MenuCommand::RefreshApps)]]),
         cfg,
         lang,
     )
@@ -133,7 +130,13 @@ pub fn app_menu_items(d: &AppMenuData, cfg: &Config, lang: Language) -> Vec<Menu
         .windows
         .iter()
         .map(|w| {
-            let mark = if w.active { Mark::Check(true) } else if w.minimized { Mark::Minimized } else { Mark::None };
+            let mark = if w.active {
+                Mark::Check(true)
+            } else if w.minimized {
+                Mark::Minimized
+            } else {
+                Mark::None
+            };
             MenuItem::cmd(truncate_title(&w.title, MAX_TITLE_CHARS), MenuCommand::ActivateWindow(w.id)).marked(mark)
         })
         .collect();
@@ -162,11 +165,7 @@ pub fn app_menu_items(d: &AppMenuData, cfg: &Config, lang: Language) -> Vec<Menu
 
 pub fn minimized_menu_items(window: WindowId, cfg: &Config, lang: Language) -> Vec<MenuItem> {
     let s = dockcraft_core::i18n::strings(lang);
-    with_dock_submenu(
-        vec![MenuItem::cmd(s.menu_restore_win, MenuCommand::ActivateWindow(window)), MenuItem::cmd(s.menu_close_win, MenuCommand::CloseWindow(window))],
-        cfg,
-        lang,
-    )
+    with_dock_submenu(vec![MenuItem::cmd(s.menu_restore_win, MenuCommand::ActivateWindow(window)), MenuItem::cmd(s.menu_close_win, MenuCommand::CloseWindow(window))], cfg, lang)
 }
 
 pub fn stack_menu_items(key: String, folder: Option<PathBuf>, display: StackDisplay, cfg: &Config, lang: Language) -> Vec<MenuItem> {
@@ -180,7 +179,6 @@ pub fn stack_menu_items(key: String, folder: Option<PathBuf>, display: StackDisp
     let actions = vec![if folder.is_some() { open } else { open.disabled() }, MenuItem::cmd(s.menu_remove_stack, MenuCommand::RemoveStack(key))];
     with_dock_submenu(join_groups(vec![modes, actions]), cfg, lang)
 }
-
 
 pub fn trash_menu_items(is_empty: bool, cfg: &Config, lang: Language) -> Vec<MenuItem> {
     // « Confirmation rapide » : l'effacement définitif est derrière un sous-menu de confirmation explicite.
@@ -233,7 +231,21 @@ mod tests {
     #[test]
     fn global_menu_matches_the_specification() {
         let items = dock_global_menu_items(&cfg(), Language::Fr);
-        assert_eq!(shape(&items), ["Agrandissement", "Masquage automatique", "Position à l'écran ▸", "Réduire dans l'icône de l'application", "—", "Ajouter un dossier…", "—", "Réglages du Dock…", "Recharger la configuration", "Quitter DockCraft"]);
+        assert_eq!(
+            shape(&items),
+            [
+                "Agrandissement",
+                "Masquage automatique",
+                "Position à l'écran ▸",
+                "Réduire dans l'icône de l'application",
+                "—",
+                "Ajouter un dossier…",
+                "—",
+                "Réglages du Dock…",
+                "Recharger la configuration",
+                "Quitter DockCraft"
+            ]
+        );
         let MenuItem::Submenu { items: pos, .. } = &items[2] else { panic!() };
         assert_eq!(shape(pos), ["Haut", "Bas", "Gauche", "Droite"]);
         assert!(matches!(&pos[0], MenuItem::Command { mark: Mark::Radio(false), .. }) && matches!(&pos[1], MenuItem::Command { mark: Mark::Radio(true), .. }), "Bas est la position par défaut");
@@ -295,7 +307,10 @@ mod tests {
         // Pas lancée : ni « Réduire toutes » ni « Quitter », et pas de séparateur parasite.
         let idle = AppMenuData { app_id: Some("a.desktop".into()), windows: vec![], actions: vec![("n".into(), "Nouvelle fenêtre".into())], pinned: true };
         assert_eq!(shape(&app_menu_items(&idle, &cfg(), Language::Fr)), ["Nouvelle fenêtre", "—", "Garder dans le Dock", "══", "DockCraft ▸"]);
-        assert!(matches!(&app_menu_items(&idle, &cfg(), Language::Fr)[2], MenuItem::Command { mark: Mark::Check(true), command: MenuCommand::SetPinned { pinned: false, .. }, .. }), "cochée → décocher retire l'épingle");
+        assert!(
+            matches!(&app_menu_items(&idle, &cfg(), Language::Fr)[2], MenuItem::Command { mark: Mark::Check(true), command: MenuCommand::SetPinned { pinned: false, .. }, .. }),
+            "cochée → décocher retire l'épingle"
+        );
         // Toutes réduites : « Quitter » oui, « Réduire toutes » non.
         let all_min = AppMenuData { app_id: Some("a.desktop".into()), windows: vec![win(1, "x", true, false)], actions: vec![], pinned: false };
         assert_eq!(shape(&app_menu_items(&all_min, &cfg(), Language::Fr)), ["x", "—", "Garder dans le Dock", "Quitter", "══", "DockCraft ▸"]);
@@ -326,14 +341,20 @@ mod tests {
         assert!(enabled);
         assert_eq!(shape(cats), ["Internet ▸", "Graphisme ▸"]);
         let MenuItem::Submenu { items: apps, .. } = &cats[1] else { panic!() };
-        assert!(matches!(&apps[0], MenuItem::Command { command: MenuCommand::LaunchApp(id), icon: Some(IconRef::Named(i)), .. } if id == "gimp.desktop" && i == "application-x-executable"), "repli d'icône");
+        assert!(
+            matches!(&apps[0], MenuItem::Command { command: MenuCommand::LaunchApp(id), icon: Some(IconRef::Named(i)), .. } if id == "gimp.desktop" && i == "application-x-executable"),
+            "repli d'icône"
+        );
         assert!(matches!(&launcher_menu_items(vec![], &cfg(), Language::Fr)[2], MenuItem::Submenu { enabled: false, .. }), "aucune appli : Catégories grisé");
     }
 
     #[test]
     fn zone_3_menus_match_the_specification() {
         assert_eq!(shape(&minimized_menu_items(WindowId(7), &cfg(), Language::Fr)), ["Restaurer la fenêtre", "Fermer la fenêtre", "══", "DockCraft ▸"]);
-        assert_eq!(shape(&stack_menu_items("stack:~/Downloads".into(), Some("/home/u/Downloads".into()), StackDisplay::Fan, &cfg(), Language::Fr)), ["Éventail", "Grille", "Liste", "—", "Ouvrir dans le gestionnaire de fichiers", "Retirer du Dock", "══", "DockCraft ▸"]);
+        assert_eq!(
+            shape(&stack_menu_items("stack:~/Downloads".into(), Some("/home/u/Downloads".into()), StackDisplay::Fan, &cfg(), Language::Fr)),
+            ["Éventail", "Grille", "Liste", "—", "Ouvrir dans le gestionnaire de fichiers", "Retirer du Dock", "══", "DockCraft ▸"]
+        );
         let full = trash_menu_items(false, &cfg(), Language::Fr);
         assert_eq!(shape(&full), ["Ouvrir la Corbeille", "Vider la Corbeille ▸", "══", "DockCraft ▸"]);
         let MenuItem::Submenu { items, enabled: true, .. } = &full[1] else { panic!() };

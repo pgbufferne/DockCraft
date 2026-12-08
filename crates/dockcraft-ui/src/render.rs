@@ -100,4 +100,3 @@ impl Frame {
         if self.edge.is_horizontal() { self.win.width() } else { self.win.height() }
     }
 }
-

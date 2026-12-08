@@ -2,7 +2,10 @@
 //! envoie la commande JSON-RPC à l'instance en cours (socket Unix local) et affiche la réponse.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
 
 mod first_run;
 mod renderer;

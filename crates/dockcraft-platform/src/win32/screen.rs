@@ -23,11 +23,7 @@ unsafe extern "system" fn collect(monitor: HMONITOR, _: HDC, _: *mut RECT, data:
     // SAFETY : `MONITORINFOEXW` commence par un `MONITORINFO` (cbSize indique la variante étendue).
     if unsafe { GetMonitorInfoW(monitor, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO) }.as_bool() {
         let len = mi.szDevice.iter().position(|c| *c == 0).unwrap_or(mi.szDevice.len());
-        out.push(MonitorInfo {
-            name: String::from_utf16_lossy(&mi.szDevice[..len]),
-            rect: px(mi.monitorInfo.rcMonitor),
-            primary: mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0,
-        });
+        out.push(MonitorInfo { name: String::from_utf16_lossy(&mi.szDevice[..len]), rect: px(mi.monitorInfo.rcMonitor), primary: mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0 });
     }
     BOOL(1)
 }

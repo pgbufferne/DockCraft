@@ -42,14 +42,23 @@ pub enum MenuCommand {
     LaunchApp(String),
     // Icône d'application
     ActivateWindow(WindowId),
-    LaunchAction { app_id: String, action: String },
-    SetPinned { app_id: String, pinned: bool },
+    LaunchAction {
+        app_id: String,
+        action: String,
+    },
+    SetPinned {
+        app_id: String,
+        pinned: bool,
+    },
     MinimizeWindows(Vec<WindowId>),
     CloseWindows(Vec<WindowId>),
     // Zone 3
     CloseWindow(WindowId),
     OpenFolder(PathBuf),
-    SetStackDisplay { key: String, display: StackDisplay },
+    SetStackDisplay {
+        key: String,
+        display: StackDisplay,
+    },
     /// Clé de l'élément (`stack:<chemin>`), telle que construite par le modèle.
     RemoveStack(String),
     OpenTrash,
@@ -164,7 +173,6 @@ pub fn root_origin(anchor: Pos2, edge: DockPosition, size: Vec2, monitor: Rect) 
     clamp_into(p, size, monitor)
 }
 
-
 /// Sous-menu : accolé au bord droit du parent (à gauche s'il n'y a pas la place), première entrée alignée sur la
 /// ligne qui l'ouvre, remonté si le bas dépasse de l'écran.
 pub fn flyout_origin(parent_pos: Pos2, parent_size: Vec2, row_top: f32, size: Vec2, monitor: Rect) -> Pos2 {
@@ -186,7 +194,6 @@ pub fn bounds_for(anchor: Pos2, edge: DockPosition, monitor: Rect) -> Rect {
         DockPosition::Right => Rect::from_min_max(monitor.min, pos2((anchor.x - margin).max(monitor.min.x + 240.0), monitor.max.y)),
     }
 }
-
 
 // ───────────────────────────── session ─────────────────────────────
 
@@ -236,7 +243,7 @@ impl MenuSession {
     }
 
     /// À appeler à chaque image tant que le menu doit rester ouvert ; ne plus l'appeler le ferme.
-     pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, outside_click: bool) -> MenuOutcome {
+    pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, outside_click: bool) -> MenuOutcome {
         let c = colors(dark);
         let ppp = ctx.pixels_per_point();
         let n = self.panels.len();
@@ -354,13 +361,7 @@ fn draw_panel(ui: &mut Ui, items: &[MenuItem], open_row: Option<usize>, c: &Colo
     let mut res = PanelResult { hovered: None, clicked: None };
     // Peint le fond arrondi sur exactement le rectangle du viewport (sans jamais dépasser en bas)
     let panel_rect = ui.max_rect();
-    ui.painter().rect(
-        panel_rect,
-        CornerRadius::from(10.0),
-        c.card,
-        Stroke::new(1.0, c.line),
-        StrokeKind::Inside,
-    );
+    ui.painter().rect(panel_rect, CornerRadius::from(10.0), c.card, Stroke::new(1.0, c.line), StrokeKind::Inside);
 
     egui::Frame::NONE.inner_margin(Margin::same(PAD as i8)).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -390,7 +391,6 @@ fn draw_panel(ui: &mut Ui, items: &[MenuItem], open_row: Option<usize>, c: &Colo
     res
 }
 
-
 /// Une ligne : colonne de coches/icônes à gauche, **une seule colonne de texte**, chevron à droite.
 #[allow(clippy::too_many_arguments)]
 fn draw_row(ui: &mut Ui, c: &Colors, icons: &mut IconLoader, ppp: f32, label: &str, mark: Mark, icon: Option<&IconRef>, enabled: bool, submenu: bool, forced_hot: bool) -> egui::Response {
@@ -398,7 +398,13 @@ fn draw_row(ui: &mut Ui, c: &Colors, icons: &mut IconLoader, ppp: f32, label: &s
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), if enabled { Sense::click() } else { Sense::hover() });
     let hot = enabled && (resp.hovered() || forced_hot);
     let mid = rect.center().y;
-    let fg = if !enabled { c.dim.gamma_multiply(0.75) } else if hot { Color32::WHITE } else { c.text };
+    let fg = if !enabled {
+        c.dim.gamma_multiply(0.75)
+    } else if hot {
+        Color32::WHITE
+    } else {
+        c.text
+    };
     let text_x = rect.left() + if icon.is_some() { 38.0 } else { 28.0 };
 
     if let Some(icon) = icon {

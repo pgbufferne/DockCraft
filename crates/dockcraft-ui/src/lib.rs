@@ -6,13 +6,12 @@ mod icons;
 mod launcher;
 mod menu_builders;
 mod menu_ui;
-mod render;
 mod preview_ui;
+mod render;
 mod settings_ui;
-mod visibility;
 mod stack_ui;
+mod visibility;
 #[cfg(feature = "wgpu")]
 mod wgpu_light;
-
 
 pub use app::{RunArgs, UiError, run};

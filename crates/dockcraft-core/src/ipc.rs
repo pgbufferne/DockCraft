@@ -15,15 +15,26 @@ use crate::model::normalize_app_id;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
-    Pin { app: String },
-    Unpin { app: String },
-    Badge { app: String, count: u32 },
-    Bounce { app: String },
+    Pin {
+        app: String,
+    },
+    Unpin {
+        app: String,
+    },
+    Badge {
+        app: String,
+        count: u32,
+    },
+    Bounce {
+        app: String,
+    },
     Reload,
     State,
     Quit,
     /// Ouvre la fenêtre de préférences (onglet : `appearance`, `position`, `windows`, `advanced`).
-    Prefs { tab: Option<String> },
+    Prefs {
+        tab: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, thiserror::Error)]
@@ -150,9 +161,7 @@ where
             // Seuls les outils annoncés par `tools/list` sont appelables par un agent : `dock_quit` reste réservé à la CLI locale.
             let listed = tool_descriptors().as_array().is_some_and(|tools| tools.iter().any(|t| t["name"] == name));
             let command = if listed { Command::from_rpc(name, &args) } else { Err(RpcError::method_not_found(name)) };
-            command.and_then(&mut handle).map(|v| {
-                json!({ "content": [{ "type": "text", "text": v.to_string() }], "isError": false })
-            })
+            command.and_then(&mut handle).map(|v| json!({ "content": [{ "type": "text", "text": v.to_string() }], "isError": false }))
         }
         other => Command::from_rpc(other, &params).and_then(&mut handle),
     };
@@ -171,7 +180,11 @@ pub trait Handler: Send + Sync + 'static {
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("DockCraft ne répond pas sur {path} (est-il lancé ?): {source}")]
-    Connect { path: std::path::PathBuf, #[source] source: std::io::Error },
+    Connect {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("erreur d'entrée/sortie: {0}")]
     Io(#[from] std::io::Error),
     #[error("réponse invalide: {0}")]
@@ -202,9 +215,10 @@ pub fn serve_lines<R: std::io::BufRead, W: std::io::Write, H: Handler>(mut reade
             continue;
         }
         if let Some(resp) = dispatch(&line, |cmd| handler.handle(cmd))
-            && writeln!(writer, "{resp}").is_err() {
-                return;
-            }
+            && writeln!(writer, "{resp}").is_err()
+        {
+            return;
+        }
     }
 }
 
@@ -222,7 +236,10 @@ pub fn parse_reply(line: &str) -> Result<Value, ClientError> {
 pub mod transport {
     use std::{
         io::{self, BufRead, BufReader, Write},
-        os::unix::{fs::{MetadataExt, PermissionsExt}, net::{UnixListener, UnixStream}},
+        os::unix::{
+            fs::{MetadataExt, PermissionsExt},
+            net::{UnixListener, UnixStream},
+        },
         path::{Path, PathBuf},
         sync::{
             Arc,
@@ -234,7 +251,7 @@ pub mod transport {
 
     use serde_json::Value;
 
-    pub use super::{ClientError, Handler, Command, parse_reply, serve_lines};
+    pub use super::{ClientError, Command, Handler, parse_reply, serve_lines};
 
     /// Connexions simultanées acceptées : bien plus que n'en ouvrent la CLI et un agent MCP, mais pas illimité.
     const MAX_CONNECTIONS: usize = 64;

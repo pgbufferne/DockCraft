@@ -91,17 +91,7 @@ impl IconLoader {
                 .ok();
         }
 
-        Self {
-            requests,
-            results,
-            textures: HashMap::new(),
-            pending: HashSet::new(),
-            failed: HashSet::new(),
-            thumb_requests,
-            thumb_results,
-            thumbs: HashMap::new(),
-            thumb_pending: HashSet::new(),
-        }
+        Self { requests, results, textures: HashMap::new(), pending: HashSet::new(), failed: HashSet::new(), thumb_requests, thumb_results, thumbs: HashMap::new(), thumb_pending: HashSet::new() }
     }
 
     /// Transfère les icônes et miniatures prêtes vers le GPU. À appeler une fois par image.

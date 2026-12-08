@@ -24,6 +24,7 @@ mod appbar;
 mod catalog;
 pub mod console;
 mod events;
+mod frame_guard;
 mod icons;
 mod input;
 pub mod launch;
@@ -33,32 +34,27 @@ pub mod shell_icons;
 mod shortcut;
 mod toplevel;
 pub mod trash;
-mod frame_guard;
 
 pub use catalog::{APP_ID_SUFFIX, AppAction, AppEntry, WindowsCatalog};
 
 use std::{
     ffi::c_void,
     mem::size_of,
-    sync::{
-        Arc, Mutex, MutexGuard, OnceLock,
-        atomic::AtomicBool,
-        mpsc::Sender,
-    },
+    sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::AtomicBool, mpsc::Sender},
 };
 
 use dockcraft_core::{DockPosition, PxRect, WindowId};
+use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute},
     UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WS_BORDER, WS_CAPTION,
-        WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
-        WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
+        WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+        WS_THICKFRAME,
     },
 };
-use windows::Win32::Foundation::{LPARAM, WPARAM};
 
 use input::Shared;
 
@@ -174,11 +170,7 @@ impl DesktopBackend for WindowsBackend {
         const VK_LBUTTON: i32 = 0x01;
         const VK_RBUTTON: i32 = 0x02;
         const VK_MBUTTON: i32 = 0x04;
-        unsafe {
-            (GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000 != 0)
-                || (GetAsyncKeyState(VK_RBUTTON) as u16 & 0x8000 != 0)
-                || (GetAsyncKeyState(VK_MBUTTON) as u16 & 0x8000 != 0)
-        }
+        unsafe { (GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000 != 0) || (GetAsyncKeyState(VK_RBUTTON) as u16 & 0x8000 != 0) || (GetAsyncKeyState(VK_MBUTTON) as u16 & 0x8000 != 0) }
     }
 
     fn capabilities(&self) -> Capabilities {
@@ -243,12 +235,7 @@ impl DesktopBackend for WindowsBackend {
             SetWindowLongPtrW(h, GWL_STYLE, style_new as isize);
 
             let dwm = |attribute: i32, value: u32| {
-                let _ = DwmSetWindowAttribute(
-                    h,
-                    DWMWINDOWATTRIBUTE(attribute),
-                    &value as *const u32 as *const c_void,
-                    size_of::<u32>() as u32,
-                );
+                let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(attribute), &value as *const u32 as *const c_void, size_of::<u32>() as u32);
             };
             dwm(DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND);
             dwm(DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE);
@@ -359,9 +346,7 @@ impl DesktopBackend for WindowsBackend {
     fn window_thumbnail(&self, id: WindowId, max_w: u32, max_h: u32) -> Result<Option<IconImage>> {
         use windows::Win32::{
             Foundation::{HWND, RECT},
-            Graphics::Gdi::{
-                BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HDC, ReleaseDC, SelectObject,
-            },
+            Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HDC, ReleaseDC, SelectObject},
             UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindowVisible},
         };
         #[link(name = "user32")]

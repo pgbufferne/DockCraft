@@ -85,10 +85,7 @@ impl Inner {
             *registered = Some(id_of(h));
         }
 
-        tracing::debug!(
-            "AppBar : bord {edge}, épaisseur {thickness}px, moniteur ({},{})-({},{}), strut reçu {strut:?}",
-            mon.left, mon.top, mon.right, mon.bottom
-        );
+        tracing::debug!("AppBar : bord {edge}, épaisseur {thickness}px, moniteur ({},{})-({},{}), strut reçu {strut:?}", mon.left, mon.top, mon.right, mon.bottom);
 
         // Bande demandée le long du bord du moniteur…
         let mut rc = mon;
@@ -109,7 +106,14 @@ impl Inner {
         if probe.rc != rc {
             tracing::debug!(
                 "AppBar : le shell proposait ({},{})-({},{}) au lieu de ({},{})-({},{}) (barre des tâches ?) ; bande exacte conservée",
-                probe.rc.left, probe.rc.top, probe.rc.right, probe.rc.bottom, rc.left, rc.top, rc.right, rc.bottom
+                probe.rc.left,
+                probe.rc.top,
+                probe.rc.right,
+                probe.rc.bottom,
+                rc.left,
+                rc.top,
+                rc.right,
+                rc.bottom
             );
         }
 
@@ -121,8 +125,14 @@ impl Inner {
         if let Some(work) = screen::work_rect_of(h) {
             tracing::debug!(
                 "AppBar : zone de travail ({},{})-({},{}) ; réservé par le shell : haut {}px, bas {}px, gauche {}px, droite {}px",
-                work.left, work.top, work.right, work.bottom,
-                work.top - mon.top, mon.bottom - work.bottom, work.left - mon.left, mon.right - work.right
+                work.left,
+                work.top,
+                work.right,
+                work.bottom,
+                work.top - mon.top,
+                mon.bottom - work.bottom,
+                work.left - mon.left,
+                mon.right - work.right
             );
         }
         Ok(())

@@ -111,12 +111,7 @@ fn uwp_aumid_of(id: &str) -> Option<&str> {
 /// `reload` : le fil appelant (l'UI) peut avoir initialisé COM/OLE dans un autre mode (winit).
 fn uwp_display_name(aumid: &str) -> Option<String> {
     let aumid = aumid.to_owned();
-    std::thread::Builder::new()
-        .name("dockcraft-uwp-name".into())
-        .spawn(move || super::icons::app_display_name(&aumid))
-        .ok()?
-        .join()
-        .ok()?
+    std::thread::Builder::new().name("dockcraft-uwp-name".into()).spawn(move || super::icons::app_display_name(&aumid)).ok()?.join().ok()?
 }
 
 /// Alias d'exécution du Store dont le nom diffère de celui de l'exécutable du paquet.
@@ -126,7 +121,6 @@ fn packaged_launch_name(file: &str) -> String {
         _ => file.to_owned(),
     }
 }
-
 
 /// Entrée pour un exécutable que le menu Démarrer ne connaît pas.
 fn synthesize(exe: &Path) -> Option<AppEntry> {
@@ -145,10 +139,7 @@ fn synthesize(exe: &Path) -> Option<AppEntry> {
         icon: if has_exe_icon { Some(format!("{},0", exe.display())) } else { None },
         ..Default::default()
     })
-
-
 }
-
 
 /// Alias d'exécution du Store (`%LOCALAPPDATA%\Microsoft\WindowsApps\<nom>`), s'il existe.
 fn windowsapps_alias(name: &str) -> Option<PathBuf> {
@@ -194,15 +185,14 @@ impl State {
     /// Plusieurs raccourcis peuvent viser le même exécutable (`firefox.exe` : « Mozilla Firefox », mais aussi
     /// des applications web ou des profils avec arguments). Pour rattacher une fenêtre, on préfère le raccourci
     /// sans argument dont le nom contient celui de l'exécutable ; à égalité, le premier rencontré.
- fn rank(e: &AppEntry, stem: &str) -> u8 {
-     let args = e.arguments.trim();
-     let is_web_tab = args.contains("--taskbar-tab") || args.contains("--app=") || args.contains("http://") || args.contains("https://");
-     if is_web_tab {
-         return 0;
-     }
-     u8::from(args.is_empty()) * 4 + u8::from(e.name.to_lowercase().contains(stem)) * 2 + 1
- }
-
+    fn rank(e: &AppEntry, stem: &str) -> u8 {
+        let args = e.arguments.trim();
+        let is_web_tab = args.contains("--taskbar-tab") || args.contains("--app=") || args.contains("http://") || args.contains("https://");
+        if is_web_tab {
+            return 0;
+        }
+        u8::from(args.is_empty()) * 4 + u8::from(e.name.to_lowercase().contains(stem)) * 2 + 1
+    }
 
     fn insert(&mut self, e: AppEntry) {
         let i = self.entries.len();
@@ -238,7 +228,7 @@ impl State {
     }
 }
 
-    /// Lit tous les raccourcis. À appeler sur un fil où COM peut être initialisé (voir `reload`).
+/// Lit tous les raccourcis. À appeler sur un fil où COM peut être initialisé (voir `reload`).
 /// Lit tous les raccourcis. À appeler sur un fil où COM peut être initialisé (voir `reload`).
 fn scan(dirs: &[PathBuf], store_apps: bool) -> State {
     let mut state = State::default();
@@ -246,7 +236,6 @@ fn scan(dirs: &[PathBuf], store_apps: bool) -> State {
         tracing::warn!("COM indisponible : catalogue d'applications vide");
         return state;
     };
-
 
     let mut seen: HashSet<String> = HashSet::new();
     for dir in dirs {
@@ -358,10 +347,25 @@ impl AppEntry {
         if combined.contains("settings") || combined.contains("control panel") || combined.contains("paramètre") {
             return MainCategory::Settings;
         }
-        if combined.contains("terminal") || combined.contains("cmd") || combined.contains("powershell") || combined.contains("dev") || combined.contains("code") || combined.contains("studio") || combined.contains("git") {
+        if combined.contains("terminal")
+            || combined.contains("cmd")
+            || combined.contains("powershell")
+            || combined.contains("dev")
+            || combined.contains("code")
+            || combined.contains("studio")
+            || combined.contains("git")
+        {
             return MainCategory::Development;
         }
-        if combined.contains("browser") || combined.contains("firefox") || combined.contains("chrome") || combined.contains("edge") || combined.contains("internet") || combined.contains("mail") || combined.contains("outlook") || combined.contains("thunderbird") {
+        if combined.contains("browser")
+            || combined.contains("firefox")
+            || combined.contains("chrome")
+            || combined.contains("edge")
+            || combined.contains("internet")
+            || combined.contains("mail")
+            || combined.contains("outlook")
+            || combined.contains("thunderbird")
+        {
             return MainCategory::Internet;
         }
         if combined.contains("media") || combined.contains("player") || combined.contains("video") || combined.contains("music") || combined.contains("spotify") || combined.contains("vlc") {
@@ -370,7 +374,14 @@ impl AppEntry {
         if combined.contains("photo") || combined.contains("paint") || combined.contains("gimp") || combined.contains("photoshop") || combined.contains("graphic") || combined.contains("image") {
             return MainCategory::Graphics;
         }
-        if combined.contains("office") || combined.contains("word") || combined.contains("excel") || combined.contains("powerpoint") || combined.contains("libreoffice") || combined.contains("writer") || combined.contains("calc") {
+        if combined.contains("office")
+            || combined.contains("word")
+            || combined.contains("excel")
+            || combined.contains("powerpoint")
+            || combined.contains("libreoffice")
+            || combined.contains("writer")
+            || combined.contains("calc")
+        {
             return MainCategory::Office;
         }
         if combined.contains("game") || combined.contains("steam") || combined.contains("epic") || combined.contains("xbox") {
@@ -379,7 +390,13 @@ impl AppEntry {
         if combined.contains("system") || combined.contains("task manager") || combined.contains("gestionnaire") || combined.contains("regedit") {
             return MainCategory::System;
         }
-        if combined.contains("utility") || combined.contains("calculator") || combined.contains("calculatrice") || combined.contains("notepad") || combined.contains("bloc-notes") || combined.contains("tool") {
+        if combined.contains("utility")
+            || combined.contains("calculator")
+            || combined.contains("calculatrice")
+            || combined.contains("notepad")
+            || combined.contains("bloc-notes")
+            || combined.contains("tool")
+        {
             return MainCategory::Utilities;
         }
         MainCategory::Other
@@ -483,9 +500,10 @@ impl WindowsCatalog {
         static MISSING: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
         let missing = MISSING.get_or_init(Default::default);
         if let Ok(m) = missing.lock()
-            && m.get(aumid).is_some_and(|at| at.elapsed() < Duration::from_secs(60)) {
-                return None;
-            }
+            && m.get(aumid).is_some_and(|at| at.elapsed() < Duration::from_secs(60))
+        {
+            return None;
+        }
         let Some(name) = uwp_display_name(aumid) else {
             if let Ok(mut m) = missing.lock() {
                 m.insert(aumid.to_owned(), Instant::now());

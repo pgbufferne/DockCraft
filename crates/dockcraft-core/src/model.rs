@@ -140,10 +140,7 @@ pub fn normalize_app_id(app: &str) -> AppId {
 }
 
 fn group_key(w: &WindowInfo) -> String {
-    w.app_id
-        .clone()
-        .or_else(|| w.wm_class.as_ref().map(|c| format!("class:{c}")))
-        .unwrap_or_else(|| format!("win:{}", w.id.0))
+    w.app_id.clone().or_else(|| w.wm_class.as_ref().map(|c| format!("class:{c}"))).unwrap_or_else(|| format!("win:{}", w.id.0))
 }
 
 impl DockModel {
@@ -165,21 +162,12 @@ impl DockModel {
     /// arrière-plan / systray (sans fenêtre visible). Ces applications ne rejoignent
     /// pas `closed_recent` quand leur dernière fenêtre disparaît, et sont retirées
     /// de `closed_recent` si elles y figuraient déjà.
-    pub fn apply_snapshot_with_background(
-        &mut self,
-        windows: Vec<WindowInfo>,
-        active: Option<WindowId>,
-        background: Vec<AppId>,
-    ) {
+    pub fn apply_snapshot_with_background(&mut self, windows: Vec<WindowInfo>, active: Option<WindowId>, background: Vec<AppId>) {
         let next_apps: HashSet<AppId> = windows.iter().filter_map(|w| w.app_id.clone()).collect();
         self.known_session_apps.extend(next_apps.iter().cloned());
         self.known_session_apps.extend(self.pinned.iter().cloned());
 
-        let next_bg: HashSet<AppId> = background
-            .into_iter()
-            .filter(|a| !next_apps.contains(a) )
-            .collect();
-
+        let next_bg: HashSet<AppId> = background.into_iter().filter(|a| !next_apps.contains(a)).collect();
 
         let mut prev_apps: HashSet<AppId> = self.windows.iter().filter_map(|w| w.app_id.clone()).collect();
         prev_apps.extend(self.background_apps.iter().cloned());
@@ -194,11 +182,7 @@ impl DockModel {
             // Ignorer DockCraft, les portails Linux et les hôtes UWP Windows sans raccourci lançable.
             let bare = low.strip_suffix(".desktop").unwrap_or(&low);
             let is_unlaunchable_uwp = bare.ends_with(".exe") && !bare.contains(":\\") && !bare.starts_with("shell:");
-            if low.starts_with("dockcraft")
-                || low.starts_with("xdg-desktop-portal")
-                || low.contains("portal-")
-                || is_unlaunchable_uwp
-            {
+            if low.starts_with("dockcraft") || low.starts_with("xdg-desktop-portal") || low.contains("portal-") || is_unlaunchable_uwp {
                 continue;
             }
 
@@ -209,14 +193,11 @@ impl DockModel {
         self.background_apps = next_bg;
 
         // Toute application ouverte ou en systray sort des fermées.
-        self.closed_recent
-            .retain(|a| !next_apps.contains(a) && !self.background_apps.contains(a));
+        self.closed_recent.retain(|a| !next_apps.contains(a) && !self.background_apps.contains(a));
         self.closed_recent.truncate(10);
 
-
         // Toute application ouverte ou en systray sort des fermées.
-        self.closed_recent
-            .retain(|a| !next_apps.contains(a) && !self.background_apps.contains(a));
+        self.closed_recent.retain(|a| !next_apps.contains(a) && !self.background_apps.contains(a));
         self.closed_recent.truncate(10);
 
         self.windows = windows;
@@ -336,47 +317,35 @@ impl DockModel {
                 stack_display: None,
             });
         }
-// Zone 2 : toutes les applications actives non épinglées, suivies de max 3 récentes fermées.
-let pinned: HashSet<&str> = self.pinned.iter().map(String::as_str).collect();
-for key in &self.recent {
-if pinned.contains(key.as_str()) {
-continue;
-}
-let Some(group) = group_of(key) else { continue };
-let Some(&first) = group.first() else { continue };
-let app_id = first.app_id.clone();
-let label = app_id
-.as_deref()
-.and_then(|a| catalog.label(a))
-.or_else(|| first.wm_class.clone())
-.unwrap_or_else(|| first.title.clone());
-let icon = app_id
-.as_deref()
-.and_then(|a| catalog.icon_name(a))
-.map(IconRef::Named)
-.unwrap_or(IconRef::Window(first.id));
-layout.zone2.push(DockItem {
-key: format!("run:{key}"),
-kind: ItemKind::App,
-label,
-badge: app_id.as_ref().and_then(|a| self.badges.get(a)).copied().unwrap_or(0),
-app_id,
-icon,
-running: true,
-active: active_key.as_deref() == Some(key.as_str()),
-windows: ids(group),
-folder: None,
-stack_display: None,
-});
-}
+        // Zone 2 : toutes les applications actives non épinglées, suivies de max 3 récentes fermées.
+        let pinned: HashSet<&str> = self.pinned.iter().map(String::as_str).collect();
+        for key in &self.recent {
+            if pinned.contains(key.as_str()) {
+                continue;
+            }
+            let Some(group) = group_of(key) else { continue };
+            let Some(&first) = group.first() else { continue };
+            let app_id = first.app_id.clone();
+            let label = app_id.as_deref().and_then(|a| catalog.label(a)).or_else(|| first.wm_class.clone()).unwrap_or_else(|| first.title.clone());
+            let icon = app_id.as_deref().and_then(|a| catalog.icon_name(a)).map(IconRef::Named).unwrap_or(IconRef::Window(first.id));
+            layout.zone2.push(DockItem {
+                key: format!("run:{key}"),
+                kind: ItemKind::App,
+                label,
+                badge: app_id.as_ref().and_then(|a| self.badges.get(a)).copied().unwrap_or(0),
+                app_id,
+                icon,
+                running: true,
+                active: active_key.as_deref() == Some(key.as_str()),
+                windows: ids(group),
+                folder: None,
+                stack_display: None,
+            });
+        }
         // Applications en arrière-plan / systray (sans fenêtre visible) : zone 2,
         // ni épinglées ni déjà présentes via une fenêtre. Cliquer dessus relancera
         // (ou ramènera) l'application.
-        let mut bg_sorted: Vec<&AppId> = self
-            .background_apps
-            .iter()
-            .filter(|a| !pinned.contains(a.as_str()) && catalog.is_installed(a))
-            .collect();
+        let mut bg_sorted: Vec<&AppId> = self.background_apps.iter().filter(|a| !pinned.contains(a.as_str()) && catalog.is_installed(a)).collect();
         bg_sorted.sort();
         for app in bg_sorted {
             layout.zone2.push(DockItem {
@@ -393,241 +362,223 @@ stack_display: None,
                 stack_display: None,
             });
         }
-if cfg.dock.show_recent_apps {
-for app in self.closed_recent.iter().filter(|a| !pinned.contains(a.as_str()) && catalog.is_installed(a)).take(MAX_RECENT_APPS) {
-layout.zone2.push(DockItem {
-key: format!("recent:{app}"),
-kind: ItemKind::App,
-label: catalog.label(app).unwrap_or_else(|| app.trim_end_matches(".desktop").to_owned()),
-app_id: Some(app.clone()),
-icon: IconRef::Named(catalog.icon_name(app).unwrap_or_else(|| "application-x-executable".into())),
-running: false,
-active: false,
-badge: self.badges.get(app).copied().unwrap_or(0),
-windows: vec![],
-folder: None,
-stack_display: None,
-});
-}
-}
-// Zone 3 : piles, fenêtres minimisées (regroupées par appli si manque de place), corbeille.
-for s in &cfg.stacks {
-let path = expand_tilde(&s.path);
-let label = s.label.clone().or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| s.path.clone());
-layout.zone3.push(DockItem {
-key: format!("stack:{}", s.path),
-kind: ItemKind::Stack,
-label,
-app_id: None,
-icon: IconRef::Named("folder".into()),
-running: false,
-active: false,
-badge: 0,
-windows: vec![],
-folder: Some(path),
-stack_display: Some(s.display),
-});
-}
-let min_windows: Vec<&WindowInfo> = self.windows.iter().filter(|w| w.minimized && !cfg.dock.minimize_to_app_icon).collect();
-let ungrouped_total = layout.zone1.len() + layout.zone2.len() + layout.zone3.len() + min_windows.len() + 1;
-let should_group_minimized = max_items.is_some_and(|cap| ungrouped_total > cap);
-if should_group_minimized {
-let mut min_groups: Vec<(String, Vec<&WindowInfo>)> = Vec::new();
-for w in min_windows {
-let k = group_key(w);
-match min_groups.iter_mut().find(|(gk, _v)| *gk == k) {
-Some((_gk, v)) => v.push(w),
-None => min_groups.push((k, vec![w])),
-}
-}
-for (k, group) in min_groups {
-let Some(&first) = group.first() else { continue };
-let icon = first
-.app_id
-.as_deref()
-.and_then(|a| catalog.icon_name(a))
-.map(IconRef::Named)
-.unwrap_or(IconRef::Window(first.id));
-if group.len() == 1 {
-layout.zone3.push(DockItem {
-key: format!("min:{}", first.id.0),
-kind: ItemKind::Minimized,
-label: first.title.clone(),
-app_id: first.app_id.clone(),
-icon,
-running: false,
-active: false,
-badge: 0,
-windows: vec![first.id],
-folder: None,
-stack_display: None,
-});
-} else {
-let app_label = first
-.app_id
-.as_deref()
-.and_then(|a| catalog.label(a))
-.or_else(|| first.wm_class.clone())
-.unwrap_or_else(|| first.title.clone());
-layout.zone3.push(DockItem {
-key: format!("min-group:{k}"),
-kind: ItemKind::Minimized,
-label: format!("{app_label} ({})", group.len()),
-app_id: first.app_id.clone(),
-icon,
-running: false,
-active: false,
-badge: group.len() as u32,
-windows: ids(&group),
-folder: None,
-stack_display: None,
-});
-}
-}
-} else {
-for w in min_windows {
-let icon = w
-.app_id
-.as_deref()
-.and_then(|a| catalog.icon_name(a))
-.map(IconRef::Named)
-.unwrap_or(IconRef::Window(w.id));
-layout.zone3.push(DockItem {
-key: format!("min:{}", w.id.0),
-kind: ItemKind::Minimized,
-label: w.title.clone(),
-app_id: w.app_id.clone(),
-icon,
-running: false,
-active: false,
-badge: 0,
-windows: vec![w.id],
-folder: None,
-stack_display: None,
-});
-}
-}
-layout.zone3.push(DockItem {
-key: "trash".into(),
-kind: ItemKind::Trash,
-label: s.trash.to_owned(),
-app_id: None,
-icon: IconRef::Named(if self.trash_full { "user-trash-full" } else { "user-trash" }.into()),
-running: false,
-active: false,
-badge: 0,
-windows: vec![],
-folder: None,
-stack_display: None,
-});
-layout
-}
+        if cfg.dock.show_recent_apps {
+            for app in self.closed_recent.iter().filter(|a| !pinned.contains(a.as_str()) && catalog.is_installed(a)).take(MAX_RECENT_APPS) {
+                layout.zone2.push(DockItem {
+                    key: format!("recent:{app}"),
+                    kind: ItemKind::App,
+                    label: catalog.label(app).unwrap_or_else(|| app.trim_end_matches(".desktop").to_owned()),
+                    app_id: Some(app.clone()),
+                    icon: IconRef::Named(catalog.icon_name(app).unwrap_or_else(|| "application-x-executable".into())),
+                    running: false,
+                    active: false,
+                    badge: self.badges.get(app).copied().unwrap_or(0),
+                    windows: vec![],
+                    folder: None,
+                    stack_display: None,
+                });
+            }
+        }
+        // Zone 3 : piles, fenêtres minimisées (regroupées par appli si manque de place), corbeille.
+        for s in &cfg.stacks {
+            let path = expand_tilde(&s.path);
+            let label = s.label.clone().or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| s.path.clone());
+            layout.zone3.push(DockItem {
+                key: format!("stack:{}", s.path),
+                kind: ItemKind::Stack,
+                label,
+                app_id: None,
+                icon: IconRef::Named("folder".into()),
+                running: false,
+                active: false,
+                badge: 0,
+                windows: vec![],
+                folder: Some(path),
+                stack_display: Some(s.display),
+            });
+        }
+        let min_windows: Vec<&WindowInfo> = self.windows.iter().filter(|w| w.minimized && !cfg.dock.minimize_to_app_icon).collect();
+        let ungrouped_total = layout.zone1.len() + layout.zone2.len() + layout.zone3.len() + min_windows.len() + 1;
+        let should_group_minimized = max_items.is_some_and(|cap| ungrouped_total > cap);
+        if should_group_minimized {
+            let mut min_groups: Vec<(String, Vec<&WindowInfo>)> = Vec::new();
+            for w in min_windows {
+                let k = group_key(w);
+                match min_groups.iter_mut().find(|(gk, _v)| *gk == k) {
+                    Some((_gk, v)) => v.push(w),
+                    None => min_groups.push((k, vec![w])),
+                }
+            }
+            for (k, group) in min_groups {
+                let Some(&first) = group.first() else { continue };
+                let icon = first.app_id.as_deref().and_then(|a| catalog.icon_name(a)).map(IconRef::Named).unwrap_or(IconRef::Window(first.id));
+                if group.len() == 1 {
+                    layout.zone3.push(DockItem {
+                        key: format!("min:{}", first.id.0),
+                        kind: ItemKind::Minimized,
+                        label: first.title.clone(),
+                        app_id: first.app_id.clone(),
+                        icon,
+                        running: false,
+                        active: false,
+                        badge: 0,
+                        windows: vec![first.id],
+                        folder: None,
+                        stack_display: None,
+                    });
+                } else {
+                    let app_label = first.app_id.as_deref().and_then(|a| catalog.label(a)).or_else(|| first.wm_class.clone()).unwrap_or_else(|| first.title.clone());
+                    layout.zone3.push(DockItem {
+                        key: format!("min-group:{k}"),
+                        kind: ItemKind::Minimized,
+                        label: format!("{app_label} ({})", group.len()),
+                        app_id: first.app_id.clone(),
+                        icon,
+                        running: false,
+                        active: false,
+                        badge: group.len() as u32,
+                        windows: ids(&group),
+                        folder: None,
+                        stack_display: None,
+                    });
+                }
+            }
+        } else {
+            for w in min_windows {
+                let icon = w.app_id.as_deref().and_then(|a| catalog.icon_name(a)).map(IconRef::Named).unwrap_or(IconRef::Window(w.id));
+                layout.zone3.push(DockItem {
+                    key: format!("min:{}", w.id.0),
+                    kind: ItemKind::Minimized,
+                    label: w.title.clone(),
+                    app_id: w.app_id.clone(),
+                    icon,
+                    running: false,
+                    active: false,
+                    badge: 0,
+                    windows: vec![w.id],
+                    folder: None,
+                    stack_display: None,
+                });
+            }
+        }
+        layout.zone3.push(DockItem {
+            key: "trash".into(),
+            kind: ItemKind::Trash,
+            label: s.trash.to_owned(),
+            app_id: None,
+            icon: IconRef::Named(if self.trash_full { "user-trash-full" } else { "user-trash" }.into()),
+            running: false,
+            active: false,
+            badge: 0,
+            windows: vec![],
+            folder: None,
+            stack_display: None,
+        });
+        layout
+    }
 }
 #[cfg(test)]
 mod tests {
-use super::*;
-struct Cat;
-impl AppCatalog for Cat {
-fn label(&self, a: &str) -> Option<String> {
-Some(a.trim_end_matches(".desktop").to_uppercase())
-}
-fn icon_name(&self, a: &str) -> Option<String> {
-Some(a.trim_end_matches(".desktop").into())
-}
-fn is_installed(&self, a: &str) -> bool {
-a != normalize_app_id("ghost")
-}
-}
-fn win(id: u64, app: Option<&str>, minimized: bool) -> WindowInfo {
-WindowInfo { id: WindowId(id), app_id: app.map(normalize_app_id), wm_class: app.map(|a| a.trim_end_matches(".desktop").to_string()), minimized, ..Default::default() }
-}
-fn cfg() -> Config {
-Config { pinned: vec!["firefox".into(), "ghost".into()], stacks: Vec::new(), ..Config::default() }
-}
-#[test]
-fn zones_are_split_and_trash_is_last() {
-let c = cfg();
-let mut m = DockModel::new(&c);
-m.apply_snapshot(vec![win(1, Some("firefox.desktop"), false), win(2, Some("gimp.desktop"), false), win(3, Some("vlc.desktop"), true)], Some(WindowId(2)));
-let l = m.build_layout(&c, &Cat, Language::En);
-let z1: Vec<&str> = l.zone1.iter().map(|i| i.key.as_str()).collect();
-let firefox_key = format!("app:{}", normalize_app_id("firefox"));
-assert_eq!(z1, ["launcher", firefox_key.as_str()], "ghost non installée est ignorée");
-assert!(l.zone1.get(1).unwrap().running);
-assert_eq!(l.zone2.iter().map(|i| i.label.as_str()).collect::<Vec<&str>>(), ["GIMP", "VLC"]);
-assert!(l.zone2.first().unwrap().active);
-assert_eq!(l.zone3.first().unwrap().kind, ItemKind::Minimized);
-assert_eq!(l.zone3.last().unwrap().kind, ItemKind::Trash);
-assert_eq!(l.slots(true).iter().filter(|s| matches!(s, Slot::Separator)).count(), 2);
-// Zones non strictes : zones 1 et 2 fondues, seul le séparateur avant la zone 3 reste.
-assert_eq!(l.slots(false).iter().filter(|s| matches!(s, Slot::Separator)).count(), 1);
-}
-#[test]
-fn running_apps_are_all_shown_and_closed_recents_capped_at_three() {
-let mut c = cfg();
-let mut m = DockModel::new(&c);
-// 5 applications ouvertes : toutes les 5 apparaissent en Zone 2.
-let wins: Vec<WindowInfo> = (1..=5).map(|i| win(i, Some(&format!("app{i}.desktop")), false)).collect();
-m.apply_snapshot(wins.clone(), Some(WindowId(3)));
-m.apply_snapshot(wins, Some(WindowId(1)));
-let l = m.build_layout(&c, &Cat, Language::En);
-assert_eq!(l.zone2.iter().map(|i| i.label.as_str()).collect::<Vec<&str>>(), ["APP1", "APP3", "APP2", "APP4", "APP5"]);
-// On ferme toutes les fenêtres : seules les 3 dernières fermées restent en Zone 2 (sans point lumineux).
-m.apply_snapshot(vec![], None);
-let l = m.build_layout(&c, &Cat, Language::En);
-assert_eq!(l.zone2.len(), 3);
-assert!(l.zone2.iter().all(|i| !i.running));
-c.dock.show_recent_apps = false;
-assert!(m.build_layout(&c, &Cat, Language::En).zone2.is_empty());
-}
-#[test]
-fn minimized_windows_group_when_capacity_exceeded() {
-let c = cfg();
-let mut m = DockModel::new(&c);
-m.apply_snapshot(
-vec![win(1, Some("firefox.desktop"), true), win(2, Some("firefox.desktop"), true), win(3, Some("firefox.desktop"), true)],
-None,
-);
-// Sans contrainte : 3 miniatures séparées + Corbeille = 4 en Zone 3
-assert_eq!(m.build_layout_with_capacity(&c, &Cat, Some(20), Language::En).zone3.len(), 4);
-// Avec capacité dépassée : les 3 Firefox réduites fusionnent en 1 icône avec badge 3
-let l = m.build_layout_with_capacity(&c, &Cat, Some(4), Language::En);
-assert_eq!(l.zone3.len(), 2);
-assert_eq!(l.zone3.first().unwrap().badge, 3);
-assert_eq!(l.zone3.first().unwrap().windows.len(), 3);
-}
-#[test]
-fn minimize_to_app_icon_hides_minimised_windows_from_zone_3() {
-let mut c = cfg();
-let mut m = DockModel::new(&c);
-m.apply_snapshot(vec![win(3, Some("vlc.desktop"), true)], None);
-assert_eq!(m.build_layout(&c, &Cat, Language::En).zone3.iter().filter(|i| i.kind == ItemKind::Minimized).count(), 1);
-c.dock.minimize_to_app_icon = true;
-let l = m.build_layout(&c, &Cat, Language::En);
-assert!(l.zone3.iter().all(|i| i.kind != ItemKind::Minimized));
-assert_eq!(l.zone2.len(), 1, "l'application reste visible en zone 2");
-}
-#[test]
-fn pin_unpin_move_and_badges() {
-let mut m = DockModel::new(&cfg());
-assert!(m.pin("gimp"));
-assert!(!m.pin("gimp.desktop"));
-m.move_pinned(2, 0);
-assert_eq!(m.pinned.first(), Some(&normalize_app_id("gimp")));
-assert!(m.unpin("gimp"));
-m.set_badge("firefox", 3);
-assert_eq!(m.badges[&normalize_app_id("firefox")], 3);
-m.set_badge("firefox", 0);
-assert!(m.badges.is_empty());
-}
-#[test]
-fn window_cycling_wraps_around() {
-let mut m = DockModel::default();
-let ws = [WindowId(1), WindowId(2), WindowId(3)];
-assert_eq!(m.next_window(&ws), Some(WindowId(1)));
-m.active = Some(WindowId(3));
-assert_eq!(m.next_window(&ws), Some(WindowId(1)));
-m.active = Some(WindowId(1));
-assert_eq!(m.next_window(&ws), Some(WindowId(2)));
-}
+    use super::*;
+    struct Cat;
+    impl AppCatalog for Cat {
+        fn label(&self, a: &str) -> Option<String> {
+            Some(a.trim_end_matches(".desktop").to_uppercase())
+        }
+        fn icon_name(&self, a: &str) -> Option<String> {
+            Some(a.trim_end_matches(".desktop").into())
+        }
+        fn is_installed(&self, a: &str) -> bool {
+            a != normalize_app_id("ghost")
+        }
+    }
+    fn win(id: u64, app: Option<&str>, minimized: bool) -> WindowInfo {
+        WindowInfo { id: WindowId(id), app_id: app.map(normalize_app_id), wm_class: app.map(|a| a.trim_end_matches(".desktop").to_string()), minimized, ..Default::default() }
+    }
+    fn cfg() -> Config {
+        Config { pinned: vec!["firefox".into(), "ghost".into()], stacks: Vec::new(), ..Config::default() }
+    }
+    #[test]
+    fn zones_are_split_and_trash_is_last() {
+        let c = cfg();
+        let mut m = DockModel::new(&c);
+        m.apply_snapshot(vec![win(1, Some("firefox.desktop"), false), win(2, Some("gimp.desktop"), false), win(3, Some("vlc.desktop"), true)], Some(WindowId(2)));
+        let l = m.build_layout(&c, &Cat, Language::En);
+        let z1: Vec<&str> = l.zone1.iter().map(|i| i.key.as_str()).collect();
+        let firefox_key = format!("app:{}", normalize_app_id("firefox"));
+        assert_eq!(z1, ["launcher", firefox_key.as_str()], "ghost non installée est ignorée");
+        assert!(l.zone1.get(1).unwrap().running);
+        assert_eq!(l.zone2.iter().map(|i| i.label.as_str()).collect::<Vec<&str>>(), ["GIMP", "VLC"]);
+        assert!(l.zone2.first().unwrap().active);
+        assert_eq!(l.zone3.first().unwrap().kind, ItemKind::Minimized);
+        assert_eq!(l.zone3.last().unwrap().kind, ItemKind::Trash);
+        assert_eq!(l.slots(true).iter().filter(|s| matches!(s, Slot::Separator)).count(), 2);
+        // Zones non strictes : zones 1 et 2 fondues, seul le séparateur avant la zone 3 reste.
+        assert_eq!(l.slots(false).iter().filter(|s| matches!(s, Slot::Separator)).count(), 1);
+    }
+    #[test]
+    fn running_apps_are_all_shown_and_closed_recents_capped_at_three() {
+        let mut c = cfg();
+        let mut m = DockModel::new(&c);
+        // 5 applications ouvertes : toutes les 5 apparaissent en Zone 2.
+        let wins: Vec<WindowInfo> = (1..=5).map(|i| win(i, Some(&format!("app{i}.desktop")), false)).collect();
+        m.apply_snapshot(wins.clone(), Some(WindowId(3)));
+        m.apply_snapshot(wins, Some(WindowId(1)));
+        let l = m.build_layout(&c, &Cat, Language::En);
+        assert_eq!(l.zone2.iter().map(|i| i.label.as_str()).collect::<Vec<&str>>(), ["APP1", "APP3", "APP2", "APP4", "APP5"]);
+        // On ferme toutes les fenêtres : seules les 3 dernières fermées restent en Zone 2 (sans point lumineux).
+        m.apply_snapshot(vec![], None);
+        let l = m.build_layout(&c, &Cat, Language::En);
+        assert_eq!(l.zone2.len(), 3);
+        assert!(l.zone2.iter().all(|i| !i.running));
+        c.dock.show_recent_apps = false;
+        assert!(m.build_layout(&c, &Cat, Language::En).zone2.is_empty());
+    }
+    #[test]
+    fn minimized_windows_group_when_capacity_exceeded() {
+        let c = cfg();
+        let mut m = DockModel::new(&c);
+        m.apply_snapshot(vec![win(1, Some("firefox.desktop"), true), win(2, Some("firefox.desktop"), true), win(3, Some("firefox.desktop"), true)], None);
+        // Sans contrainte : 3 miniatures séparées + Corbeille = 4 en Zone 3
+        assert_eq!(m.build_layout_with_capacity(&c, &Cat, Some(20), Language::En).zone3.len(), 4);
+        // Avec capacité dépassée : les 3 Firefox réduites fusionnent en 1 icône avec badge 3
+        let l = m.build_layout_with_capacity(&c, &Cat, Some(4), Language::En);
+        assert_eq!(l.zone3.len(), 2);
+        assert_eq!(l.zone3.first().unwrap().badge, 3);
+        assert_eq!(l.zone3.first().unwrap().windows.len(), 3);
+    }
+    #[test]
+    fn minimize_to_app_icon_hides_minimised_windows_from_zone_3() {
+        let mut c = cfg();
+        let mut m = DockModel::new(&c);
+        m.apply_snapshot(vec![win(3, Some("vlc.desktop"), true)], None);
+        assert_eq!(m.build_layout(&c, &Cat, Language::En).zone3.iter().filter(|i| i.kind == ItemKind::Minimized).count(), 1);
+        c.dock.minimize_to_app_icon = true;
+        let l = m.build_layout(&c, &Cat, Language::En);
+        assert!(l.zone3.iter().all(|i| i.kind != ItemKind::Minimized));
+        assert_eq!(l.zone2.len(), 1, "l'application reste visible en zone 2");
+    }
+    #[test]
+    fn pin_unpin_move_and_badges() {
+        let mut m = DockModel::new(&cfg());
+        assert!(m.pin("gimp"));
+        assert!(!m.pin("gimp.desktop"));
+        m.move_pinned(2, 0);
+        assert_eq!(m.pinned.first(), Some(&normalize_app_id("gimp")));
+        assert!(m.unpin("gimp"));
+        m.set_badge("firefox", 3);
+        assert_eq!(m.badges[&normalize_app_id("firefox")], 3);
+        m.set_badge("firefox", 0);
+        assert!(m.badges.is_empty());
+    }
+    #[test]
+    fn window_cycling_wraps_around() {
+        let mut m = DockModel::default();
+        let ws = [WindowId(1), WindowId(2), WindowId(3)];
+        assert_eq!(m.next_window(&ws), Some(WindowId(1)));
+        m.active = Some(WindowId(3));
+        assert_eq!(m.next_window(&ws), Some(WindowId(1)));
+        m.active = Some(WindowId(1));
+        assert_eq!(m.next_window(&ws), Some(WindowId(2)));
+    }
 }

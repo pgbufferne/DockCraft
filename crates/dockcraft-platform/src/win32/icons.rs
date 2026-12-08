@@ -6,22 +6,19 @@ use std::{ffi::c_void, mem::size_of, path::PathBuf};
 use windows::{
     Win32::{
         Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, SIZE, WPARAM},
-        Graphics::Gdi::{
-            BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
-        },
+        Graphics::Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC},
         System::{
             Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree},
             Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
         },
         UI::{
             Shell::{
-                BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2, IShellItemImageFactory, KF_FLAG_DEFAULT, SHGetKnownFolderItem,
+                BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2, IShellItemImageFactory, KF_FLAG_DEFAULT,
                 PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
-                SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY, SIIGBF_RESIZETOFIT,
+                SHCreateItemFromParsingName, SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIIGBF_RESIZETOFIT,
             },
             WindowsAndMessaging::{
-                EnumChildWindows, GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, GetIconInfo, GetWindowThreadProcessId, HICON, ICONINFO, SMTO_ABORTIFHUNG,
-                SendMessageTimeoutW, WM_GETICON,
+                EnumChildWindows, GCLP_HICON, GCLP_HICONSM, GetClassLongPtrW, GetIconInfo, GetWindowThreadProcessId, HICON, ICONINFO, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETICON,
             },
         },
     },
@@ -65,10 +62,7 @@ fn hwnd_aumid(h: HWND) -> Option<String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    const PKEY_APPUSERMODEL_ID: PROPERTYKEY = PROPERTYKEY {
-        fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),
-        pid: 5,
-    };
+    const PKEY_APPUSERMODEL_ID: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3), pid: 5 };
     let read_aumid = |target: HWND| -> Option<String> {
         let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(target).ok()? };
         let prop = unsafe { store.GetValue(&PKEY_APPUSERMODEL_ID).ok()? };
@@ -82,13 +76,14 @@ fn hwnd_aumid(h: HWND) -> Option<String> {
             let out = unsafe { &mut *(lparam.0 as *mut Option<String>) };
             let store: Option<IPropertyStore> = unsafe { SHGetPropertyStoreForWindow(child).ok() };
             if let Some(st) = store
-                && let Ok(prop) = unsafe { st.GetValue(&PKEY_APPUSERMODEL_ID) } {
-                    let s = prop.to_string().trim_matches('\0').trim().to_owned();
-                    if !s.is_empty() {
-                        *out = Some(s);
-                        return BOOL(0);
-                    }
+                && let Ok(prop) = unsafe { st.GetValue(&PKEY_APPUSERMODEL_ID) }
+            {
+                let s = prop.to_string().trim_matches('\0').trim().to_owned();
+                if !s.is_empty() {
+                    *out = Some(s);
+                    return BOOL(0);
                 }
+            }
             BOOL(1)
         }
         let _ = unsafe { EnumChildWindows(Some(h), Some(enum_child), LPARAM(&mut aumid as *mut Option<String> as isize)) };
@@ -128,11 +123,7 @@ fn uwp_pid_aumid(h: HWND, allow_guess: bool) -> Option<String> {
     let parent_exe = pid_exe(parent_pid)?;
 
     let mut target_pid = parent_pid;
-    if parent_exe
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("ApplicationFrameHost.exe"))
-    {
+    if parent_exe.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("ApplicationFrameHost.exe")) {
         struct Search {
             parent_pid: u32,
             found: Option<u32>,
@@ -160,26 +151,26 @@ fn uwp_pid_aumid(h: HWND, allow_guess: bool) -> Option<String> {
         let _ = GetApplicationUserModelId(hproc, &mut len, std::ptr::null_mut());
         let res = if len > 0 {
             let mut buf = vec![0u16; len as usize];
-            if GetApplicationUserModelId(hproc, &mut len, buf.as_mut_ptr()) == 0 {
-                Some(String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]))
-            } else {
-                None
-            }
+            if GetApplicationUserModelId(hproc, &mut len, buf.as_mut_ptr()) == 0 { Some(String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)])) } else { None }
         } else {
             None
         };
-        let res = if !allow_guess { res } else { res.or_else(|| {
-            let mut plen = 0u32;
-            let _ = GetPackageFamilyName(hproc, &mut plen, std::ptr::null_mut());
-            if plen > 0 {
-                let mut pbuf = vec![0u16; plen as usize];
-                if GetPackageFamilyName(hproc, &mut plen, pbuf.as_mut_ptr()) == 0 {
-                    let pfn = String::from_utf16_lossy(&pbuf[..(plen as usize).saturating_sub(1)]);
-                    return Some(format!("{pfn}!App"));
+        let res = if !allow_guess {
+            res
+        } else {
+            res.or_else(|| {
+                let mut plen = 0u32;
+                let _ = GetPackageFamilyName(hproc, &mut plen, std::ptr::null_mut());
+                if plen > 0 {
+                    let mut pbuf = vec![0u16; plen as usize];
+                    if GetPackageFamilyName(hproc, &mut plen, pbuf.as_mut_ptr()) == 0 {
+                        let pfn = String::from_utf16_lossy(&pbuf[..(plen as usize).saturating_sub(1)]);
+                        return Some(format!("{pfn}!App"));
+                    }
                 }
-            }
-            None
-        }) };
+                None
+            })
+        };
         let _ = CloseHandle(hproc);
         res?
     };
@@ -202,15 +193,7 @@ fn icon_handle(h: HWND) -> Option<HICON> {
 
 fn read_bits(hdc: HDC, bmp: HBITMAP, w: i32, h: i32) -> Option<Vec<u32>> {
     let mut bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
+        bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
         ..Default::default()
     };
     let mut buf = vec![0u32; (w * h) as usize];
@@ -348,11 +331,12 @@ pub(super) fn window_icon(h: HWND, _min_size: u32) -> Option<IconImage> {
         return Some(aumid_img);
     }
     if let Some(uwp_img) = uwp_pid_aumid_icon(h) {
-    return Some(uwp_img);
+        return Some(uwp_img);
     }
     if let Some(hicon) = icon_handle(h)
-    && let Some(img) = hicon_to_image(hicon) {
-    return Some(img);
+        && let Some(img) = hicon_to_image(hicon)
+    {
+        return Some(img);
     }
     None
 }

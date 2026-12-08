@@ -107,13 +107,7 @@ pub fn split_command(line: &str) -> Vec<String> {
 /// Lance un programme détaché du Dock (sa propre console absente, son propre groupe de processus).
 pub fn spawn_detached(argv: &[String]) -> io::Result<()> {
     let (prog, args) = argv.split_first().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "commande vide"))?;
-    let mut child = Command::new(prog)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
-        .spawn()?;
+    let mut child = Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP).spawn()?;
     // Évite d'accumuler des handles de processus sans bloquer l'UI.
     std::thread::spawn(move || {
         let _ = child.wait();

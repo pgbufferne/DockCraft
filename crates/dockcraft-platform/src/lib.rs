@@ -6,6 +6,7 @@
 //! | Linux Wayland             | `wayland`   | stub (phase 2) |
 //! | Windows 10/11             | `win32`     | fenêtres, AppBar, icônes, catalogue `.lnk` (phase 3, à tester) |
 
+pub mod autostart;
 pub mod backend;
 #[cfg(unix)]
 pub mod desktop_entry;
@@ -15,24 +16,23 @@ pub mod icons;
 pub mod launch;
 #[cfg(unix)]
 pub mod trash;
-pub mod autostart;
-#[cfg(all(target_os = "linux", feature = "x11"))]
-pub mod x11;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 pub mod wayland;
 #[cfg(windows)]
 pub mod win32;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+pub mod x11;
 
 pub use backend::*;
 
 /// Transport IPC de la plateforme (`default_socket_path`, `serve`, `request`) : socket Unix ou named pipe.
 #[cfg(unix)]
 pub use dockcraft_core::ipc::transport as ipc_transport;
-#[cfg(windows)]
-pub use win32::pipe as ipc_transport;
 /// Rattache le processus à la console du terminal qui l'a lancé (sortie de la CLI sous Windows).
 #[cfg(windows)]
 pub use win32::console::attach_parent_console;
+#[cfg(windows)]
+pub use win32::pipe as ipc_transport;
 
 #[cfg(unix)]
 pub use desktop_entry::{DesktopEntry, DesktopIndex, WindowHints};
@@ -45,7 +45,9 @@ pub use desktop_entry::{DesktopEntry as AppEntry, DesktopIndex as AppIndex, spli
 pub use win32::{APP_ID_SUFFIX, AppAction, AppEntry, WindowsCatalog as AppIndex, launch, launch::split_command, shell_icons as icons};
 #[cfg(windows)]
 pub mod desktop_entry {
-    pub fn split_exec(_: &str) -> Vec<String> { vec![] }
+    pub fn split_exec(_: &str) -> Vec<String> {
+        vec![]
+    }
 }
 
 #[cfg(windows)]

@@ -121,9 +121,18 @@ impl StrutReservation {
     /// Ordre imposé par la spécification : left, right, top, bottom, puis les 8 bornes.
     pub fn to_partial(&self) -> [u32; 12] {
         [
-            self.left, self.right, self.top, self.bottom,
-            self.left_start_y, self.left_end_y, self.right_start_y, self.right_end_y,
-            self.top_start_x, self.top_end_x, self.bottom_start_x, self.bottom_end_x,
+            self.left,
+            self.right,
+            self.top,
+            self.bottom,
+            self.left_start_y,
+            self.left_end_y,
+            self.right_start_y,
+            self.right_end_y,
+            self.top_start_x,
+            self.top_end_x,
+            self.bottom_start_x,
+            self.bottom_end_x,
         ]
     }
 

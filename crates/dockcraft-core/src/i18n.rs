@@ -8,12 +8,11 @@ pub struct Strings {
     pub open_trash: &'static str,
     pub confirm_trash: &'static str,
 
-     // ── Positions ──
+    // ── Positions ──
     pub pos_top: &'static str,
     pub pos_bottom: &'static str,
     pub pos_left: &'static str,
     pub pos_right: &'static str,
-
 
     // ── Modes de masquage ──
     pub hide_always: &'static str,
@@ -91,7 +90,6 @@ pub struct Strings {
     pub hint_render: &'static str,
     pub hint_render_restart: &'static str,
     pub warn_render_wgpu: &'static str,
-
 
     pub section_edge: &'static str,
     pub section_monitor: &'static str,
@@ -177,7 +175,6 @@ pub const FR: Strings = Strings {
     click_minimize_active: "Réduire",
     click_minimize_all: "Tout réduire",
 
-
     hide_always: "Visible",
     hide_auto: "Auto",
     hide_intelligent: "Intelligent",
@@ -239,7 +236,6 @@ pub const FR: Strings = Strings {
     label_badges: "Pastilles de notification",
     hint_badges: "Compteur rouge (dockcraft --badge <app> <n>)",
 
-
     section_startup: "Démarrage",
     label_autostart: "Lancer DockCraft au démarrage",
     hint_autostart: "Démarre automatiquement le Dock à l'ouverture de votre session",
@@ -266,7 +262,6 @@ pub const FR: Strings = Strings {
     section_windows: "Fenêtres",
     label_minimize_to_app: "Réduire dans l'icône de l'application",
     hint_minimize_to_app: "Pas d'aperçu de fenêtre réduite en zone 3 : elle reste sur l'icône de son application",
-
 
     section_config_file: "Fichier de configuration",
     hint_config_file: "Les modifications du fichier sont rechargées à chaud ; celles faites ici y sont enregistrées automatiquement.",
@@ -317,7 +312,6 @@ pub const EN: Strings = Strings {
     pos_left: "Left",
     pos_right: "Right",
 
-
     hide_always: "Always Visible",
     hide_auto: "Auto Hide",
     hide_intelligent: "Intelligent",
@@ -331,7 +325,6 @@ pub const EN: Strings = Strings {
     click_none: "Nothing",
     click_minimize_active: "Minimize",
     click_minimize_all: "Minimize all",
-
 
     stack_fan: "Fan",
     stack_grid: "Grid",
@@ -363,7 +356,6 @@ pub const EN: Strings = Strings {
     tab_position: "Position",
     tab_windows: "Windows & Zones",
     tab_advanced: "Advanced & CLI",
-
 
     section_startup: "Startup",
     label_autostart: "Launch DockCraft at login",
@@ -421,8 +413,6 @@ pub const EN: Strings = Strings {
     section_windows: "Windows",
     label_minimize_to_app: "Minimize to application icon",
     hint_minimize_to_app: "No preview for minimized window in zone 3: it stays on its application's icon",
-
-
 
     section_config_file: "Configuration file",
     hint_config_file: "File modifications are reloaded on the fly; those made here are automatically saved.",

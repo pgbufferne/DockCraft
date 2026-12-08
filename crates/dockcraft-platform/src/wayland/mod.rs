@@ -88,11 +88,7 @@ impl WaylandBackend {
     }
 
     fn require_toplevel(&self) -> Result<()> {
-        if self.shared.has_toplevel.load(Ordering::Relaxed) {
-            Ok(())
-        } else {
-            unsupported("zwlr_foreign_toplevel_management_v1 (absent du compositeur)")
-        }
+        if self.shared.has_toplevel.load(Ordering::Relaxed) { Ok(()) } else { unsupported("zwlr_foreign_toplevel_management_v1 (absent du compositeur)") }
     }
 
     fn flush(&self) -> Result<()> {

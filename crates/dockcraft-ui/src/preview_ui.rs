@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use dockcraft_core::{DockPosition, IconRef, WindowId, config::HoverPreviewMode};
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 use dockcraft_platform::DesktopBackend;
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 use crate::{icons::IconLoader, render::palette};
 
@@ -36,29 +36,10 @@ pub struct WindowPreviewPopup {
     styled: bool,
 }
 
-
 impl WindowPreviewPopup {
-    pub fn new(
-        item_key: String,
-        app_label: String,
-        mode: HoverPreviewMode,
-        windows: Vec<PreviewWindowItem>,
-        anchor: Pos2,
-        edge: DockPosition,
-        monitor: Rect,
-    ) -> Self {
+    pub fn new(item_key: String, app_label: String, mode: HoverPreviewMode, windows: Vec<PreviewWindowItem>, anchor: Pos2, edge: DockPosition, monitor: Rect) -> Self {
         let now = Instant::now();
-        Self {
-            item_key,
-            app_label,
-            mode,
-            windows,
-            anchor,
-            edge,
-            monitor,
-            last_hovered: now,
-            styled: false,
-        }
+        Self { item_key, app_label, mode, windows, anchor, edge, monitor, last_hovered: now, styled: false }
     }
 
     pub fn update_target(&mut self, windows: Vec<PreviewWindowItem>, anchor: Pos2) {
@@ -103,16 +84,7 @@ impl WindowPreviewPopup {
 
     // Fonction de dessin appelée à chaque image : ses paramètres sont tous nécessaires et indépendants.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
-        backend: &dyn DesktopBackend,
-        icons: &mut IconLoader,
-        dark: bool,
-        ppp: f32,
-        dock_icon_hovered: bool,
-        outside_click: bool,
-    ) -> PreviewOutcome {
+    pub fn show(&mut self, ctx: &egui::Context, backend: &dyn DesktopBackend, icons: &mut IconLoader, dark: bool, ppp: f32, dock_icon_hovered: bool, outside_click: bool) -> PreviewOutcome {
         if self.windows.is_empty() {
             return PreviewOutcome::Close;
         }
@@ -143,7 +115,6 @@ impl WindowPreviewPopup {
             outcome = self.draw(ui, icons, dark, ppp);
         });
 
-
         if matches!(outcome, PreviewOutcome::Activate(_) | PreviewOutcome::CloseWindow(_) | PreviewOutcome::Close) {
             return outcome;
         }
@@ -168,13 +139,7 @@ impl WindowPreviewPopup {
         painter.rect(rect, CornerRadius::from(11.0), pal.label_bg, Stroke::new(stroke_w, pal.shelf_border), StrokeKind::Inside);
 
         // En-tête : nom de l'application
-        painter.text(
-            pos2(rect.left() + 12.0, rect.top() + 14.0),
-            Align2::LEFT_CENTER,
-            &self.app_label,
-            FontId::proportional(13.0),
-            pal.label_fg,
-        );
+        painter.text(pos2(rect.left() + 12.0, rect.top() + 14.0), Align2::LEFT_CENTER, &self.app_label, FontId::proportional(13.0), pal.label_fg);
 
         let mut out = PreviewOutcome::Keep;
         let shown: Vec<&PreviewWindowItem> = self.windows.iter().take(5).collect();
@@ -194,7 +159,13 @@ impl WindowPreviewPopup {
                     if resp.hovered() || close_resp.hovered() {
                         painter.rect_filled(row, CornerRadius::from(6.0), pal.label_fg.gamma_multiply(0.12));
                     }
-                    let bullet = if w.active { "● " } else if w.minimized { "◌ " } else { "• " };
+                    let bullet = if w.active {
+                        "● "
+                    } else if w.minimized {
+                        "◌ "
+                    } else {
+                        "• "
+                    };
                     let title = truncate(&w.title, 30);
                     painter.text(
                         pos2(row.left() + 8.0, row.center().y),
@@ -207,13 +178,7 @@ impl WindowPreviewPopup {
                     if close_resp.hovered() {
                         painter.rect_filled(close_rect, CornerRadius::from(5.0), Color32::from_rgba_unmultiplied(220, 60, 60, 210));
                     }
-                    painter.text(
-                        close_rect.center(),
-                        Align2::CENTER_CENTER,
-                        "×",
-                        FontId::proportional(14.0),
-                        if close_resp.hovered() { Color32::WHITE } else { pal.label_fg.gamma_multiply(0.75) },
-                    );
+                    painter.text(close_rect.center(), Align2::CENTER_CENTER, "×", FontId::proportional(14.0), if close_resp.hovered() { Color32::WHITE } else { pal.label_fg.gamma_multiply(0.75) });
 
                     if close_resp.clicked() {
                         out = PreviewOutcome::CloseWindow(w.id);
@@ -227,11 +192,8 @@ impl WindowPreviewPopup {
                 let card_w = 196.0;
                 let card_h = 148.0;
                 for (i, w) in shown.iter().enumerate() {
-                    let (cx, cy) = if self.edge.is_horizontal() {
-                        (rect.left() + 8.0 + i as f32 * (card_w + 8.0), rect.top() + 28.0)
-                    } else {
-                        (rect.left() + 8.0, rect.top() + 28.0 + i as f32 * (card_h + 8.0))
-                    };
+                    let (cx, cy) =
+                        if self.edge.is_horizontal() { (rect.left() + 8.0 + i as f32 * (card_w + 8.0), rect.top() + 28.0) } else { (rect.left() + 8.0, rect.top() + 28.0 + i as f32 * (card_h + 8.0)) };
                     let card = Rect::from_min_size(pos2(cx, cy), vec2(card_w, card_h));
                     let header = Rect::from_min_size(card.min, vec2(card_w, 24.0));
                     let close_rect = Rect::from_min_size(pos2(header.right() - 22.0, header.top() + 2.0), vec2(18.0, 18.0));
@@ -240,56 +202,36 @@ impl WindowPreviewPopup {
                     let card_resp = ui.interact(card, ui.scope_id().with(("thumb-card", w.id.0)), Sense::click());
                     let close_resp = ui.interact(close_rect, ui.scope_id().with(("thumb-close", w.id.0)), Sense::click());
 
-                    let bg = if card_resp.hovered() || close_resp.hovered() {
-                        pal.label_fg.gamma_multiply(0.14)
-                    } else {
-                        pal.label_fg.gamma_multiply(0.06)
-                    };
+                    let bg = if card_resp.hovered() || close_resp.hovered() { pal.label_fg.gamma_multiply(0.14) } else { pal.label_fg.gamma_multiply(0.06) };
                     let border = if w.active { pal.dot_active } else { pal.shelf_border };
                     painter.rect(card, CornerRadius::from(8.0), bg, Stroke::new(stroke_w, border), StrokeKind::Inside);
 
-                    painter.text(
-                        pos2(header.left() + 8.0, header.center().y),
-                        Align2::LEFT_CENTER,
-                        truncate(&w.title, 22),
-                        FontId::proportional(11.5),
-                        pal.label_fg,
-                    );
+                    painter.text(pos2(header.left() + 8.0, header.center().y), Align2::LEFT_CENTER, truncate(&w.title, 22), FontId::proportional(11.5), pal.label_fg);
 
-if close_resp.hovered() {
-painter.rect_filled(close_rect, CornerRadius::from(4.0), Color32::from_rgba_unmultiplied(220, 60, 60, 210));
-}
-painter.text(
-close_rect.center(),
-Align2::CENTER_CENTER,
-"×",
-FontId::proportional(13.0),
-if close_resp.hovered() { Color32::WHITE } else { pal.label_fg.gamma_multiply(0.75) },
-);
-// Miniature live si disponible, sinon icône de la fenêtre centrée
-if let Some((tex_id, tex_size)) = icons.thumbnail(w.id) {
-let scale = (body.width() / tex_size.x.max(1.0)).min(body.height() / tex_size.y.max(1.0)).min(1.0);
-let dst = Rect::from_center_size(body.center(), tex_size * scale);
-painter.image(tex_id, dst, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-} else if let Some(icon_tex) = icons.texture(&IconRef::Window(w.id), (48.0 * ppp).ceil() as u32) {
-let dst = Rect::from_center_size(body.center(), vec2(44.0, 44.0));
-painter.image(icon_tex, dst, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-}
-if close_resp.clicked() {
-out = PreviewOutcome::CloseWindow(w.id);
-} else if card_resp.clicked() {
-out = PreviewOutcome::Activate(w.id);
-}
-}
-}
-}
-out
-}
+                    if close_resp.hovered() {
+                        painter.rect_filled(close_rect, CornerRadius::from(4.0), Color32::from_rgba_unmultiplied(220, 60, 60, 210));
+                    }
+                    painter.text(close_rect.center(), Align2::CENTER_CENTER, "×", FontId::proportional(13.0), if close_resp.hovered() { Color32::WHITE } else { pal.label_fg.gamma_multiply(0.75) });
+                    // Miniature live si disponible, sinon icône de la fenêtre centrée
+                    if let Some((tex_id, tex_size)) = icons.thumbnail(w.id) {
+                        let scale = (body.width() / tex_size.x.max(1.0)).min(body.height() / tex_size.y.max(1.0)).min(1.0);
+                        let dst = Rect::from_center_size(body.center(), tex_size * scale);
+                        painter.image(tex_id, dst, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    } else if let Some(icon_tex) = icons.texture(&IconRef::Window(w.id), (48.0 * ppp).ceil() as u32) {
+                        let dst = Rect::from_center_size(body.center(), vec2(44.0, 44.0));
+                        painter.image(icon_tex, dst, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    }
+                    if close_resp.clicked() {
+                        out = PreviewOutcome::CloseWindow(w.id);
+                    } else if card_resp.clicked() {
+                        out = PreviewOutcome::Activate(w.id);
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 fn truncate(s: &str, max_chars: usize) -> String {
-if s.chars().count() > max_chars {
-s.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…"
-} else {
-s.to_owned()
-}
+    if s.chars().count() > max_chars { s.chars().take(max_chars.saturating_sub(1)).collect::<String>() + "…" } else { s.to_owned() }
 }
