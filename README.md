@@ -66,6 +66,8 @@ cargo run --release
 
 Only one dock runs per session: starting `dockcraft` again while it is already running exits immediately. By default the dock renders with OpenGL (`glow`); if that fails at startup it falls back to `wgpu` automatically. You can force an engine with `--renderer glow|wgpu` or `[render] backend` in the configuration.
 
+Installers (`.deb`, `.rpm`, `.msi`) and the release procedure are described in [`docs/PACKAGING.md`](docs/PACKAGING.md).
+
 ### Configuration
 
 DockCraft is configured via `config.toml` (hot-reloaded on save):
@@ -166,6 +168,8 @@ cargo run --release
 ```
 
 Un seul dock par session : relancer `dockcraft` alors qu'il tourne déjà se termine immédiatement. Par défaut le rendu utilise OpenGL (`glow`) ; en cas d'échec au démarrage, le dock bascule automatiquement sur `wgpu`. Vous pouvez imposer un moteur avec `--renderer glow|wgpu` ou `[render] backend` dans la configuration.
+
+Les installeurs (`.deb`, `.rpm`, `.msi`) et la procédure de publication sont décrits dans [`docs/PACKAGING.md`](docs/PACKAGING.md).
 
 ### Configuration
 

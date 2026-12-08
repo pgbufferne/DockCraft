@@ -58,6 +58,21 @@
                                 KeyPath='yes'/>
                         </Component>
                     </Directory>
+                    <!-- Textes de licence : la GPL v3 de DockCraft et les licences des bibliotheques embarquees
+                         (generees par tools/gen-third-party-licenses.py). -->
+                    <Component Id='Licenses' Guid='*'>
+                        <File
+                            Id='LicenseTxt'
+                            Name='LICENSE.txt'
+                            DiskId='1'
+                            Source='..\..\LICENSE'
+                            KeyPath='yes'/>
+                        <File
+                            Id='ThirdPartyLicensesTxt'
+                            Name='THIRD_PARTY_LICENSES.txt'
+                            DiskId='1'
+                            Source='..\..\THIRD_PARTY_LICENSES.md'/>
+                    </Component>
                 </Directory>
             </Directory>
 
@@ -81,7 +96,7 @@
         <Feature
             Id='Binaries'
             Title='Application'
-            Description='Installs all binaries and Start Menu shortcut.'
+            Description='Installs DockCraft, its license texts and the Start Menu shortcut.'
             Level='1'
             ConfigurableDirectory='APPLICATIONFOLDER'
             AllowAdvertise='no'
@@ -89,6 +104,7 @@
             Absent='disallow'>
 
             <ComponentRef Id='binary0'/>
+            <ComponentRef Id='Licenses'/>
             <ComponentRef Id='ApplicationShortcut'/>
 
             <Feature
@@ -105,6 +121,8 @@
 
         <Icon Id='ProductICO' SourceFile='..\..\assets\dockcraft.ico'/>
         <Property Id='ARPPRODUCTICON' Value='ProductICO'/>
+        <Property Id='ARPURLINFOABOUT' Value='https://github.com/pgbufferne/DockCraft'/>
+        <Property Id='ARPHELPLINK' Value='https://github.com/pgbufferne/DockCraft/issues'/>
 
         <UI>
             <UIRef Id='WixUI_FeatureTree'/>

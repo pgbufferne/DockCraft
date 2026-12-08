@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux (fmt, clippy, tests, licences)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev xvfb
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+
+      # À passer en bloquant (supprimer `continue-on-error`) une fois `cargo fmt --all` lancé et commité une fois.
+      - name: Formatting (rustfmt.toml)
+        run: cargo fmt --all -- --check
+        continue-on-error: true
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # xvfb : le test d'intégration X11 (`x11_smoke`) a besoin d'un serveur d'affichage, sinon il s'ignore silencieusement.
+      - name: Tests
+        run: xvfb-run -a cargo test --locked --workspace
+
+      - name: THIRD_PARTY_LICENSES.md is up to date
+        run: |
+          cp THIRD_PARTY_LICENSES.md /tmp/THIRD_PARTY_LICENSES.expected
+          python3 tools/gen-third-party-licenses.py
+          cmp THIRD_PARTY_LICENSES.md /tmp/THIRD_PARTY_LICENSES.expected || { echo "::error::Lancez « python3 tools/gen-third-party-licenses.py » et commitez le résultat."; exit 1; }
+
+  windows:
+    name: Windows (clippy, tests)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked --workspace
+
+  site:
+    name: Site (CSS à jour)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci
+      - name: Rebuild the CSS and check it is committed
+        run: |
+          cp assets/site.css /tmp/site.css.expected
+          npm run build
+          cmp assets/site.css /tmp/site.css.expected || { echo "::error::Lancez « npm run build » dans site/ et commitez assets/site.css."; exit 1; }
