@@ -377,8 +377,16 @@ mod tests {
 
     #[test]
     fn app_names_are_normalised() {
-        let c = Command::from_rpc("dock.pin", &json!({"app":"firefox"})).unwrap();
-        assert_eq!(c, Command::Pin { app: "firefox.desktop".into() });
+        // Freedesktop : `firefox` → `firefox.desktop`. Windows : l'identifiant du catalogue est gardé tel quel, et un
+        // suffixe `.desktop` hérité d'une ancienne configuration est retiré (voir `normalize_app_id`).
+        let pin = |app: &str| Command::from_rpc("dock.pin", &json!({ "app": app })).unwrap();
+        if cfg!(windows) {
+            assert_eq!(pin("firefox"), Command::Pin { app: "firefox".into() });
+            assert_eq!(pin("firefox.desktop"), Command::Pin { app: "firefox".into() });
+        } else {
+            assert_eq!(pin("firefox"), Command::Pin { app: "firefox.desktop".into() });
+            assert_eq!(pin("firefox.desktop"), Command::Pin { app: "firefox.desktop".into() });
+        }
     }
 
     #[test]

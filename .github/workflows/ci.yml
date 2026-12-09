@@ -37,9 +37,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      # --no-fail-fast : sans lui, `cargo test` s'arrête au premier crate en échec et cache les échecs des suivants.
       # xvfb : le test d'intégration X11 (`x11_smoke`) a besoin d'un serveur d'affichage, sinon il s'ignore silencieusement.
       - name: Tests
-        run: xvfb-run -a cargo test --locked --workspace
+        run: xvfb-run -a cargo test --locked --workspace --no-fail-fast
 
       - name: THIRD_PARTY_LICENSES.md is up to date
         run: |
@@ -61,7 +62,7 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Tests
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --no-fail-fast
 
   site:
     name: Site (CSS à jour)
