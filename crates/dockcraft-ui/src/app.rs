@@ -15,7 +15,7 @@
 //! | `events`        | événements du bureau et commandes reçues (IPC, CLI)                              |
 //! | `config_sync`   | modèle partagé, enregistrement, rechargement à chaud, épingles, piles            |
 //! | `geometry`      | placement de la fenêtre, struts, région cliquable, masquage intelligent          |
-//! | `paint`         | dessin du Dock : taille adaptative, magnification, icônes, aperçu, glisser-déposer |
+//! | `paint`         | dessin du Dock ; sous-modules : `strip` (taille adaptative, magnification), `hidden`, `icon`, `hover`, `finish` |
 //! | `actions`       | clic sur une icône, lancement des applications                                   |
 //! | `menus`         | menus contextuels et exécution de leurs commandes                                |
 //! | `popups`        | pile de dossier, aperçu des fenêtres, lanceur                                    |
