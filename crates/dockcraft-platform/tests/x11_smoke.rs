@@ -60,6 +60,39 @@ fn drain_client_messages(c: &RustConnection, window: Duration) -> Vec<(Atom, [u3
     out
 }
 
+/// Comme `drain_client_messages`, mais s'arrête dès que `done` est satisfait (au plus `timeout`). Le backend et ce test sont deux
+/// connexions au serveur X : il ne garantit aucun ordre entre leurs requêtes, et sous charge (CI) un délai fixe ne prouve rien.
+fn drain_until(c: &RustConnection, timeout: Duration, mut done: impl FnMut(&[(Atom, [u32; 5])]) -> bool) -> Vec<(Atom, [u32; 5])> {
+    c.sync().unwrap();
+    let mut out = Vec::new();
+    let end = Instant::now() + timeout;
+    while Instant::now() < end && !done(&out) {
+        match c.poll_for_event().unwrap() {
+            Some(Event::ClientMessage(m)) => out.push((m.type_, m.data.as_data32())),
+            Some(Event::ConfigureRequest(r)) => {
+                c.configure_window(r.window, &ConfigureWindowAux::from_configure_request(&r)).unwrap();
+                c.sync().unwrap();
+            }
+            Some(_) => {}
+            None => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    out
+}
+
+/// Relit `read` jusqu'à obtenir `expected` (5 s au plus), puis échoue avec `what` si ce n'est jamais le cas. À utiliser pour
+/// relire, par la connexion de test, ce que le backend vient d'écrire par la sienne.
+fn eventually<T: PartialEq + std::fmt::Debug>(what: &str, mut read: impl FnMut() -> T, expected: T) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        if read() == expected {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(read(), expected, "{what}");
+}
+
 #[test]
 fn dock_properties_window_tracking_and_commands() {
     if std::env::var_os("DISPLAY").is_none() {
@@ -108,11 +141,17 @@ fn dock_properties_window_tracking_and_commands() {
 
     // ── 1. Propriétés EWMH du dock ──────────────────────────────────────────────
     backend.setup_dock_window(u64::from(dock), DockPosition::Bottom).unwrap();
-    assert_eq!(cardinals(&c, dock, type_atom, AtomEnum::ATOM), [dock_atom], "_NET_WM_WINDOW_TYPE_DOCK");
-    assert_eq!(cardinals(&c, dock, desktop_atom, AtomEnum::CARDINAL), [0xFFFF_FFFF], "tous les bureaux");
-    let state = cardinals(&c, dock, net_state, AtomEnum::ATOM);
-    assert!(state.contains(&sticky) && state.contains(&above), "STICKY + ABOVE");
-    let msgs = drain_client_messages(&c, Duration::from_millis(200));
+    eventually("_NET_WM_WINDOW_TYPE_DOCK", || cardinals(&c, dock, type_atom, AtomEnum::ATOM), vec![dock_atom]);
+    eventually("tous les bureaux", || cardinals(&c, dock, desktop_atom, AtomEnum::CARDINAL), vec![0xFFFF_FFFF]);
+    eventually(
+        "STICKY + ABOVE",
+        || {
+            let state = cardinals(&c, dock, net_state, AtomEnum::ATOM);
+            state.contains(&sticky) && state.contains(&above)
+        },
+        true,
+    );
+    let msgs = drain_until(&c, Duration::from_secs(5), |m| m.iter().any(|(t, d)| *t == net_state && d[0] == 1 && d[1] == sticky && d[2] == above));
     assert!(msgs.iter().any(|(t, d)| *t == net_state && d[0] == 1 && d[1] == sticky && d[2] == above), "message _NET_WM_STATE (add STICKY, ABOVE) pour une fenêtre déjà mappée: {msgs:?}");
 
     // ── 2. Struts, position, région d'entrée ────────────────────────────────────
@@ -121,18 +160,22 @@ fn dock_properties_window_tracking_and_commands() {
     let mon = screen.primary().rect;
     let strut = StrutReservation::for_edge(DockPosition::Bottom, 70, mon, screen.size);
     backend.reserve_space(u64::from(dock), Some(strut)).unwrap();
-    assert_eq!(cardinals(&c, dock, strut_partial, AtomEnum::CARDINAL), strut.to_partial());
-    assert_eq!(cardinals(&c, dock, strut_legacy, AtomEnum::CARDINAL), strut.to_legacy());
+    eventually("_NET_WM_STRUT_PARTIAL", || cardinals(&c, dock, strut_partial, AtomEnum::CARDINAL), strut.to_partial().to_vec());
+    eventually("_NET_WM_STRUT", || cardinals(&c, dock, strut_legacy, AtomEnum::CARDINAL), strut.to_legacy().to_vec());
     backend.reserve_space(u64::from(dock), None).unwrap();
-    assert_eq!(cardinals(&c, dock, strut_partial, AtomEnum::CARDINAL), [0; 12], "libération (auto-hide)");
+    eventually("libération (auto-hide)", || cardinals(&c, dock, strut_partial, AtomEnum::CARDINAL), vec![0; 12]);
 
     let rect = PxRect::new(mon.x, mon.y + mon.h as i32 - 150, mon.w, 150);
     backend.place_window(u64::from(dock), rect).unwrap();
-    let _ = drain_client_messages(&c, Duration::from_millis(100)); // le « WM » honore la demande
+    // Le « WM » (cette connexion) honore la demande de placement dès qu'elle lui parvient.
+    let _ = drain_until(&c, Duration::from_secs(5), |_| backend.window_geometry(u64::from(dock)).is_ok_and(|g| g == rect));
     assert_eq!(backend.window_geometry(u64::from(dock)).unwrap(), rect, "géométrie réelle mesurée");
     backend.set_input_region(u64::from(dock), Some(&[PxRect::new(100, 90, 300, 60)])).unwrap();
-    let rects = c.shape_get_rectangles(dock, shape::SK::INPUT).unwrap().reply().unwrap().rectangles;
-    assert_eq!((rects.len(), rects[0].x, rects[0].y, rects[0].width, rects[0].height), (1, 100, 90, 300, 60));
+    eventually(
+        "région d'entrée (SHAPE)",
+        || c.shape_get_rectangles(dock, shape::SK::INPUT).unwrap().reply().unwrap().rectangles.iter().map(|r| (r.x, r.y, r.width, r.height)).collect::<Vec<_>>(),
+        vec![(100, 90, 300, 60)],
+    );
     backend.set_input_region(u64::from(dock), None).unwrap();
     let g = c.get_geometry(dock).unwrap().reply().unwrap();
     assert_eq!((i32::from(g.x), i32::from(g.y), u32::from(g.width), u32::from(g.height)), (rect.x, rect.y, rect.w, rect.h));
@@ -204,7 +247,9 @@ fn dock_properties_window_tracking_and_commands() {
     backend.activate_window(WindowId(u64::from(client))).unwrap();
     backend.minimize_window(WindowId(u64::from(client))).unwrap();
     backend.close_window(WindowId(u64::from(client))).unwrap();
-    let msgs = drain_client_messages(&c, Duration::from_millis(300));
+    let msgs = drain_until(&c, Duration::from_secs(5), |m| {
+        m.iter().any(|(t, d)| *t == active_atom && d[0] == 2) && m.iter().any(|(t, d)| *t == wm_change_state && d[0] == 3) && m.iter().any(|(t, d)| *t == close_atom && d[1] == 2)
+    });
     assert!(msgs.iter().any(|(t, d)| *t == active_atom && d[0] == 2), "_NET_ACTIVE_WINDOW (source=pager): {msgs:?}");
     assert!(msgs.iter().any(|(t, d)| *t == wm_change_state && d[0] == 3), "WM_CHANGE_STATE IconicState: {msgs:?}");
     assert!(msgs.iter().any(|(t, d)| *t == close_atom && d[1] == 2), "_NET_CLOSE_WINDOW: {msgs:?}");
