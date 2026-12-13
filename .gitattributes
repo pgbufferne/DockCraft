@@ -1,0 +1,12 @@
+# Fins de ligne : LF dans le dépôt et dans les copies de travail, quel que soit le système (évite des diffs de fichier entier
+# quand un éditeur Windows enregistre en CRLF). Après avoir ajouté ce fichier : `git add --renormalize .`
+* text=auto eol=lf
+
+# Fichiers binaires : jamais convertis.
+*.png binary
+*.ico binary
+*.woff2 binary
+*.zip binary
+*.deb binary
+*.rpm binary
+*.msi binary
