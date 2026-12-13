@@ -6,6 +6,17 @@
 <title>DockCraft — A pure Rust desktop dock</title>
 <meta name="description" content="DockCraft: a lightweight, GPU-accelerated desktop dock written in 100% pure Rust (egui, OpenGL) for Linux and Windows.">
 <meta name="theme-color" content="#09090B">
+<link rel="canonical" href="https://pgbufferne.github.io/DockCraft/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="DockCraft">
+<meta property="og:title" content="DockCraft — A pure Rust desktop dock">
+<meta property="og:description" content="A lightweight, fluid and fully configurable desktop dock for Linux (X11) and Windows, written in 100% pure Rust.">
+<meta property="og:url" content="https://pgbufferne.github.io/DockCraft/">
+<meta property="og:image" content="https://pgbufferne.github.io/DockCraft/assets/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The DockCraft dock: launcher, pinned apps, running apps and the trash.">
+<meta name="twitter:card" content="summary_large_image">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2309090B'/%3E%3Crect x='5' y='19' width='22' height='7' rx='3.5' fill='%2322d3ee'/%3E%3Crect x='9' y='7' width='6' height='9' rx='2' fill='%2360a5fa'/%3E%3Crect x='17' y='9' width='6' height='7' rx='2' fill='%2360a5fa' opacity='.6'/%3E%3C/svg%3E">
 <link rel="preload" href="assets/fonts/manrope-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -32,9 +43,9 @@ body{background:var(--bg);color:#e4e4e7;font-family:'Manrope',system-ui,sans-ser
 #bar{position:absolute;bottom:8px;border-radius:20px;background:rgba(24,26,32,.72);border:1px solid rgba(255,255,255,.12);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);box-shadow:0 20px 60px -10px rgba(0,0,0,.7),0 0 0 1px rgba(0,0,0,.4) inset}
 .di{position:absolute;cursor:pointer}
 .di>span{display:block;width:100%;height:100%;will-change:transform}
-.di svg{width:100%;height:100%;display:block;filter:drop-shadow(0 3px 5px rgba(0,0,0,.45))}
+.di>span>svg{width:100%;height:100%;display:block;filter:drop-shadow(0 3px 5px rgba(0,0,0,.45))}
 .dot{position:absolute;left:50%;top:calc(100% + 3px);width:4px;height:4px;margin-left:-2px;border-radius:50%;background:var(--cy);box-shadow:0 0 8px var(--cy)}
-.badge{position:absolute;top:-4px;right:-4px;min-width:1.5em;height:1.5em;border-radius:99px;background:#3b82f6;color:#fff;font-weight:700;display:flex;align-items:center;justify-content:center;border:1.5px solid #0b1220}
+.dot.fg{width:5px;height:5px;margin-left:-2.5px;box-shadow:0 0 10px var(--cy),0 0 2px var(--cy)}
 .sep{position:absolute;width:1px;background:rgba(255,255,255,.14)}
 #tip{position:absolute;transform:translateX(-50%);pointer-events:none;white-space:nowrap;padding:.3rem .65rem;font-size:.78rem;font-weight:600;border-radius:8px;background:rgba(10,12,16,.92);border:1px solid rgba(255,255,255,.14);opacity:0;transition:opacity .12s}
 /* code */
@@ -71,7 +82,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
         <button type="button" data-lang="en" aria-pressed="true">EN</button>
         <button type="button" data-lang="fr" aria-pressed="false">FR</button>
       </div>
-      <a class="btn btn-g !py-2 !px-3 text-sm" data-gh="" target="_blank" rel="noopener">
+      <a class="btn btn-g !py-2 !px-3 text-sm" href="https://github.com/pgbufferne/DockCraft" target="_blank" rel="noopener">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5A11.5 11.5 0 0 0 .5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.56v-2c-3.2.7-3.87-1.37-3.87-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.47.11-3.06 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.77.11 3.06.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5z"/></svg>
         <span class="hidden sm:inline" data-i18n="nav_gh">View on GitHub</span>
       </a>
@@ -92,19 +103,19 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
     <p class="mt-6 mx-auto max-w-2xl text-base sm:text-lg text-zinc-400 leading-relaxed" data-i18n="sub">A lightweight, fluid, and fully configurable desktop dock for Linux (X11) and Windows. Powered by egui and OpenGL (wgpu as a fallback).</p>
     <div class="mt-9 flex flex-wrap justify-center gap-3">
       <a href="#install" class="btn btn-p" data-i18n="cta1">Get Started</a>
-      <a class="btn btn-g" data-gh="" target="_blank" rel="noopener" data-i18n="cta2">GitHub Repository</a>
+      <a class="btn btn-g" href="https://github.com/pgbufferne/DockCraft" target="_blank" rel="noopener" data-i18n="cta2">GitHub Repository</a>
     </div>
 
     <!-- LIVE DOCK DEMO -->
     <div class="mt-14 sm:mt-20">
       <div id="stage" class="mx-auto w-full max-w-4xl" aria-label="Interactive DockCraft demo" role="img">
-        <div id="bar"></div>
+        <div id="bar" role="img" data-i18n-aria="demo_label"></div>
         <div id="tip"></div>
       </div>
       <div class="mt-5 flex flex-wrap justify-center gap-x-6 gap-y-2 text-xs sm:text-sm text-zinc-500">
         <span><i class="inline-block w-2 h-2 rounded-full bg-cyan-300 mr-2"></i><span data-i18n="z1">Launcher + pinned apps</span></span>
-        <span><i class="inline-block w-2 h-2 rounded-full bg-blue-400 mr-2"></i><span data-i18n="z2">Running apps</span></span>
-        <span><i class="inline-block w-2 h-2 rounded-full bg-zinc-400 mr-2"></i><span data-i18n="z3">Minimized windows + Trash</span></span>
+        <span><i class="inline-block w-2 h-2 rounded-full bg-blue-400 mr-2"></i><span data-i18n="z2">Running, background &amp; recent apps</span></span>
+        <span><i class="inline-block w-2 h-2 rounded-full bg-zinc-400 mr-2"></i><span data-i18n="z3">Minimized windows, stacks + Trash</span></span>
       </div>
       <p class="mt-2 text-xs text-zinc-600" data-i18n="demo_hint">Hover or touch the dock. Click an icon to make it bounce.</p>
     </div>
@@ -155,7 +166,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
     <!-- New feature 3: Systray background tracking -->
     <article class="glass hov p-6">
       <h3 class="text-xl font-bold" data-i18n="f9t">Background App &amp; Systray Tracking</h3>
-      <p class="mt-2 text-zinc-400" data-i18n="f9d">Discord, Steam, Spotify, Teams, Claude… the dock detects background apps and systray icons so you never lose track of them.</p>
+      <p class="mt-2 text-zinc-400" data-i18n="f9d">Discord, Steam, Spotify, Teams, Claude… the dock detects background apps and systray icons (best effort) so you never lose track of them.</p>
     </article>
     <!-- New feature 4: Interactive Stacks & Autostart -->
     <article class="glass hov p-6 md:col-span-2">
@@ -170,7 +181,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
     <!-- Existing features -->
     <article class="glass hov p-6 md:col-span-2">
       <h3 class="text-xl font-bold" data-i18n="f1t">Three-Zone Architecture</h3>
-      <p class="mt-2 text-zinc-400 max-w-lg" data-i18n="f1d">Launcher and pinned apps, running apps, then minimized windows and the Trash — each in its own zone, separated by a clean divider.</p>
+      <p class="mt-2 text-zinc-400 max-w-lg" data-i18n="f1d">Launcher and pinned apps, other running apps, then minimized windows, folder stacks and the Trash — each in its own zone, separated by a clean divider.</p>
       <div class="mt-6 flex items-end gap-2 h-14" aria-hidden="true">
         <div class="flex-[6] h-full rounded-xl" style="background:rgba(34,211,238,.18);border:1px solid rgba(34,211,238,.4)"></div><div class="w-px h-full bg-white/20"></div>
         <div class="flex-[3] h-full rounded-xl" style="background:rgba(96,165,250,.18);border:1px solid rgba(96,165,250,.4)"></div><div class="w-px h-full bg-white/20"></div>
@@ -179,7 +190,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
     </article>
     <article class="glass hov p-6">
       <h3 class="text-xl font-bold" data-i18n="f2t">Smooth Gaussian Magnification</h3>
-      <p class="mt-2 text-zinc-400" data-i18n="f2d">Icons swell along a continuous bell curve under the cursor, rendered at full refresh rate.</p>
+      <p class="mt-2 text-zinc-400" data-i18n="f2d">Icons swell along a continuous bell curve under the cursor, smoothly animated.</p>
     </article>
     <article class="glass hov p-6">
       <h3 class="text-xl font-bold" data-i18n="f3t">Built-in App Launcher</h3>
@@ -284,28 +295,26 @@ dockcraft --state</pre>
   <div class="max-w-6xl mx-auto px-4 sm:px-6 py-10 flex flex-col sm:flex-row gap-6 sm:items-center justify-between text-sm text-zinc-400">
     <div><div class="font-extrabold text-white">DockCraft</div><div class="mt-1" data-i18n="foot_lic">Open source · GPL-3.0</div></div>
     <div class="flex gap-6">
-      <a class="hover:text-white" data-gh="" target="_blank" rel="noopener">GitHub</a>
-      <a class="hover:text-white" data-gh="/issues" target="_blank" rel="noopener">Issues</a>
-      <a class="hover:text-white" data-gh="/releases" target="_blank" rel="noopener">Releases</a>
+      <a class="hover:text-white" href="https://github.com/pgbufferne/DockCraft" target="_blank" rel="noopener">GitHub</a>
+      <a class="hover:text-white" href="https://github.com/pgbufferne/DockCraft/issues" target="_blank" rel="noopener">Issues</a>
+      <a class="hover:text-white" href="https://github.com/pgbufferne/DockCraft/releases" target="_blank" rel="noopener">Releases</a>
     </div>
   </div>
 </footer>
 
 <script>
-const GH = 'https://github.com/pgbufferne/DockCraft'; 
-document.querySelectorAll('[data-gh]').forEach(a => a.href = GH + a.dataset.gh);
 
 /* ---------- i18n ---------- */
 const I18N = {
  en:{nav_features:'Features',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'View on GitHub',
   badge:'100% Pure Rust • Zero Electron • GPU Accelerated',h1:'The elegance of the macOS Dock, the raw speed of Rust.',
   sub:'A lightweight, fluid, and fully configurable desktop dock for Linux (X11) and Windows. Powered by egui and OpenGL (wgpu as a fallback).',
-  cta1:'Get Started',cta2:'GitHub Repository',z1:'Launcher + pinned apps',z2:'Running apps',z3:'Minimized windows + Trash',
+  cta1:'Get Started',cta2:'GitHub Repository',z1:'Launcher + pinned apps',z2:'Running, background & recent apps',z3:'Minimized windows, stacks + Trash',
   demo_hint:'Hover or touch the dock. Click an icon to make it bounce.',
   m1:'Under 70 MB on Windows. Zero WebView, zero Electron',m2l:'CPU at idle',m2:'Redraws nothing until something changes',m3:'Linux X11 & Windows',m4:'Hot-reloadable & scriptable',
   f_title:'Everything a dock should do. Nothing it shouldn’t.',
-  f1t:'Three-Zone Architecture',f1d:'Launcher and pinned apps, running apps, then minimized windows and the Trash — each in its own zone, separated by a clean divider.',
-  f2t:'Smooth Gaussian Magnification',f2d:'Icons swell along a continuous bell curve under the cursor, rendered at full refresh rate.',
+  f1t:'Three-Zone Architecture',f1d:'Launcher and pinned apps, other running apps, then minimized windows, folder stacks and the Trash — each in its own zone, separated by a clean divider.',
+  f2t:'Smooth Gaussian Magnification',f2d:'Icons swell along a continuous bell curve under the cursor, smoothly animated.',
   f3t:'Built-in App Launcher',f3d:'One click on the grid icon opens a searchable launcher for every installed application.',
   f4t:'Smart Context Menus',f4d:'Right-click any icon to pin, unpin, close windows or jump to app actions. The menu adapts to the app’s state.',
   f5t:'Hot-Reload TOML Config',f5d:'Edit your config file and watch the dock update instantly. No restart.',
@@ -313,7 +322,7 @@ const I18N = {
   /* New feature strings */
   f7t:'Four Screen Edges',f7d:'Place the dock on the Top, Bottom, Left, or Right edge of your screen. The dock adapts its orientation and layout automatically.',
   f8t:'Dual-Mode Hover Preview',f8d:'Hover any icon to see a clickable interactive list OR live window thumbnails — switch between modes on the fly.',
-  f9t:'Background App & Systray Tracking',f9d:'Discord, Steam, Spotify, Teams, Claude… the dock detects background apps and systray icons so you never lose track of them.',
+  f9t:'Background App & Systray Tracking',f9d:'Discord, Steam, Spotify, Teams, Claude… the dock detects background apps and systray icons (best effort) so you never lose track of them.',
   f10t:'Interactive Stacks & Native Autostart',f10d:'Fan, Grid, or List stacks for folders. Add items via drag-and-drop or native picker. Native autostart support so DockCraft is always ready when you log in.',
   a_title:'Four crates, one clear boundary.',a_sub:'Platform code stays out of the UI and the core logic, so each backend can evolve on its own.',
   a_bin:'binary · wires everything together',a_core:'config · model · IPC · no OS code',
@@ -328,16 +337,16 @@ const I18N = {
   r5t:'System Tray & Top Edge ✅',r5:'System tray tracking of minimized apps, dock placement on all four screen edges, hover window thumbnails (dual-mode preview), active-icon click actions, and native autostart support.',
   r6t:'Packaging & Polish',r6:'Distribution packaging (AUR, .deb, MSI), final UI polish, performance tuning, and documentation.',
   foot_lic:'Open source · GPL-3.0',
-  tp_launcher:'Show applications',tp_files:'Files',tp_browser:'Firefox',tp_mail:'Mail',tp_code:'Visual Studio Code',tp_term:'Terminal',tp_chromium:'Chromium',tp_trash:'Trash',tp_term2:'Terminal — DockCraft Cargo Workspace',tp_min:'Minimized: Visual Studio Code'},
+  demo_label:'Interactive demo of the DockCraft dock: launcher, pinned and running apps, minimized windows, a folder stack and the trash',tp_launcher:'Show applications',tp_files:'Files',tp_browser:'Web Browser',tp_mail:'Mail',tp_code:'Code Editor',tp_term:'Terminal',tp_photos:'Photos',tp_music:'Music',tp_calc:'Calculator',tp_stack:'Downloads',tp_trash:'Trash',tp_min_code:'Minimized: Code Editor',tp_min_photos:'Minimized: Photos'},
  fr:{nav_features:'Fonctionnalités',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'Voir sur GitHub',
   badge:'100 % Rust pur • Zéro Electron • Accéléré par GPU',h1:'L’élégance du Dock macOS, la vitesse brute de Rust.',
   sub:'Un dock de bureau léger, fluide et entièrement configurable pour Linux (X11) et Windows. Propulsé par egui et OpenGL (wgpu en secours).',
-  cta1:'Compiler',cta2:'Dépôt GitHub',z1:'Lanceur + apps épinglées',z2:'Apps actives',z3:'Fenêtres réduites + Corbeille',
+  cta1:'Compiler',cta2:'Dépôt GitHub',z1:'Lanceur + apps épinglées',z2:'Apps actives, en arrière-plan et récentes',z3:'Fenêtres réduites, piles + Corbeille',
   demo_hint:'Survolez ou touchez le dock. Cliquez sur une icône pour la faire rebondir.',
   m1:'Moins de 70 Mo sous Windows. Zéro WebView, zéro Electron',m2l:'CPU au repos',m2:'Ne redessine rien tant que rien ne change',m3:'Linux X11 & Windows',m4:'Rechargement à chaud & scriptable',
   f_title:'Tout ce qu’un dock doit faire. Rien de plus.',
-  f1t:'Architecture en 3 zones',f1d:'Lanceur et apps épinglées, apps actives, puis fenêtres réduites et Corbeille — chacun dans sa zone, séparés par un trait net.',
-  f2t:'Magnification gaussienne fluide',f2d:'Les icônes grossissent selon une courbe en cloche continue sous le curseur, à la fréquence maximale de l’écran.',
+  f1t:'Architecture en 3 zones',f1d:'Lanceur et apps épinglées, autres apps actives, puis fenêtres réduites, piles de dossiers et Corbeille — chacun dans sa zone, séparés par un trait net.',
+  f2t:'Magnification gaussienne fluide',f2d:'Les icônes grossissent selon une courbe en cloche continue sous le curseur, avec une animation fluide.',
   f3t:'Lanceur d’applications intégré',f3d:'Un clic sur l’icône en grille ouvre un lanceur avec recherche pour toutes les applications installées.',
   f4t:'Menus contextuels intelligents',f4d:'Clic droit sur une icône pour épingler, désépingler, fermer des fenêtres ou lancer une action de l’app. Le menu s’adapte à son état.',
   f5t:'Configuration TOML à chaud',f5d:'Modifiez votre fichier de config et le dock se met à jour instantanément. Sans redémarrage.',
@@ -345,7 +354,7 @@ const I18N = {
   /* Nouvelles fonctionnalités */
   f7t:'Quatre bords d’écran',f7d:'Placez le dock en Haut, en Bas, à Gauche ou à Droite de votre écran. Le dock adapte automatiquement son orientation et sa disposition.',
   f8t:'Aperçu double-mode au survol',f8d:'Survolez une icône pour voir une liste interactive cliquable OU des miniatures live des fenêtres — basculez entre les modes à la volée.',
-  f9t:'Suivi des apps en arrière-plan & systray',f9d:'Discord, Steam, Spotify, Teams, Claude… le dock détecte les applications en arrière-plan et les icônes de la zone de notification pour ne jamais les perdre de vue.',
+  f9t:'Suivi des apps en arrière-plan & systray',f9d:'Discord, Steam, Spotify, Teams, Claude… le dock détecte (au mieux) les applications en arrière-plan et les icônes de la zone de notification pour ne jamais les perdre de vue.',
   f10t:'Piles interactives & démarrage automatique natif',f10d:'Piles de dossiers en Éventail, Grille ou Liste. Ajout par glisser-déposer ou sélecteur natif. Prise en charge du démarrage automatique natif pour que DockCraft soit toujours prêt à la connexion.',
   a_title:'Quatre crates, une frontière claire.',a_sub:'Le code spécifique à la plateforme reste à l’écart de l’interface et de la logique, pour que chaque backend évolue seul.',
   a_bin:'binaire · assemble le tout',a_core:'config · modèle · IPC · aucun code OS',
@@ -360,7 +369,7 @@ const I18N = {
   r5t:'Zone de notification & Bord supérieur ✅',r5:'Suivi des applications réduites dans la zone de notification, placement du dock sur les quatre bords de l’écran, miniatures des fenêtres au survol (aperçu double-mode), actions au clic sur l’icône active et prise en charge du démarrage automatique natif.',
   r6t:'Packaging & Finitions',r6:'Packaging pour la distribution (AUR, .deb, MSI), finitions de l’interface, optimisation des performances et documentation.',
   foot_lic:'Open source · GPL-3.0',
-  tp_launcher:'Afficher les applications',tp_files:'Fichiers',tp_browser:'Firefox',tp_mail:'Courriel',tp_code:'Visual Studio Code',tp_term:'Terminal',tp_chromium:'Chromium',tp_trash:'Corbeille',tp_term2:'Terminal — DockCraft Cargo Workspace',tp_min:'Réduite : Visual Studio Code'}
+  demo_label:'Démo interactive du Dock DockCraft : lanceur, applications épinglées et en cours, fenêtres réduites, une pile de dossier et la corbeille',tp_launcher:'Afficher les applications',tp_files:'Fichiers',tp_browser:'Navigateur web',tp_mail:'Courriel',tp_code:'Éditeur de code',tp_term:'Terminal',tp_photos:'Photos',tp_music:'Musique',tp_calc:'Calculatrice',tp_stack:'Téléchargements',tp_trash:'Corbeille',tp_min_code:'Réduite : Éditeur de code',tp_min_photos:'Réduite : Photos'}
 };
 let lang = 'en';
 try { const s = localStorage.getItem('dc-lang'); if (s === 'en' || s === 'fr') lang = s; else if (navigator.language && navigator.language.startsWith('fr')) lang = 'fr'; } catch (e) { if (navigator.language && navigator.language.startsWith('fr')) lang = 'fr'; }
@@ -368,6 +377,7 @@ const t = k => (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k;
 function applyLang(l, save) {
   lang = l; document.documentElement.lang = l;
   document.querySelectorAll('[data-i18n]').forEach(el => { if (!el.dataset.keep) el.textContent = t(el.dataset.i18n); });
+  document.querySelectorAll('[data-i18n-aria]').forEach(el => el.setAttribute('aria-label', t(el.dataset.i18nAria)));
   document.querySelectorAll('[data-lang]').forEach(b => b.setAttribute('aria-pressed', b.dataset.lang === l));
   if (save) { try { localStorage.setItem('dc-lang', l); } catch (e) {} }
 }
@@ -386,36 +396,61 @@ document.querySelectorAll('.copy').forEach(btn => btn.addEventListener('click', 
 }));
 
 /* ---------- dock demo ---------- */
-const ICONS = {
- launcher:'<svg viewBox="0 0 48 48"><g fill="#f4f4f5">'+[0,1,2].flatMap(r=>[0,1,2].map(c=>`<rect x="${9+c*12}" y="${9+r*12}" width="6" height="6" rx="1.6"/>`)).join('')+'</g></svg>',
- files:'<svg viewBox="0 0 48 48"><path d="M5 12a4 4 0 0 1 4-4h10l5 5h15a4 4 0 0 1 4 4v21a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z" fill="#5b8bd6"/><path d="M5 20h38v17a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z" fill="#8fb4ee"/></svg>',
- browser:'<svg viewBox="0 0 48 48"><defs><linearGradient id="gb" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6a35c"/><stop offset="1" stop-color="#c9575d"/></linearGradient></defs><rect x="3" y="3" width="42" height="42" rx="11" fill="#5c6a8f" opacity=".55"/><circle cx="24" cy="25" r="14" fill="url(#gb)"/><path d="M14 20c3-9 15-11 20-2-5-2-9 0-10 4-1 5-8 6-10-2z" fill="#ffd29a" opacity=".85"/></svg>',
- mail:'<svg viewBox="0 0 48 48"><defs><linearGradient id="gm" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#4f9bff"/><stop offset="1" stop-color="#1d4fd8"/></linearGradient></defs><rect x="3" y="3" width="42" height="42" rx="11" fill="url(#gm)"/><rect x="10" y="14" width="28" height="21" rx="3" fill="#dbeafe"/><path d="M11 16l13 11 13-11" stroke="#3b82f6" stroke-width="2.4" fill="none"/></svg>',
- code:'<svg viewBox="0 0 48 48"><rect x="3" y="3" width="42" height="42" rx="11" fill="#1f9bf0"/><path d="M33 10l-17 14 17 14zM15 17l-5 7 5 7" fill="none" stroke="#fff" stroke-width="3.6" stroke-linejoin="round" stroke-linecap="round"/></svg>',
- term:'<svg viewBox="0 0 48 48"><rect x="3" y="7" width="42" height="34" rx="6" fill="#2b3a42" stroke="#9fb3bd" stroke-width="2"/><path d="M11 18l7 5-7 5" fill="none" stroke="#e5eef2" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M22 30h9" stroke="#e5eef2" stroke-width="2.8" stroke-linecap="round"/></svg>',
- chromium:'<svg viewBox="0 0 48 48"><rect x="3" y="3" width="42" height="42" rx="11" fill="#c9d3e3"/><circle cx="24" cy="24" r="14" fill="#7189b3"/><circle cx="24" cy="24" r="6.5" fill="#e8eefb"/></svg>',
- trash:'<svg viewBox="0 0 48 48"><path d="M16 8h16l1.5 4H40v4H8v-4h6.5z" fill="#6b86c4"/><path d="M11 18h26l-2 24a3 3 0 0 1-3 2.6H16a3 3 0 0 1-3-2.6z" fill="#5a76b5"/><path d="M19 23v15M24 23v15M29 23v15" stroke="#9db4e6" stroke-width="2.2" stroke-linecap="round"/></svg>'
+// Icônes originales et génériques : aucun logo de marque (ils sont protégés). Chaque icône reçoit un préfixe `p`
+// pour ses dégradés, car l'aperçu d'une fenêtre réduite embarque l'icône de son application en miniature.
+const sq = (p, c1, c2) => `<defs><linearGradient id="${p}b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient><linearGradient id="${p}g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity=".30"/><stop offset=".9" stop-color="#fff" stop-opacity="0"/></linearGradient></defs><rect x="2" y="2" width="44" height="44" rx="10.5" fill="url(#${p}b)"/><path d="M2 12.5A10.5 10.5 0 0 1 12.5 2h23A10.5 10.5 0 0 1 46 12.5V26H2z" fill="url(#${p}g)"/><rect x="2.5" y="2.5" width="43" height="43" rx="10" fill="none" stroke="#fff" stroke-opacity=".14"/>`;
+const folder = (p, a1, a2, b1, b2) => `<defs><linearGradient id="${p}a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${a1}"/><stop offset="1" stop-color="${a2}"/></linearGradient><linearGradient id="${p}c" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${b1}"/><stop offset="1" stop-color="${b2}"/></linearGradient></defs><path d="M4 12.5A4.5 4.5 0 0 1 8.5 8h8.3c1 0 1.9.4 2.5 1.1L22 12.5h17.5A4.5 4.5 0 0 1 44 17v19a4.5 4.5 0 0 1-4.5 4.5h-31A4.5 4.5 0 0 1 4 36z" fill="url(#${p}a)"/><rect x="8" y="14.5" width="32" height="9" rx="1.5" fill="#f5f8ff"/><path d="M4 22.5A4.5 4.5 0 0 1 8.5 18h31a4.5 4.5 0 0 1 4.5 4.5V36a4.5 4.5 0 0 1-4.5 4.5h-31A4.5 4.5 0 0 1 4 36z" fill="url(#${p}c)"/><path d="M8.7 18.6h30.6" stroke="#fff" stroke-opacity=".55" stroke-width="1.2" stroke-linecap="round"/>`;
+const G = {
+  launcher: () => '<g fill="#f4f4f5">' + [0, 1, 2].flatMap(r => [0, 1, 2].map(c => `<rect x="${9 + c * 12}" y="${9 + r * 12}" width="6" height="6" rx="1.6"/>`)).join('') + '</g>',
+  files: p => folder(p, '#4f86d9', '#3a64b4', '#9cc7ff', '#5b97ea'),
+  stack: p => folder(p, '#2fc9b8', '#17877f', '#8af3e4', '#33c2b0') + '<path d="M24 24.5v9M19.8 30l4.2 4.2 4.2-4.2" fill="none" stroke="#fff" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M18.5 37.5h11" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>',
+  browser: p => sq(p, '#4db4ff', '#1b5fe0') + '<circle cx="24" cy="24" r="14.5" fill="#fff" fill-opacity=".12" stroke="#fff" stroke-width="2.4"/><ellipse cx="24" cy="24" rx="6.2" ry="14.5" fill="none" stroke="#fff" stroke-width="2.2"/><path d="M9.6 24h28.8M11.4 17h25.2M11.4 31h25.2" stroke="#fff" stroke-width="2" stroke-linecap="round"/>',
+  mail: p => sq(p, '#ffc45c', '#f2711c') + `<defs><linearGradient id="${p}e" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#ffe6cc"/></linearGradient></defs><rect x="9" y="14.5" width="30" height="20" rx="3.5" fill="url(#${p}e)"/><path d="M10.6 33l9.2-8M37.4 33l-9.2-8" stroke="#f0c39a" stroke-width="1.6" stroke-linecap="round"/><path d="M10.5 17.2L24 27.4l13.5-10.2" fill="none" stroke="#e9822f" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>`,
+  code: p => sq(p, '#2c3646', '#11161e') + '<path d="M19.5 16.5L11.5 24l8 7.5" fill="none" stroke="#5fd4ff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M28.5 16.5L36.5 24l-8 7.5" fill="none" stroke="#b78cff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 14.5L22 33.5" stroke="#f2f5fa" stroke-width="3" stroke-linecap="round"/>',
+  term: p => sq(p, '#3b4352', '#12161d') + '<circle cx="9.8" cy="8.4" r="1.2" fill="#ff5f57"/><circle cx="14" cy="8.4" r="1.2" fill="#febc2e"/><circle cx="18.2" cy="8.4" r="1.2" fill="#28c840"/><path d="M12 20l8 6-8 6" fill="none" stroke="#7ee787" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><path d="M24 33h12" stroke="#dfe6ef" stroke-width="3.2" stroke-linecap="round"/>',
+  photos: p => sq(p, '#63cbff', '#2b78e6') + `<defs><clipPath id="${p}k"><rect x="2" y="2" width="44" height="44" rx="10.5"/></clipPath></defs><g clip-path="url(#${p}k)"><circle cx="33" cy="16" r="5.2" fill="#ffe27a"/><path d="M2 40L15.5 23 25 34l6-7 15 15v4H2z" fill="#fff" fill-opacity=".92"/><path d="M2 44l10-9 8 6 10-8 16 13v0H2z" fill="#3fbf8a"/></g>`,
+  calc: p => sq(p, '#565d6b', '#262a33') + '<rect x="9" y="9" width="30" height="10" rx="3" fill="#15181e"/><path d="M28 14h8" stroke="#eaf0f7" stroke-width="2" stroke-linecap="round"/>' + [0, 1, 2].flatMap(r => [0, 1, 2, 3].map(c => `<rect x="${9 + c * 8.1}" y="${22 + r * 7.6}" width="5.6" height="5.4" rx="1.6" fill="${c === 3 ? '#2fd0b5' : '#8a92a2'}"/>`)).join(''),
+  music: p => sq(p, '#9b8cff', '#5b3fd6') + '<path d="M19 13.5l16-3.3v5L19 18.5z" fill="#fff"/><rect x="17.3" y="13.5" width="2.8" height="17" fill="#fff"/><rect x="33.3" y="10.2" width="2.8" height="17" fill="#fff"/><ellipse cx="15" cy="31.5" rx="4.6" ry="3.6" transform="rotate(-18 15 31.5)" fill="#fff"/><ellipse cx="31" cy="28.2" rx="4.6" ry="3.6" transform="rotate(-18 31 28.2)" fill="#fff"/>',
+  trash: p => `<defs><linearGradient id="${p}t" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#e3e9f5"/><stop offset=".5" stop-color="#b9c4dc"/><stop offset="1" stop-color="#8a97b5"/></linearGradient></defs><path d="M17 7.5h14l1.4 3H39a1.5 1.5 0 0 1 0 3H9a1.5 1.5 0 0 1 0-3h6.6z" fill="#9aa8c6"/><path d="M11.5 16h25l-1.9 24.2a4 4 0 0 1-4 3.8H17.4a4 4 0 0 1-4-3.8z" fill="url(#${p}t)"/><path d="M19.5 20.5v18M24 20.5v18M28.5 20.5v18" stroke="#6f7fa3" stroke-opacity=".55" stroke-width="2" stroke-linecap="round"/><path d="M12 16.4h24" stroke="#fff" stroke-opacity=".6" stroke-width="1.2" stroke-linecap="round"/>`,
 };
-// kind, tip key, optional: active dot, badge
+const svg = inner => '<svg viewBox="0 0 48 48" aria-hidden="true">' + inner + '</svg>';
+// Une scène cohérente : dot = application en cours ('on') ou au premier plan ('fg'). Une application en arrière-plan porte le même point qu'une application en cours, comme dans le vrai Dock.
+//  Zone 1 : lanceur + épinglées (Fichiers, Navigateur, Courriel, Éditeur ouverts ; Terminal fermé).
+//  Zone 2 : apps NON épinglées — ouverte (Photos), en arrière-plan (Musique), récemment fermée (Calculatrice, sans point).
+//  Zone 3 : fenêtres réduites — même icône que leur application (Éditeur et Photos, allumées en zones 1 et 2) —, pile Téléchargements, Corbeille.
+const BOUNCE_MS = 1500;      // durée d'un rebond au clic (c'était 760 ms)
+const BOUNCE_HEIGHT = 0.5;   // hauteur du premier rebond, en fraction de la taille de l'icône (c'était 0.9)
 const ITEMS = [
- {k:'launcher',tp:'tp_launcher'},{k:'files',tp:'tp_files'},{k:'browser',tp:'tp_browser',dot:1},{k:'mail',tp:'tp_mail'},{k:'code',tp:'tp_code'},{k:'term',tp:'tp_term'},
+ {k:'launcher',tp:'tp_launcher'},
+ {k:'files',tp:'tp_files',dot:'on'},{k:'browser',tp:'tp_browser',dot:'fg'},{k:'mail',tp:'tp_mail',dot:'on'},{k:'code',tp:'tp_code',dot:'on'},{k:'term',tp:'tp_term'},
  {sep:1},
- {k:'term',tp:'tp_term2',dot:1},{k:'browser',tp:'tp_browser',dot:1},{k:'mail',tp:'tp_mail',dot:1,badge:3},
+ {k:'photos',tp:'tp_photos',dot:'on'},{k:'music',tp:'tp_music',dot:'on'},{k:'calc',tp:'tp_calc'},
  {sep:1},
- {k:'code',tp:'tp_min'},{k:'chromium',tp:'tp_chromium'},{k:'trash',tp:'tp_trash'}
+ {k:'code',tp:'tp_min_code'},{k:'photos',tp:'tp_min_photos'},{k:'stack',tp:'tp_stack'},{k:'trash',tp:'tp_trash'}
 ];
 const stage = document.getElementById('stage'), bar = document.getElementById('bar'), tip = document.getElementById('tip');
 let base = 48, MAX = 1.85, gap = 6, sepW = 22, pad = 12, SIG = 70;
-const els = ITEMS.map(it => {
+const els = ITEMS.map((it, n) => {
   const d = document.createElement('div');
   if (it.sep) { d.className = 'sep'; }
   else {
-    d.className = 'di'; d.innerHTML = '<span>' + ICONS[it.k] + '</span>';
-    if (it.dot) d.insertAdjacentHTML('beforeend', '<i class="dot"></i>');
-    if (it.badge) d.insertAdjacentHTML('beforeend', '<b class="badge">' + it.badge + '</b>');
-    d.addEventListener('click', () => {
-      const s = d.firstElementChild, h = base * 0.9;
-      if (s.animate) s.animate([{transform:'translateY(0)'},{transform:`translateY(${-h}px)`,offset:.25},{transform:'translateY(0)',offset:.5},{transform:`translateY(${-h*.45}px)`,offset:.72},{transform:'translateY(0)'}], {duration:760, easing:'ease-out'});
+    d.className = 'di'; d.innerHTML = '<span>' + svg(G[it.k]('i' + n)) + '</span>'; // `n` : identifiants de dégradés uniques par instance
+    if (it.dot) d.insertAdjacentHTML('beforeend', '<i class="dot' + (it.dot === 'on' ? '' : ' ' + it.dot) + '"></i>');
+    if (it.k !== 'launcher') d.addEventListener('click', () => { // le lanceur (grille 3×3) ne rebondit pas
+      // Rebond posé : la montée ralentit, la chute accélère (gravité), puis deux rebonds de plus en plus petits.
+      const s = d.firstElementChild, h = base * BOUNCE_HEIGHT;
+      const up = 'cubic-bezier(.2,.7,.4,1)', down = 'cubic-bezier(.55,0,1,.45)';
+      if (!s.animate) return;
+      if (d._bounce) d._bounce.cancel(); // un nouveau clic repart de zéro au lieu d'empiler les animations
+      d._bounce = s.animate([
+        {transform:'translateY(0)', easing:up},
+        {transform:`translateY(${-h}px)`, offset:.22, easing:down},
+        {transform:'translateY(0)', offset:.46, easing:up},
+        {transform:`translateY(${-h*.4}px)`, offset:.64, easing:down},
+        {transform:'translateY(0)', offset:.80, easing:up},
+        {transform:`translateY(${-h*.12}px)`, offset:.90, easing:down},
+        {transform:'translateY(0)'}
+      ], {duration: BOUNCE_MS, easing:'linear'});
     });
   }
   bar.appendChild(d); return d;
@@ -426,7 +461,8 @@ const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 function measure() {
   const W = stage.clientWidth;
-  base = Math.max(20, Math.min(48, Math.floor((W - 24) / 17.2)));
+  const units = ITEMS.reduce((u, it) => u + (it.sep ? .45 : 1.125), 0) - .125 + .52 + 2.4; // taille de la barre + marge de magnification
+  base = Math.max(20, Math.min(48, Math.floor((W - 24) / units)));
   gap = base * .125; sepW = base * .45; pad = base * .26; SIG = base * 1.45;
   stage.style.height = Math.round(base * 3.5) + 'px';
   bar.style.height = Math.round(base * 1.45) + 'px';
@@ -442,7 +478,6 @@ function layout() {
     if (it.sep) { d.style.left = (x + sepW / 2) + 'px'; d.style.bottom = base * .3 + 'px'; d.style.height = base * .95 + 'px'; x += sepW; return; }
     const w = base * cur[i];
     d.style.width = d.style.height = w + 'px'; d.style.left = x + 'px'; d.style.bottom = base * .22 + 'px';
-    const b = d.querySelector('.badge'); if (b) b.style.fontSize = Math.max(8, w * .21) + 'px';
     x += w + gap;
   });
   const total = x - gap + pad;
