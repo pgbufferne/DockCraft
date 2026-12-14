@@ -56,6 +56,17 @@ dockcraft/
 
 ## Usage
 
+### Download
+
+Each [release](https://github.com/pgbufferne/DockCraft/releases/latest) provides installers: `.msi` and `.zip` for Windows, `.deb` and `.rpm` for Linux, and a portable `.tar.gz`. `SHA256SUMS.txt` lists the SHA-256 checksum of every file (`sha256sum -c SHA256SUMS.txt --ignore-missing`).
+
+```bash
+sudo apt install ./dockcraft_*_amd64.deb     # Debian, Ubuntu, Mint
+sudo dnf install ./dockcraft-*.rpm           # Fedora (openSUSE: sudo zypper install ./dockcraft-*.rpm)
+```
+
+The Windows installer is not code-signed, so Windows SmartScreen may show a warning the first time: choose "More info", then "Run anyway". On Linux, DockCraft needs an X11 session.
+
 ### Build & Run
 
 Requirements: Rust 1.95 or newer and a working OpenGL driver (Mesa is fine). On Debian/Ubuntu: `sudo apt install build-essential pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev`.
@@ -158,6 +169,17 @@ dockcraft/
 ```
 
 ## Utilisation
+
+### Téléchargement
+
+Chaque [version](https://github.com/pgbufferne/DockCraft/releases/latest) fournit des installeurs : `.msi` et `.zip` pour Windows, `.deb` et `.rpm` pour Linux, et une archive portable `.tar.gz`. `SHA256SUMS.txt` donne la somme SHA-256 de chaque fichier (`sha256sum -c SHA256SUMS.txt --ignore-missing`).
+
+```bash
+sudo apt install ./dockcraft_*_amd64.deb     # Debian, Ubuntu, Mint
+sudo dnf install ./dockcraft-*.rpm           # Fedora (openSUSE : sudo zypper install ./dockcraft-*.rpm)
+```
+
+L'installeur Windows n'est pas signé : Windows SmartScreen peut afficher un avertissement la première fois (« Informations complémentaires », puis « Exécuter quand même »). Sous Linux, DockCraft demande une session X11.
 
 ### Compilation et lancement
 
