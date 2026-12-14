@@ -1,99 +1,316 @@
-//! Backend Wayland — **phase 2**.
+//! Backend Wayland de `dockcraft-platform` : `wlr-layer-shell` (ancrage du dock, zone exclusive,
+//! région d'entrée) et `zwlr-foreign-toplevel-management-v1` (liste des fenêtres, activer / réduire /
+//! fermer, rectangle d'icône) au-dessus de `smithay-client-toolkit`.
 //!
-//! | Besoin du Dock                  | Protocole                                          | État |
-//! |---------------------------------|----------------------------------------------------|------|
-//! | Liste, focus, minimisation, fermeture | `zwlr_foreign_toplevel_management_v1` (wlroots, KDE ≥ 6 via plugin, COSMIC) | **fait** |
-//! | Moniteurs                       | `wl_output` + `zxdg_output_manager_v1`             | **fait** (coordonnées *logiques*) |
-//! | Fenêtre ancrée, au-dessus       | `zwlr_layer_shell_v1` (couche `TOP`)               | hôte dédié (à venir) |
-//! | Réserver l'espace (≈ struts)    | `exclusive_zone` de la surface layer-shell         | hôte dédié (à venir) |
-//! | Zone cliquable / traversante    | `wl_surface.set_input_region`                      | hôte dédié (à venir) |
-//!
-//! GNOME/Mutter n'expose ni layer-shell ni foreign-toplevel : non ciblé.
-//!
-//! # Architecture
-//! Une connexion dédiée et un thread (`worker`) possèdent la file d'événements. L'UI ne parle jamais
-//! au thread : elle lit l'instantané partagé (`Shared`) et émet ses requêtes (`activate`, `close`…)
-//! directement sur les proxys, qui sont `Send + Sync`, puis vide le tampon de la connexion.
-//!
-//! Les identifiants de fenêtre (`WindowId`) sont des compteurs propres au backend : le protocole
-//! n'en fournit pas.
+//! Limites assumées (voir `docs/ABSTRACTION_LAYER.md`) :
+//! * compositeurs wlroots-like (sway, Hyprland, river, labwc…) ; GNOME/Mutter n'expose aucun des deux protocoles ;
+//! * pas de géométrie de fenêtre ni de PID ni de « demande d'attention » → `active_geometry = None`,
+//!   `pid = None`, `demands_attention = false` ; `background_apps` toujours vide ;
+//! * pas de miniatures (`window_thumbnail` garde son défaut `Ok(None)`) ni de sonde du pointeur global.
 
-mod worker;
+mod compat;
+mod layout;
+mod shared;
+mod state;
 
-use std::{
-    collections::HashMap,
-    sync::{
-        Arc, Mutex, MutexGuard,
-        atomic::{AtomicBool, Ordering},
-        mpsc::Sender,
-    },
+use crate::desktop_entry::DesktopIndex;
+use crate::backend::{
+    BackendEvent, Capabilities, DesktopBackend, DesktopSnapshot, IconImage, NativeWindowId, ScreenInfo,
+    StrutReservation, WakeFn,
 };
-
+use compat::{err_connection, err_no_window, err_protocol, err_unsupported, EventSender, Result};
 use dockcraft_core::{DockPosition, PxRect, WindowId};
-use smithay_client_toolkit::reexports::{
-    client::{Connection, protocol::wl_seat::WlSeat},
-    protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1,
+use layout::Edge;
+use shared::{Dock, HostSink, Inner, Shared, Stream};
+pub use layout::buffer_size;
+pub use shared::{HostButton, HostCursor, HostEvent, HostKeyboard, HostModifiers};
+pub use smithay_client_toolkit::seat::pointer::CursorIcon;
+use smithay_client_toolkit::compositor::{CompositorState, Region};
+use smithay_client_toolkit::output::OutputState;
+use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
+use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
+use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
+use smithay_client_toolkit::reexports::client::{Connection, EventQueue, Proxy};
+use smithay_client_toolkit::registry::RegistryState;
+use smithay_client_toolkit::seat::SeatState;
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell};
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shm::Shm;
+use smithay_client_toolkit::reexports::protocols::wp::{
+    fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, viewporter::client::wp_viewporter::WpViewporter,
 };
+use state::{Marker, State};
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::sync::{Arc, Mutex, Weak};
+use smithay_client_toolkit::reexports::protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
-use crate::{backend::*, desktop_entry::DesktopIndex};
-
-/// État partagé entre le thread Wayland et le reste du Dock.
-#[derive(Default)]
-pub(crate) struct Shared {
-    snapshot: Mutex<DesktopSnapshot>,
-    monitors: Mutex<Vec<MonitorInfo>>,
-    sink: Mutex<Option<(Sender<BackendEvent>, WakeFn)>>,
-    handles: Mutex<HashMap<u64, ZwlrForeignToplevelHandleV1>>,
-    seat: Mutex<Option<WlSeat>>,
-    has_toplevel: AtomicBool,
+/// Règle le focus clavier de la surface du dock. Défaut : [`HostKeyboard::None`] — le compositeur n'envoie alors
+/// aucun modificateur à l'hôte. Mémorisé : `setup_dock_window` ne le réinitialise pas.
+pub fn set_host_keyboard(mode: HostKeyboard) -> Result<()> {
+    let inner = CURRENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .upgrade()
+        .ok_or_else(|| err_connection("backend Wayland non initialisé (appeler connect d'abord)"))?;
+    let mut g = inner.lock();
+    let dock = g.dock.as_mut().ok_or_else(|| err_protocol("surface du dock pas encore créée (host_handles)"))?;
+    dock.keyboard = mode;
+    dock.layer.set_keyboard_interactivity(keyboard_interactivity(mode));
+    dock.layer.commit();
+    drop(g);
+    let _ = inner.conn.flush();
+    Ok(())
 }
 
-/// Verrou tolérant à l'empoisonnement : un thread paniqué ne doit pas figer le Dock.
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-impl Shared {
-    /// Envoie un événement à l'UI (s'il y a un abonné) et la réveille.
-    pub(crate) fn notify(&self, ev: BackendEvent) {
-        if let Some((tx, wake)) = lock(&self.sink).as_ref() {
-            if tx.send(ev).is_ok() {
-                wake();
-            }
-        }
+fn keyboard_interactivity(mode: HostKeyboard) -> KeyboardInteractivity {
+    match mode {
+        HostKeyboard::None => KeyboardInteractivity::None,
+        HostKeyboard::OnDemand => KeyboardInteractivity::OnDemand,
+        HostKeyboard::Exclusive => KeyboardInteractivity::Exclusive,
     }
+}
+
+/// Change le curseur affiché au-dessus du dock. Appelable depuis n'importe quel thread ; le choix est
+/// mémorisé et rejoué à chaque entrée du pointeur. Utilise `wp_cursor_shape_v1` si le compositeur l'expose,
+/// sinon le thème `wl_cursor` (XCURSOR_THEME / XCURSOR_SIZE).
+pub fn set_host_cursor(cursor: HostCursor) {
+    let Some(inner) = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade() else { return };
+    let mut g = inner.lock();
+    if g.cursor == cursor {
+        return;
+    }
+    g.cursor = cursor;
+    g.apply_cursor(&inner.conn);
+    drop(g);
+    let _ = inner.conn.flush();
+}
+
+/// Abonne l'hôte de rendu aux événements de la surface du dock (configuration, pointeur).
+/// L'état courant (`Configure`) est rejoué immédiatement si la surface est déjà configurée.
+pub fn host_events(tx: std::sync::mpsc::Sender<HostEvent>, wake: crate::backend::WakeFn) -> Result<()> {
+    let inner = CURRENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .upgrade()
+        .ok_or_else(|| err_connection("backend Wayland non initialisé (appeler connect d'abord)"))?;
+    let mut g = inner.lock();
+    if let Some(d) = g.dock.as_ref().filter(|d| d.configured.is_some()) {
+        let (w, h) = d.size();
+        let _ = tx.send(HostEvent::Configure { size: (w as u32, h as u32), scale: d.scale });
+    }
+    g.host = Some(HostSink { tx, wake: wake.clone() });
+    drop(g);
+    wake();
+    Ok(())
+}
+
+/// Instance courante, pour `host_handles()` (un seul dock par session).
+static CURRENT: Mutex<Weak<Inner>> = Mutex::new(Weak::new());
+
+/// Pointeurs bruts à passer à `raw-window-handle` (`WaylandDisplayHandle` / `WaylandWindowHandle`)
+/// pour que l'hôte de rendu (egui-wgpu) dessine **dans la surface layer-shell du backend**.
+/// `surface` est aussi le `NativeWindowId` à passer à `setup_dock_window` & co.
+#[derive(Clone, Copy, Debug)]
+pub struct WaylandHostHandles {
+    pub display: NonNull<c_void>,
+    pub surface: NonNull<c_void>,
+}
+
+impl WaylandHostHandles {
+    pub fn native_window_id(&self) -> NativeWindowId {
+        self.surface.as_ptr() as usize as u64
+    }
+}
+
+/// Crée (une seule fois) la surface du dock et renvoie ses poignées natives.
+/// `output` : nom de la sortie voulue (`wl_output.name`) ; `None` = choix du compositeur.
+/// Une layer-surface ne peut pas changer de sortie après création : pour cela, il faut recréer l'hôte.
+pub fn host_handles(output: Option<&str>) -> Result<WaylandHostHandles> {
+    let inner = CURRENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .upgrade()
+        .ok_or_else(|| err_connection("backend Wayland non initialisé (appeler create_backend d'abord)"))?;
+    let shell = inner.layer_shell.as_ref().ok_or_else(|| err_unsupported("wlr-layer-shell"))?;
+    let mut g = inner.lock();
+    if g.dock.is_none() {
+        let out = output
+            .and_then(|n| g.outputs.iter().find(|o| o.name == n))
+            .map(|o| o.wl.clone());
+        let surface = inner.compositor.create_surface(&inner.qh);
+        // Échelle fractionnaire : `preferred_scale` (en 120ᵉ) + viewport pour décorréler taille logique et buffer.
+        let (frac_obj, viewport) = match (&inner.frac_manager, &inner.viewporter) {
+            (Some(fm), Some(vp)) => (Some(fm.get_fractional_scale(&surface, &inner.qh, Marker)), Some(vp.get_viewport(&surface, &inner.qh, Marker))),
+            _ => (None, None),
+        };
+        let layer = shell.create_layer_surface(&inner.qh, surface, Layer::Top, Some("dockcraft"), out.as_ref());
+        layer.set_anchor(Anchor::BOTTOM);
+        layer.set_size(1, 1); // taille provisoire, remplacée par `place_window`
+        layer.set_exclusive_zone(0);
+        layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+        layer.commit();
+        let surface = layer.wl_surface().clone();
+        g.dock = Some(Dock {
+            layer,
+            surface,
+            edge: Edge::Bottom,
+            margin: 0,
+            requested: (1, 1),
+            configured: None,
+            reserve: false,
+            output: out,
+            scale: 1.0,
+            fractional: false,
+            viewport,
+            frac_obj,
+            keyboard: HostKeyboard::None,
+        });
+    }
+    let dock = g.dock.as_ref().expect("dock créé ci-dessus");
+    let surface = NonNull::new(dock.surface.id().as_ptr() as *mut c_void).ok_or_else(|| err_protocol("wl_surface sans pointeur natif"))?;
+    drop(g);
+    let display = NonNull::new(inner.conn.backend().display_ptr() as *mut c_void).ok_or_else(|| err_connection("wl_display sans pointeur natif"))?;
+    let _ = inner.conn.flush();
+    Ok(WaylandHostHandles { display, surface })
 }
 
 pub struct WaylandBackend {
-    conn: Connection,
-    shared: Arc<Shared>,
-}
-
-fn unsupported<T>(feature: &'static str) -> Result<T> {
-    Err(BackendError::Unsupported { backend: "wayland", feature })
+    inner: Arc<Inner>,
 }
 
 impl WaylandBackend {
-    /// Se connecte au compositeur, lit les moniteurs et la liste initiale des fenêtres, puis
-    /// démarre le thread d'événements.
+    /// Se connecte au compositeur et démarre le thread `dockcraft-wayland`, qui possède la file
+    /// d'événements (et donc `State`, non `Send`) pendant toute sa vie. Revient quand les globaux, les
+    /// sorties et la liste initiale des fenêtres sont connus.
     pub fn connect(index: Arc<DesktopIndex>) -> Result<Self> {
-        let conn = Connection::connect_to_env().map_err(|e| BackendError::Connection(e.to_string()))?;
-        let shared = Arc::new(Shared::default());
-        worker::start(&conn, Arc::clone(&shared), index)?;
-        Ok(Self { conn, shared })
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Arc<Inner>>>();
+        std::thread::Builder::new()
+            .name("dockcraft-wayland".into())
+            .spawn(move || run_worker(index, ready_tx))
+            .map_err(err_connection)?;
+        let inner = ready_rx
+            .recv()
+            .map_err(|_| err_connection("le thread Wayland s'est arrêté pendant l'initialisation"))??;
+        *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&inner);
+        Ok(Self { inner })
     }
 
-    fn toplevel(&self, id: WindowId) -> Result<ZwlrForeignToplevelHandleV1> {
-        lock(&self.shared.handles).get(&id.0).cloned().ok_or(BackendError::NoSuchWindow(id.0))
+    fn flush(&self) {
+        let _ = self.inner.conn.flush();
     }
+}
 
-    fn require_toplevel(&self) -> Result<()> {
-        if self.shared.has_toplevel.load(Ordering::Relaxed) { Ok(()) } else { unsupported("zwlr_foreign_toplevel_management_v1 (absent du compositeur)") }
-    }
+/// Initialise la connexion puis fait tourner la boucle calloop (jusqu'à erreur de connexion).
+fn run_worker(index: Arc<DesktopIndex>, ready_tx: std::sync::mpsc::Sender<Result<Arc<Inner>>>) {
+    let mut event_loop: EventLoop<'static, State> = match EventLoop::try_new() {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = ready_tx.send(Err(err_connection(e)));
+            return;
+        }
+    };
+    let (mut state, queue, conn) = match init(index, event_loop.handle()) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = ready_tx.send(Err(e));
+            return;
+        }
+    };
+    let inner = state.inner.clone();
 
-    fn flush(&self) -> Result<()> {
-        self.conn.flush().map_err(|e| BackendError::Protocol(e.to_string()))
+    // Roundtrips : sorties + seat, puis leurs événements (nom des sorties, `done` des fenêtres).
+    // Les timers de coalescence armés ici partiront dès que la boucle tournera.
+    let mut queue = queue;
+    let warmup = queue
+        .roundtrip(&mut state)
+        .and_then(|_| queue.roundtrip(&mut state))
+        .map_err(err_connection);
+    if let Err(e) = warmup {
+        let _ = ready_tx.send(Err(e));
+        return;
     }
+    state.refresh_outputs();
+
+    if let Err(e) = WaylandSource::new(conn, queue).insert(event_loop.handle()) {
+        let _ = ready_tx.send(Err(err_connection(e.error)));
+        return;
+    }
+    let _ = ready_tx.send(Ok(inner.clone()));
+
+    loop {
+        if let Err(e) = event_loop.dispatch(None, &mut state) {
+            eprintln!("dockcraft: boucle Wayland arrêtée : {e}");
+            break;
+        }
+    }
+    inner.lock().alive = false;
+}
+
+fn init(
+    index: Arc<DesktopIndex>,
+    loop_handle: LoopHandle<'static, State>,
+) -> Result<(State, EventQueue<State>, Connection)> {
+    let conn = Connection::connect_to_env().map_err(err_connection)?;
+    let (globals, queue) = registry_queue_init::<State>(&conn).map_err(err_connection)?;
+    let qh = queue.handle();
+
+    let compositor = CompositorState::bind(&globals, &qh).map_err(|e| err_protocol(format!("wl_compositor: {e}")))?;
+    let layer_shell = LayerShell::bind(&globals, &qh).ok(); // absent sur GNOME : `capabilities()` l'indique
+    let manager = globals.bind::<ZwlrForeignToplevelManagerV1, _, _>(&qh, 1..=3, Marker).ok();
+
+    let inner = Arc::new(Inner {
+        conn: conn.clone(),
+        qh: qh.clone(),
+        compositor,
+        layer_shell,
+        frac_manager: globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, Marker).ok(),
+        viewporter: globals.bind::<WpViewporter, _, _>(&qh, 1..=1, Marker).ok(),
+        index,
+        shared: Mutex::new(Shared { has_toplevel_manager: manager.is_some(), alive: true, ..Default::default() }),
+    });
+    let state = State {
+        inner,
+        registry: RegistryState::new(&globals),
+        outputs: OutputState::new(&globals, &qh),
+        seats: SeatState::new(&globals, &qh),
+        manager,
+        loop_handle: Some(loop_handle),
+        flush_armed: false,
+        screen_dirty: false,
+        keyboard: None,
+        mods: HostModifiers::default(),
+        shm: Shm::bind(&globals, &qh).map_err(|e| err_protocol(format!("wl_shm: {e}")))?,
+    };
+    // sctk n'appelle `SeatHandler::new_seat` que pour les seats apparus APRÈS le démarrage : ceux déjà
+    // présents sont liés dans `SeatState::new`. On retient donc le premier explicitement (requis par `activate`).
+    if let Some(seat) = state.seats.seats().next() {
+        state.inner.lock().seat = Some(seat);
+    }
+    Ok((state, queue, conn))
+}
+
+fn anchor_for(edge: Edge) -> Anchor {
+    match edge {
+        Edge::Top => Anchor::TOP,
+        Edge::Bottom => Anchor::BOTTOM,
+        Edge::Left => Anchor::LEFT,
+        Edge::Right => Anchor::RIGHT,
+    }
+}
+
+fn set_margin(dock: &Dock) {
+    let m = dock.margin;
+    match dock.edge {
+        Edge::Top => dock.layer.set_margin(m, 0, 0, 0),
+        Edge::Right => dock.layer.set_margin(0, m, 0, 0),
+        Edge::Bottom => dock.layer.set_margin(0, 0, m, 0),
+        Edge::Left => dock.layer.set_margin(0, 0, 0, m),
+    }
+}
+
+fn dock_mut(sh: &mut Shared, window: NativeWindowId) -> Result<&mut Dock> {
+    sh.dock.as_mut().filter(|d| d.key() == window).ok_or_else(|| err_no_window(window))
 }
 
 impl DesktopBackend for WaylandBackend {
@@ -102,67 +319,181 @@ impl DesktopBackend for WaylandBackend {
     }
 
     fn capabilities(&self) -> Capabilities {
-        let toplevel = self.shared.has_toplevel.load(Ordering::Relaxed);
-        Capabilities { struts: false, input_region: false, window_list: toplevel, minimize: toplevel }
+        let g = self.inner.lock();
+        // struts = zone exclusive layer-shell ; la région d'entrée est toujours disponible (wl_surface).
+        compat::capabilities(self.inner.layer_shell.is_some(), true, g.has_toplevel_manager, g.has_toplevel_manager)
     }
 
-    /// Les coordonnées sont **logiques** (espace du compositeur), pas physiques comme sous X11 :
-    /// c'est l'hôte layer-shell qui applique le facteur d'échelle. Wayland n'a pas de moniteur
-    /// « principal » : le premier annoncé joue ce rôle.
     fn screen_info(&self) -> Result<ScreenInfo> {
-        let monitors = lock(&self.shared.monitors).clone();
-        if monitors.is_empty() {
-            return Err(BackendError::Protocol("aucun écran annoncé par le compositeur".into()));
+        let g = self.inner.lock();
+        if g.outputs.is_empty() {
+            return Err(err_protocol("aucune sortie wl_output"));
         }
-        let (w, h) = monitors.iter().fold((0, 0), |(w, h), m| (w.max(m.rect.right().max(0) as u32), h.max(m.rect.bottom().max(0) as u32)));
-        Ok(ScreenInfo { size: (w, h), monitors })
+        let monitors = g
+            .outputs
+            .iter()
+            .enumerate()
+            // Pixels physiques absolus ; Wayland n'a pas de moniteur « principal » : le 1er fait office.
+            .map(|(i, o)| compat::monitor(o.name.clone(), layout::to_physical(o.logical, g.output_scale(o)), i == 0))
+            .collect();
+        Ok(compat::screen_info(monitors))
     }
 
-    fn setup_dock_window(&self, _: NativeWindowId, _: DockPosition) -> Result<()> {
-        unsupported("surface layer-shell")
+    fn setup_dock_window(&self, window: NativeWindowId, edge: DockPosition) -> Result<()> {
+        if self.inner.layer_shell.is_none() {
+            return Err(err_unsupported("wlr-layer-shell"));
+        }
+        let mut g = self.inner.lock();
+        let dock = dock_mut(&mut g, window)?;
+        dock.edge = compat::edge_from(edge);
+        dock.margin = 0;
+        dock.layer.set_layer(Layer::Top);
+        dock.layer.set_anchor(anchor_for(dock.edge));
+        dock.layer.set_keyboard_interactivity(keyboard_interactivity(dock.keyboard));
+        dock.layer.set_size(dock.requested.0 as u32, dock.requested.1 as u32);
+        set_margin(dock);
+        dock.layer.set_exclusive_zone(dock.zone());
+        dock.layer.commit();
+        drop(g);
+        self.flush();
+        Ok(())
     }
-    fn window_geometry(&self, _: NativeWindowId) -> Result<PxRect> {
-        unsupported("géométrie de surface")
+
+    fn window_geometry(&self, window: NativeWindowId) -> Result<PxRect> {
+        let g = self.inner.lock();
+        let dock = g.dock.as_ref().filter(|d| d.key() == window).ok_or_else(|| err_no_window(window))?;
+        if dock.configured.is_none() {
+            return Err(err_protocol("layer-surface pas encore configurée par le compositeur"));
+        }
+        // Géométrie théorique (le protocole ne donne pas la position) ; l'UI la mesure puis réajuste.
+        let (r, scale) = g.dock_rect().ok_or_else(|| err_protocol("sortie du dock inconnue"))?;
+        Ok(compat::px_from_rect(layout::to_physical(r, scale)))
     }
-    fn place_window(&self, _: NativeWindowId, _: PxRect) -> Result<()> {
-        unsupported("placement (ancrage layer-shell)")
+
+    fn place_window(&self, window: NativeWindowId, rect: PxRect) -> Result<()> {
+        let mut g = self.inner.lock();
+        let sh = &mut *g;
+        let (out_logical, scale) = {
+            let dock = sh.dock.as_ref().filter(|d| d.key() == window).ok_or_else(|| err_no_window(window))?;
+            let out = sh
+                .outputs
+                .iter()
+                .find(|o| dock.output.as_ref() == Some(&o.wl))
+                .or_else(|| sh.outputs.first())
+                .ok_or_else(|| err_protocol("aucune sortie wl_output"))?;
+            (out.logical, dock.scale)
+        };
+        let dock = dock_mut(sh, window)?;
+        // Une layer-surface est ancrée à un bord et centrée par le compositeur sur l'axe parallèle :
+        // seuls la taille et la distance au bord sont honorées ; x/y le long du bord le sont par centrage.
+        let target = layout::to_logical(compat::rect_from_px(rect), scale);
+        dock.requested = (target.w.max(1), target.h.max(1));
+        dock.margin = layout::margin_for(out_logical, dock.edge, target);
+        dock.layer.set_size(dock.requested.0 as u32, dock.requested.1 as u32);
+        set_margin(dock);
+        dock.layer.set_exclusive_zone(dock.zone());
+        dock.layer.commit();
+        drop(g);
+        self.flush();
+        Ok(())
     }
-    fn reserve_space(&self, _: NativeWindowId, _: Option<StrutReservation>) -> Result<()> {
-        unsupported("exclusive_zone")
+
+    fn reserve_space(&self, window: NativeWindowId, strut: Option<StrutReservation>) -> Result<()> {
+        let mut g = self.inner.lock();
+        let dock = dock_mut(&mut g, window)?;
+        // Layer-shell n'a pas de strut par bord : zone exclusive = épaisseur réelle du dock (+ marge).
+        dock.reserve = strut.is_some();
+        dock.layer.set_exclusive_zone(dock.zone());
+        dock.layer.commit();
+        drop(g);
+        self.flush();
+        Ok(())
     }
-    fn set_input_region(&self, _: NativeWindowId, _: Option<&[PxRect]>) -> Result<()> {
-        unsupported("wl_surface.set_input_region")
+
+    fn set_input_region(&self, window: NativeWindowId, region: Option<&[PxRect]>) -> Result<()> {
+        let mut g = self.inner.lock();
+        let (origin, scale) = g.dock_rect().ok_or_else(|| err_protocol("sortie du dock inconnue"))?;
+        let dock = dock_mut(&mut g, window)?;
+        match region {
+            None => dock.surface.set_input_region(None), // toute la fenêtre
+            Some(rects) => {
+                let reg = Region::new(&self.inner.compositor).map_err(err_protocol)?;
+                for r in rects {
+                    let l = layout::to_logical(compat::rect_from_px(*r), scale);
+                    reg.add(l.x - origin.x, l.y - origin.y, l.w, l.h); // coordonnées locales à la surface
+                }
+                dock.surface.set_input_region(Some(reg.wl_region()));
+            }
+        }
+        dock.surface.commit();
+        drop(g);
+        self.flush();
+        Ok(())
     }
 
     fn snapshot(&self) -> Result<DesktopSnapshot> {
-        self.require_toplevel()?;
-        Ok(lock(&self.shared.snapshot).clone())
+        let g = self.inner.lock();
+        Ok(shared::build_snapshot(&shared::views(&g), &self.inner.index))
     }
 
-    fn start_event_stream(&self, tx: Sender<BackendEvent>, wake: WakeFn) -> Result<()> {
-        // Comme sous X11 : un premier événement avec l'état courant.
-        if self.shared.has_toplevel.load(Ordering::Relaxed) && tx.send(BackendEvent::Snapshot(lock(&self.shared.snapshot).clone())).is_ok() {
-            wake();
-        }
-        *lock(&self.shared.sink) = Some((tx, wake));
+    fn start_event_stream(&self, tx: EventSender, wake: WakeFn) -> Result<()> {
+        let mut g = self.inner.lock();
+        // État initial immédiat ; ensuite le thread Wayland n'émet qu'en cas de changement (≈25 ms de coalescence).
+        let views = shared::views(&g);
+        let snap = shared::build_snapshot(&views, &self.inner.index);
+        tx.send(BackendEvent::Snapshot(snap)).map_err(|_| err_protocol("récepteur d'événements fermé"))?;
+        g.last_sent = Some(views);
+        g.stream = Some(Stream { tx, wake: wake.clone() });
+        drop(g);
+        wake();
         Ok(())
     }
 
     fn activate_window(&self, id: WindowId) -> Result<()> {
-        let handle = self.toplevel(id)?;
-        let seat = lock(&self.shared.seat).clone().ok_or(BackendError::Unsupported { backend: "wayland", feature: "wl_seat (activation)" })?;
+        let (handle, minimized, seat) = {
+            let g = self.inner.lock();
+            let t = g.toplevel(id.0).ok_or_else(|| err_no_window(id.0))?;
+            (t.handle.clone(), t.current.minimized, g.seat.clone())
+        };
+        let seat = seat.ok_or_else(|| err_protocol("aucun wl_seat : activation impossible"))?;
+        if minimized {
+            handle.unset_minimized(); // « restaure aussi une fenêtre réduite »
+        }
         handle.activate(&seat);
-        self.flush()
+        self.flush();
+        Ok(())
     }
+
     fn minimize_window(&self, id: WindowId) -> Result<()> {
-        self.toplevel(id)?.set_minimized();
-        self.flush()
+        let handle = self.inner.lock().toplevel(id.0).ok_or_else(|| err_no_window(id.0))?.handle.clone();
+        handle.set_minimized();
+        self.flush();
+        Ok(())
     }
+
     fn close_window(&self, id: WindowId) -> Result<()> {
-        self.toplevel(id)?.close();
-        self.flush()
+        let handle = self.inner.lock().toplevel(id.0).ok_or_else(|| err_no_window(id.0))?.handle.clone();
+        handle.close(); // fermeture « polie » : demande au client
+        self.flush();
+        Ok(())
     }
+
     fn window_icon(&self, _: WindowId, _: u32) -> Result<Option<IconImage>> {
-        Ok(None) // pas d'équivalent de _NET_WM_ICON : on s'appuie sur app_id → .desktop
+        // foreign-toplevel ne transporte pas d'icône (pas d'équivalent de _NET_WM_ICON) : l'UI résout
+        // l'icône par `WindowInfo.app_id` → `.desktop` → thème.
+        Ok(None)
+    }
+
+    fn set_window_icon_geometry(&self, id: WindowId, dock_window: NativeWindowId, rect: PxRect) -> Result<()> {
+        let g = self.inner.lock();
+        let dock = g.dock.as_ref().filter(|d| d.key() == dock_window).ok_or_else(|| err_no_window(dock_window))?;
+        let (origin, scale) = g.dock_rect().ok_or_else(|| err_protocol("sortie du dock inconnue"))?;
+        let t = g.toplevel(id.0).ok_or_else(|| err_no_window(id.0))?;
+        // Coordonnées locales à la surface du dock, en pixels logiques (contrat du protocole).
+        let l = layout::to_logical(compat::rect_from_px(rect), scale);
+        t.handle.set_rectangle(&dock.surface, l.x - origin.x, l.y - origin.y, l.w.max(0), l.h.max(0));
+        drop(g);
+        self.flush();
+        Ok(())
     }
 }

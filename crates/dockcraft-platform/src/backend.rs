@@ -218,6 +218,19 @@ pub trait DesktopBackend: Send + Sync {
     fn any_pointer_button_down(&self) -> bool {
         false
     }
+    /// Indice optionnel : rectangle (pixels physiques, absolu) de l'icône du Dock qui représente la
+    /// fenêtre `id`, exprimé dans la surface `dock_window`. Le compositeur s'en sert comme cible de
+    /// l'animation de minimisation (Wayland : `zwlr_foreign_toplevel_handle_v1.set_rectangle`).
+    /// Par défaut : sans effet — un simple indice ne doit jamais faire échouer un backend qui l'ignore.
+    fn set_window_icon_geometry(
+        &self,
+        _id: WindowId,
+        _dock_window: NativeWindowId,
+        _rect: PxRect,
+    ) -> Result<()> {
+        Ok(())
+    }
+
 }
 
 #[cfg(test)]

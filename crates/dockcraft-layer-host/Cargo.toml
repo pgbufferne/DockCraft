@@ -1,0 +1,30 @@
+[package]
+name = "dockcraft-layer-host"
+description = "Hôte de rendu egui-wgpu dans une surface wlr-layer-shell (Wayland), sans eframe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+# Backends wgpu compilés. Vulkan est essayé en premier ; GLES (EGL) n'est qu'un repli pour les GPU sans pilote Vulkan.
+default = ["vulkan", "gles"]
+vulkan = ["wgpu/vulkan"]
+gles = ["wgpu/gles"]
+
+[dependencies]
+dockcraft-platform = { workspace = true, features = ["wayland"] }
+egui.workspace = true
+egui-wgpu.workspace = true
+wgpu.workspace = true
+raw-window-handle.workspace = true
+pollster = "0.4"
+tracing.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+dockcraft-core.workspace = true
+smithay-client-toolkit = { workspace = true, default-features = false }
+
+# Pas de `workspace = true` : le workspace interdit `unsafe_code`, or `init_gpu` appelle `create_surface_unsafe`.
+[lints]

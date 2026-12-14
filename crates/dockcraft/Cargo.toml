@@ -7,13 +7,15 @@ rust-version.workspace = true
 license.workspace = true
 authors = ["Pierre-Guillaume Bufferne"]
 
-
 [lints]
 workspace = true
 
 [[bin]]
 name = "dockcraft"
 path = "src/main.rs"
+
+[features]
+wayland = ["dockcraft-platform/wayland", "dep:dockcraft-layer-host"]
 
 [dependencies]
 dockcraft-core.workspace = true
@@ -25,6 +27,8 @@ serde_json.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+dockcraft-layer-host = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
@@ -36,7 +40,6 @@ license-file = ["../../LICENSE", "0"]
 extended-description = "A lightweight, high-performance macOS-style dock for Linux and Windows."
 section = "utils"
 priority = "optional"
-# Bibliothèques chargées à l'exécution (dlopen) : `$auto` ne les voit pas, car elles ne figurent pas dans l'en-tête ELF.
 depends = "$auto, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrender1, libxcb1"
 recommends = "libgl1-mesa-dri"
 assets = [
@@ -49,7 +52,6 @@ assets = [
     ["../../THIRD_PARTY_LICENSES.md", "usr/share/doc/dockcraft/", "644"],
 ]
 [package.metadata.generate-rpm.requires]
-# Bibliothèques chargées à l'exécution (dlopen), exprimées par nom de bibliothèque : valable sous Fedora comme sous openSUSE.
 "libEGL.so.1()(64bit)" = "*"
 "libGL.so.1()(64bit)" = "*"
 "libxkbcommon.so.0()(64bit)" = "*"
