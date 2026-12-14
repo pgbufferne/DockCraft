@@ -37,6 +37,9 @@ body{background:var(--bg);color:#e4e4e7;font-family:'Manrope',system-ui,sans-ser
 .btn-p:hover{background:linear-gradient(180deg,#a5f3fc,#22d3ee)}
 .btn-g{border:1px solid var(--line);background:rgba(255,255,255,.04)}
 .btn-g:hover{border-color:rgba(255,255,255,.22)}
+.cmd{position:relative;border:1px solid var(--line);border-radius:12px;background:rgba(0,0,0,.28)}
+.cmd pre{margin:0;padding:.8rem 5.2rem .8rem .9rem;font-size:.78rem;line-height:1.55;color:#d4d4d8;white-space:pre-wrap;overflow-wrap:anywhere}
+.cmd .copy{position:absolute;top:.5rem;right:.5rem}
 :focus-visible{outline:2px solid var(--cy);outline-offset:3px;border-radius:8px}
 /* dock demo */
 #stage{position:relative;touch-action:pan-y;user-select:none;-webkit-user-select:none}
@@ -74,7 +77,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
     <nav class="hidden md:flex items-center gap-7 text-sm font-medium text-zinc-400">
       <a class="hover:text-white transition" href="#features" data-i18n="nav_features">Features</a>
       <a class="hover:text-white transition" href="#architecture" data-i18n="nav_arch">Architecture</a>
-      <a class="hover:text-white transition" href="#install" data-i18n="nav_install">Installation</a>
+      <a class="hover:text-white transition" href="#download" data-i18n="nav_install">Installation</a>
       <a class="hover:text-white transition" href="#roadmap" data-i18n="nav_roadmap">Roadmap</a>
     </nav>
     <div class="flex items-center gap-2 sm:gap-3">
@@ -102,7 +105,7 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
     <h1 class="mt-7 mx-auto max-w-4xl text-4xl sm:text-6xl lg:text-7xl font-extrabold tracking-tight leading-[1.05] grad" data-i18n="h1">The elegance of the macOS Dock, the raw speed of Rust.</h1>
     <p class="mt-6 mx-auto max-w-2xl text-base sm:text-lg text-zinc-400 leading-relaxed" data-i18n="sub">A lightweight, fluid, and fully configurable desktop dock for Linux (X11) and Windows. Powered by egui and OpenGL (wgpu as a fallback).</p>
     <div class="mt-9 flex flex-wrap justify-center gap-3">
-      <a href="#install" class="btn btn-p" data-i18n="cta1">Get Started</a>
+      <a href="#download" class="btn btn-p" data-i18n="cta1">Download</a>
       <a class="btn btn-g" href="https://github.com/pgbufferne/DockCraft" target="_blank" rel="noopener" data-i18n="cta2">GitHub Repository</a>
     </div>
 
@@ -246,6 +249,51 @@ pre{overflow-x:auto;font-size:.82rem;line-height:1.7;padding:1.1rem 1.2rem;color
   </div>
 </section>
 
+<!-- DOWNLOAD -->
+<section id="download" class="max-w-5xl mx-auto px-4 sm:px-6 pt-16 sm:pt-24">
+  <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight" data-i18n="d_title">Download DockCraft.</h2>
+  <p class="mt-3 text-zinc-400" data-i18n="d_sub">Installers for the latest release. On Linux, DockCraft needs an X11 session (Wayland is planned).</p>
+  <div class="mt-10 grid gap-5 md:grid-cols-3">
+    <article class="glass hov p-6 flex flex-col">
+      <h3 class="font-bold text-lg" data-i18n="d_win">Windows 10 / 11</h3>
+      <p class="mt-1 text-sm text-zinc-400" data-i18n="d_win_d">Installer with a Start Menu shortcut and an optional PATH entry, or a portable archive.</p>
+      <div class="mt-5 flex flex-wrap gap-2.5">
+        <a class="btn btn-p" href="https://github.com/pgbufferne/DockCraft/releases/latest" target="_blank" rel="noopener" data-i18n="d_msi">Installer (.msi)</a>
+        <a class="btn btn-g" href="https://github.com/pgbufferne/DockCraft/releases/latest/download/dockcraft-windows-x86_64.zip" data-i18n="d_zip">Portable (.zip)</a>
+      </div>
+      <p class="mt-auto pt-4 text-xs text-zinc-500" data-i18n="d_win_note">The installer is not code-signed: Windows SmartScreen may show a warning. Choose “More info”, then “Run anyway”.</p>
+    </article>
+    <article class="glass hov p-6 flex flex-col">
+      <h3 class="font-bold text-lg" data-i18n="d_deb">Debian · Ubuntu · Mint</h3>
+      <p class="mt-1 text-sm text-zinc-400" data-i18n="d_deb_d">Package (.deb): dependencies are installed automatically.</p>
+      <div class="mt-5"><a class="btn btn-p" href="https://github.com/pgbufferne/DockCraft/releases/latest" target="_blank" rel="noopener" data-i18n="d_deb_btn">Download the .deb</a></div>
+      <div class="mt-auto pt-4"><div class="cmd"><pre class="mono" id="cd1">sudo apt install ./dockcraft_*_amd64.deb</pre><button class="copy btn btn-g !py-1 !px-2.5 text-xs" data-copy="cd1" type="button" data-i18n="copy">Copy</button></div></div>
+    </article>
+    <article class="glass hov p-6 flex flex-col">
+      <h3 class="font-bold text-lg" data-i18n="d_rpm">Fedora · openSUSE</h3>
+      <p class="mt-1 text-sm text-zinc-400" data-i18n="d_rpm_d">Package (.rpm) for RPM-based distributions.</p>
+      <div class="mt-5"><a class="btn btn-p" href="https://github.com/pgbufferne/DockCraft/releases/latest" target="_blank" rel="noopener" data-i18n="d_rpm_btn">Download the .rpm</a></div>
+      <div class="mt-auto pt-4"><div class="cmd"><pre class="mono" id="cd2">sudo dnf install ./dockcraft-*.rpm
+sudo zypper install ./dockcraft-*.rpm</pre><button class="copy btn btn-g !py-1 !px-2.5 text-xs" data-copy="cd2" type="button" data-i18n="copy">Copy</button></div></div>
+    </article>
+  </div>
+  <div class="mt-5 grid gap-5 md:grid-cols-2">
+    <article class="glass p-6 flex flex-col">
+      <h3 class="font-bold text-lg" data-i18n="d_tar">Other Linux distributions</h3>
+      <p class="mt-1 text-sm text-zinc-400" data-i18n="d_tar_d">Portable archive (.tar.gz). It needs the same system libraries as the packages: OpenGL, X11 and xkbcommon.</p>
+      <div class="mt-5"><a class="btn btn-g" href="https://github.com/pgbufferne/DockCraft/releases/latest/download/dockcraft-linux-x86_64.tar.gz" data-i18n="d_tar_btn">Download the .tar.gz</a></div>
+      <div class="mt-auto pt-4"><div class="cmd"><pre class="mono" id="cd3">tar xzf dockcraft-linux-x86_64.tar.gz
+./dockcraft-linux-x86_64/dockcraft</pre><button class="copy btn btn-g !py-1 !px-2.5 text-xs" data-copy="cd3" type="button" data-i18n="copy">Copy</button></div></div>
+    </article>
+    <article class="glass p-6 flex flex-col">
+      <h3 class="font-bold text-lg" data-i18n="d_verify">Verify your download</h3>
+      <p class="mt-1 text-sm text-zinc-400" data-i18n="d_verify_d">Each release lists the SHA-256 checksum of every file in SHA256SUMS.txt.</p>
+      <div class="mt-auto pt-4 space-y-3"><div class="cmd"><pre class="mono" id="cd4">sha256sum -c SHA256SUMS.txt --ignore-missing</pre><button class="copy btn btn-g !py-1 !px-2.5 text-xs" data-copy="cd4" type="button" data-i18n="copy">Copy</button></div><div class="cmd"><pre class="mono" id="cd5">Get-FileHash .\*.msi -Algorithm SHA256</pre><button class="copy btn btn-g !py-1 !px-2.5 text-xs" data-copy="cd5" type="button" data-i18n="copy">Copy</button></div></div>
+    </article>
+  </div>
+  <p class="mt-6 text-sm text-zinc-400"><a class="underline decoration-white/20 hover:text-white" href="https://github.com/pgbufferne/DockCraft/releases" target="_blank" rel="noopener" data-i18n="d_all">All releases and release notes</a> · <a class="underline decoration-white/20 hover:text-white" href="#install" data-i18n="d_src">Prefer to build it yourself?</a></p>
+</section>
+
 <!-- INSTALL -->
 <section id="install" class="max-w-4xl mx-auto px-4 sm:px-6 py-16 sm:py-24">
   <h2 class="text-3xl sm:text-4xl font-extrabold tracking-tight" data-i18n="i_title">Build it in a few minutes.</h2>
@@ -309,7 +357,7 @@ const I18N = {
  en:{nav_features:'Features',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'View on GitHub',
   badge:'100% Pure Rust • Zero Electron • GPU Accelerated',h1:'The elegance of the macOS Dock, the raw speed of Rust.',
   sub:'A lightweight, fluid, and fully configurable desktop dock for Linux (X11) and Windows. Powered by egui and OpenGL (wgpu as a fallback).',
-  cta1:'Get Started',cta2:'GitHub Repository',z1:'Launcher + pinned apps',z2:'Running, background & recent apps',z3:'Minimized windows, stacks + Trash',
+  cta1:'Download',cta2:'GitHub Repository',z1:'Launcher + pinned apps',z2:'Running, background & recent apps',z3:'Minimized windows, stacks + Trash',
   demo_hint:'Hover or touch the dock. Click an icon to make it bounce.',
   m1:'Under 70 MB on Windows. Zero WebView, zero Electron',m2l:'CPU at idle',m2:'Redraws nothing until something changes',m3:'Linux X11 & Windows',m4:'Hot-reloadable & scriptable',
   f_title:'Everything a dock should do. Nothing it shouldn’t.',
@@ -328,6 +376,7 @@ const I18N = {
   a_bin:'binary · wires everything together',a_core:'config · model · IPC · no OS code',
   t_plat:'Platform',t_stat:'Status',t_ok:'Fully working',t_ok_win:'Fully working',t_wip:'In progress',
   i_title:'Build it in a few minutes.',i_sub:'You need Rust 1.95 or newer. On Linux, X11 is the supported session today (Wayland is planned).',
+  d_title:'Download DockCraft.',d_sub:'Installers for the latest release. On Linux, DockCraft needs an X11 session (Wayland is planned).',d_win:'Windows 10 / 11',d_win_d:'Installer with a Start Menu shortcut and an optional PATH entry, or a portable archive.',d_msi:'Installer (.msi)',d_zip:'Portable (.zip)',d_win_note:'The installer is not code-signed: Windows SmartScreen may show a warning. Choose “More info”, then “Run anyway”.',d_deb:'Debian · Ubuntu · Mint',d_deb_d:'Package (.deb): dependencies are installed automatically.',d_deb_btn:'Download the .deb',d_rpm:'Fedora · openSUSE',d_rpm_d:'Package (.rpm) for RPM-based distributions.',d_rpm_btn:'Download the .rpm',d_tar:'Other Linux distributions',d_tar_d:'Portable archive (.tar.gz). It needs the same system libraries as the packages: OpenGL, X11 and xkbcommon.',d_tar_btn:'Download the .tar.gz',d_verify:'Verify your download',d_verify_d:'Each release lists the SHA-256 checksum of every file in SHA256SUMS.txt.',d_all:'All releases and release notes',d_src:'Prefer to build it yourself?',
   i1:'System dependencies (Debian / Ubuntu)',i2:'Build with Cargo',i3:'Control the running dock',copy:'Copy',copied:'Copied!',
   r_title:'Roadmap',
   r1t:'X11 Foundations',r1:'Three-zone dock, Gaussian magnification, built-in launcher, TOML hot-reload.',
@@ -341,7 +390,7 @@ const I18N = {
  fr:{nav_features:'Fonctionnalités',nav_arch:'Architecture',nav_install:'Installation',nav_roadmap:'Roadmap',nav_gh:'Voir sur GitHub',
   badge:'100 % Rust pur • Zéro Electron • Accéléré par GPU',h1:'L’élégance du Dock macOS, la vitesse brute de Rust.',
   sub:'Un dock de bureau léger, fluide et entièrement configurable pour Linux (X11) et Windows. Propulsé par egui et OpenGL (wgpu en secours).',
-  cta1:'Compiler',cta2:'Dépôt GitHub',z1:'Lanceur + apps épinglées',z2:'Apps actives, en arrière-plan et récentes',z3:'Fenêtres réduites, piles + Corbeille',
+  cta1:'Télécharger',cta2:'Dépôt GitHub',z1:'Lanceur + apps épinglées',z2:'Apps actives, en arrière-plan et récentes',z3:'Fenêtres réduites, piles + Corbeille',
   demo_hint:'Survolez ou touchez le dock. Cliquez sur une icône pour la faire rebondir.',
   m1:'Moins de 70 Mo sous Windows. Zéro WebView, zéro Electron',m2l:'CPU au repos',m2:'Ne redessine rien tant que rien ne change',m3:'Linux X11 & Windows',m4:'Rechargement à chaud & scriptable',
   f_title:'Tout ce qu’un dock doit faire. Rien de plus.',
@@ -360,6 +409,7 @@ const I18N = {
   a_bin:'binaire · assemble le tout',a_core:'config · modèle · IPC · aucun code OS',
   t_plat:'Plateforme',t_stat:'Statut',t_ok:'Pleinement fonctionnel',t_ok_win:'Fonctionnel',t_wip:'En cours',
   i_title:'Compilez-le en quelques minutes.',i_sub:'Il vous faut Rust 1.95 ou plus récent. Sous Linux, la session X11 est prise en charge aujourd’hui (Wayland est prévu).',
+  d_title:'Téléchargez DockCraft.',d_sub:'Installeurs de la dernière version. Sous Linux, DockCraft demande une session X11 (Wayland est prévu).',d_win:'Windows 10 / 11',d_win_d:'Installeur avec raccourci dans le menu Démarrer et entrée PATH facultative, ou archive portable.',d_msi:'Installeur (.msi)',d_zip:'Portable (.zip)',d_win_note:'L’installeur n’est pas signé : Windows SmartScreen peut afficher un avertissement. Choisissez « Informations complémentaires », puis « Exécuter quand même ».',d_deb:'Debian · Ubuntu · Mint',d_deb_d:'Paquet (.deb) : les dépendances s’installent automatiquement.',d_deb_btn:'Télécharger le .deb',d_rpm:'Fedora · openSUSE',d_rpm_d:'Paquet (.rpm) pour les distributions basées sur RPM.',d_rpm_btn:'Télécharger le .rpm',d_tar:'Autres distributions Linux',d_tar_d:'Archive portable (.tar.gz). Elle demande les mêmes bibliothèques système que les paquets : OpenGL, X11 et xkbcommon.',d_tar_btn:'Télécharger le .tar.gz',d_verify:'Vérifier votre téléchargement',d_verify_d:'Chaque version publie la somme SHA-256 de chaque fichier dans SHA256SUMS.txt.',d_all:'Toutes les versions et leurs notes',d_src:'Vous préférez le compiler vous-même ?',
   i1:'Dépendances système (Debian / Ubuntu)',i2:'Compiler avec Cargo',i3:'Piloter le dock en cours d’exécution',copy:'Copier',copied:'Copié !',
   r_title:'Roadmap',
   r1t:'Fondations X11',r1:'Dock en trois zones, magnification gaussienne, lanceur intégré, rechargement à chaud TOML.',
