@@ -1,4 +1,5 @@
-//! Boucle d'image d'eframe : logique hors dessin, dessin, réveils et thème.
+//! Cycle d'image : logique hors dessin, dessin, réveils et thème. `logic_step` / `ui_step` sont appelés par eframe
+//! (`eframe::App`) comme par l'hôte layer-shell (`HostedDock::frame`) : une seule implémentation.
 
 use std::{
     sync::atomic::Ordering,
@@ -20,22 +21,25 @@ impl DockApp {
         }
     }
 
-    // ── dessin ──────────────────────────────────────────────────────────────
+    /// Le Dock est-il piloté par un hôte externe (Wayland layer-shell) plutôt que par eframe ?
+    /// Dans ce cas, il n'y a qu'une seule surface : pas de viewports secondaires (menus, lanceur, piles, aperçus).
+    pub(super) fn is_hosted(&self) -> bool {
+        self.quit_tx.is_some()
+    }
 
-    pub(super) fn dark_mode(&self, ctx: &egui::Context) -> bool {
-        match self.cfg.dock.theme {
-            ThemeMode::Dark => true,
-            ThemeMode::Light => false,
-            ThemeMode::Auto => ctx.theme() == egui::Theme::Dark,
+    /// Ferme le Dock : fermeture du viewport sous eframe, message à l'hôte sinon.
+    pub(super) fn request_quit(&self, ctx: &egui::Context) {
+        match &self.quit_tx {
+            Some(tx) => {
+                let _ = tx.send(());
+            }
+            None => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
         }
     }
-}
 
-impl eframe::App for DockApp {
-    /// Logique hors dessin : fenêtre native, événements du bureau, de config.toml et des préférences,
-    /// géométrie (placement + struts), layout.
-    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        self.bind_native_window(frame);
+    /// Logique hors dessin : événements du bureau, de config.toml et des préférences, icônes, géométrie
+    /// (placement + struts), layout. La fenêtre native doit déjà être liée (`bind_native*`).
+    pub(super) fn logic_step(&mut self, ctx: &egui::Context) {
         self.poll_geometry(ctx);
         self.drain_events(ctx);
         self.drain_config_events(ctx);
@@ -65,14 +69,45 @@ impl eframe::App for DockApp {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// Dessin du Dock, puis fenêtres flottantes. Sous un hôte layer-shell, les fenêtres flottantes (menu, lanceur, pile,
+    /// aperçu) sont désactivées : elles seraient rognées par la surface du Dock ; leurs demandes sont abandonnées.
+    pub(super) fn ui_step(&mut self, ui: &mut egui::Ui) {
         self.paint(ui);
         let ctx = ui.ctx().clone();
-        self.show_launcher(&ctx);
-        self.show_menu(&ctx);
-        self.show_stack(&ctx);
-        self.show_preview(&ctx);
+        if self.is_hosted() {
+            self.launcher = None;
+            self.menu = None;
+            self.stack_popup = None;
+            self.preview_popup = None;
+        } else {
+            self.show_launcher(&ctx);
+            self.show_menu(&ctx);
+            self.show_stack(&ctx);
+            self.show_preview(&ctx);
+        }
         self.show_prefs(&ctx);
+    }
+
+    // ── dessin ──────────────────────────────────────────────────────────────
+
+    pub(super) fn dark_mode(&self, ctx: &egui::Context) -> bool {
+        match self.cfg.dock.theme {
+            ThemeMode::Dark => true,
+            ThemeMode::Light => false,
+            ThemeMode::Auto => ctx.theme() == egui::Theme::Dark,
+        }
+    }
+}
+
+impl eframe::App for DockApp {
+    /// Logique hors dessin : fenêtre native, puis `logic_step`.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.bind_native_window(frame);
+        self.logic_step(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.ui_step(ui);
     }
 
     /// Fond totalement transparent : seul ce que `paint` dessine est visible.

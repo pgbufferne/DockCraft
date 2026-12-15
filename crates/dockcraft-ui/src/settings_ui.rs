@@ -81,6 +81,16 @@ impl Tab {
             Self::Advanced => s.tab_advanced,
         }
     }
+    /// Nom accepté par [`Tab::from_name`] et par `dockcraft --prefs`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Appearance => "appearance",
+            Self::Position => "position",
+            Self::Windows => "windows",
+            Self::Advanced => "advanced",
+        }
+    }
+
     pub fn from_name(name: &str) -> Option<Self> {
         match name.to_lowercase().as_str() {
             "appearance" | "apparence" => Some(Self::Appearance),
@@ -122,7 +132,7 @@ pub struct PrefsWindow {
     shared: Arc<Mutex<PrefsShared>>,
 }
 
-const PREFS_SIZE: Vec2 = vec2(700.0, 580.0);
+pub(crate) const PREFS_SIZE: Vec2 = vec2(700.0, 580.0);
 
 impl PrefsWindow {
     pub fn new(cfg: &Config, env: PrefsEnv, tab: Tab) -> Self {
@@ -149,6 +159,12 @@ impl PrefsWindow {
         let shared = Arc::clone(&self.shared);
         let parent = ctx.clone();
         ctx.show_viewport_deferred(self.id, builder, move |ui, _class| draw_prefs(ui, &shared, &parent));
+    }
+
+    /// Dessine les préférences dans l'interface racine : fenêtre autonome (`dockcraft --prefs-window`), sans viewport secondaire.
+    pub fn show_in_root(&self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        draw_prefs(ui, &self.shared, &ctx);
     }
 
     /// Configuration modifiée depuis la dernière interrogation (consomme l'indicateur).
@@ -640,4 +656,16 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tab_tests {
+    use super::*;
+
+    #[test]
+    fn tab_names_round_trip() {
+        for tab in Tab::ALL {
+            assert_eq!(Tab::from_name(tab.name()), Some(tab));
+        }
+    }
 }

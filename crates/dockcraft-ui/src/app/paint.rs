@@ -70,6 +70,9 @@ impl DockApp {
             self.last_cursor_main = fr.main_of(p);
         }
         let origin = self.update_magnification(&ctx, ppp, &base, inside, dt, &fit);
+        // Disposition « stabilisée » (ni magnification ni animation de masquage en cours) : seules ces icônes servent de
+        // cible aux animations de minimisation du compositeur (cf. `sync_icon_geometry`).
+        let settled = self.is_hosted() && self.intensity <= 0.01 && v >= 0.999;
 
         // 5. Magnification gaussienne.
         let params = MagnifyParams {
@@ -127,6 +130,10 @@ impl DockApp {
                         rect = if pos.is_horizontal() { rect.translate(vec2(delta, -4.0)) } else { rect.translate(vec2(4.0, delta)) };
                     }
 
+                    if settled && !is_dragged && lift == 0.0 {
+                        self.icon_hints.extend(item.windows.iter().map(|w| (*w, rect)));
+                    }
+
                     let tint = if is_dragged { Color32::from_white_alpha(200) } else { Color32::WHITE };
                     self.draw_item_icon(painter, item, rect, tint, tex_px, &pal);
 
@@ -178,7 +185,8 @@ impl DockApp {
 
         // 9. Aperçu au survol (Désactivé = étiquette macOS simple ; Liste / Miniatures = popup interactif).
         let inner = m.margin + eff_shelf;
-        let preview_mode = self.cfg.dock.hover_window_preview;
+        // Sous un hôte layer-shell, pas de fenêtre d'aperçu : on garde l'étiquette classique.
+        let preview_mode = if self.is_hosted() { HoverPreviewMode::Off } else { self.cfg.dock.hover_window_preview };
         if let (true, Some(hov), Some((text, rect))) = (self.menu.is_none() && self.stack_popup.is_none(), hovered.as_ref(), label) {
             if preview_mode != HoverPreviewMode::Off && !hovered_windows.is_empty() {
                 let items: Vec<PreviewWindowItem> = {

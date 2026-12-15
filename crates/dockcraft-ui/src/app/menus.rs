@@ -125,7 +125,7 @@ impl DockApp {
             MenuCommand::ToggleMinimizeToApp => self.edit_config(ctx, |c| c.dock.minimize_to_app_icon = !c.dock.minimize_to_app_icon),
             MenuCommand::OpenPrefs => self.open_prefs(ctx, None),
             MenuCommand::ReloadConfig => self.reload_config(ctx),
-            MenuCommand::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            MenuCommand::Quit => self.request_quit(ctx),
             // ── bouton « Applications » ──
             MenuCommand::OpenLauncher => self.launcher = Some(Launcher::new(&self.index)),
             MenuCommand::RefreshApps => {

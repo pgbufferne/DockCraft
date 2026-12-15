@@ -16,9 +16,9 @@ use crate::{icons::IconLoader, visibility::Visibility};
 use super::{DockApp, RunArgs, ipc::IpcHandler, metrics::Metrics};
 
 impl DockApp {
-    pub(super) fn new(cc: &eframe::CreationContext<'_>, args: RunArgs) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+    /// `ctx` : contexte egui du pilote (eframe ou hôte layer-shell) ; `quit_tx` : `Some` si le pilote est un hôte externe.
+    pub(super) fn new(ctx: egui::Context, args: RunArgs, quit_tx: Option<mpsc::Sender<()>>) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let RunArgs { config_path, config, backend, index, socket_path } = args;
-        let ctx = cc.egui_ctx.clone();
         let model = Arc::new(Mutex::new(DockModel::new(&config)));
         let (folder_pick_tx, folder_pick_rx) = mpsc::channel();
         let wake: WakeFn = {
@@ -109,6 +109,10 @@ impl DockApp {
             hovered: None,
             drag_pinned: None,
             bounce: HashMap::new(),
+            quit_tx,
+            icon_hints: Vec::new(),
+            sent_icon_rects: HashMap::new(),
+            last_prefs_spawn: None,
         })
     }
 }

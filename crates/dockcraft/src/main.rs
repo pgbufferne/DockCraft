@@ -9,12 +9,14 @@ use std::{
 
 mod first_run;
 mod renderer;
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+mod wayland_host;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use dockcraft_core::{Config, config::RenderBackend, ipc::Command};
 use dockcraft_platform::{AppIndex, BackendChoice, create_backend_with, ipc_transport as transport};
-use dockcraft_ui::RunArgs;
+use dockcraft_ui::{PrefsArgs, RunArgs};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
@@ -44,6 +46,9 @@ struct Cli {
     /// Ouvre la fenêtre de préférences (onglet : appearance, position, windows, advanced).
     #[arg(long, value_name = "ONGLET", num_args = 0..=1, default_missing_value = "")]
     prefs: Option<String>,
+    /// Interne : fenêtre de préférences autonome (lancée par le Dock sous Wayland, qui n'a qu'une surface).
+    #[arg(long = "prefs-window", value_name = "ONGLET", num_args = 0..=1, default_missing_value = "", hide = true)]
+    prefs_window: Option<String>,
     /// Chemin de config.toml (défaut : ~/.config/dockcraft/config.toml).
     #[arg(long, value_name = "FICHIER")]
     config: Option<PathBuf>,
@@ -113,6 +118,14 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let socket = transport::default_socket_path();
 
+    // Fenêtre de préférences autonome : ni instance unique, ni serveur d'affichage du Dock.
+    if let Some(tab) = &cli.prefs_window {
+        let config_path = cli.config.clone().unwrap_or_else(Config::default_path);
+        let config = Config::load_or_default(&config_path).with_context(|| format!("lecture de {}", config_path.display()))?;
+        let args = PrefsArgs { config_path, config, tab: (!tab.is_empty()).then(|| tab.clone()), socket_path: Some(socket) };
+        return dockcraft_ui::run_prefs(args).map_err(Into::into);
+    }
+
     // Mode client : une commande vers l'instance en cours.
     if let Some(cmd) = cli.command()? {
         let reply = transport::request(&socket, &cmd, Duration::from_secs(3))?;
@@ -148,6 +161,18 @@ fn main() -> Result<()> {
         }
     }
     let backend = create_backend_with(index.clone(), backend_choice).context("connexion au serveur d'affichage")?;
+
+    // Session Wayland : le Dock est dessiné par `dockcraft-layer-host` (egui + wgpu dans une surface layer-shell), sans
+    // eframe ni winit. Le moteur de rendu (glow / wgpu) et son repli ne s'appliquent donc pas.
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    if backend.name() == "wayland" {
+        tracing::info!("backend « wayland », rendu wgpu (layer-shell), configuration {}", config_path.display());
+        return wayland_host::run(RunArgs { config_path, config, backend, index, socket_path: Some(socket) });
+    }
+    #[cfg(not(all(target_os = "linux", feature = "wayland")))]
+    if backend.name() == "wayland" {
+        bail!("ce binaire a été compilé sans la fonctionnalité `wayland` de dockcraft");
+    }
 
     // Moteur de rendu : `--renderer` l'emporte, pour cette exécution seulement ; sinon c'est celui de la configuration.
     if let Some(forced) = forced_renderer {

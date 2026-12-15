@@ -1,6 +1,6 @@
 //! Application egui : barre transparente, magnification gaussienne, masquage, menus et préférences.
 //!
-//! Ordre d'une image (`eframe::App::logic` puis `ui`) :
+//! Ordre d'une image (`logic_step` puis `ui_step`, appelés par `eframe::App::{logic, ui}` ou par `HostedDock::frame`) :
 //!   logic : fenêtre native → géométrie mesurée → événements du bureau → événements de config.toml →
 //!           changements venus des préférences → icônes → placement/struts (si nécessaire) → layout ;
 //!   ui    : dessin du Dock, puis lanceur, menu contextuel, préférences.
@@ -11,7 +11,8 @@
 //! | module          | rôle                                                                             |
 //! | --------------- | -------------------------------------------------------------------------------- |
 //! | `init`          | création : état initial, abonnements aux événements, serveur IPC                 |
-//! | `frame`         | boucle d'image d'eframe (`logic`, `ui`), réveils, thème                          |
+//! | `frame`         | cycle d'image (`logic_step`, `ui_step`) partagé par eframe et l'hôte, réveils, thème |
+//! | `hosted`        | pilotage par un hôte externe (layer-shell Wayland) : `HostedDock`, placement initial |
 //! | `events`        | événements du bureau et commandes reçues (IPC, CLI)                              |
 //! | `config_sync`   | modèle partagé, enregistrement, rechargement à chaud, épingles, piles            |
 //! | `geometry`      | placement de la fenêtre, struts, région cliquable, masquage intelligent          |
@@ -30,7 +31,7 @@ use std::{
     time::Instant,
 };
 
-use dockcraft_core::{Config, ConfigEvent, ConfigStore, DockItem, DockLayout, DockModel, PxRect, config::RenderBackend, ipc::Command};
+use dockcraft_core::{Config, ConfigEvent, ConfigStore, DockItem, DockLayout, DockModel, PxRect, WindowId, config::RenderBackend, ipc::Command};
 use dockcraft_platform::{AppIndex, BackendError, BackendEvent, DesktopBackend, ScreenInfo};
 use egui::Vec2;
 use serde_json::Value;
@@ -42,6 +43,7 @@ mod config_sync;
 mod events;
 mod frame;
 mod geometry;
+mod hosted;
 mod init;
 mod ipc;
 mod menus;
@@ -50,6 +52,7 @@ mod paint;
 mod popups;
 mod prefs;
 
+pub use self::hosted::{HostedDock, hosted_output, place_hosted};
 use self::metrics::{Metrics, select_monitor, window_rect};
 
 #[derive(Debug, thiserror::Error)]
@@ -150,6 +153,15 @@ struct DockApp {
     drag_pinned: Option<String>,
     /// app_id → (début, arrêt dès que l'application a une fenêtre)
     bounce: HashMap<String, (Instant, bool)>,
+
+    /// `Some` quand le Dock est piloté par un hôte externe (layer-shell Wayland) et non par eframe :
+    /// `Command::Quit` / « Quitter » préviennent alors l'hôte par ce canal.
+    quit_tx: Option<mpsc::Sender<()>>,
+    /// Icônes au repos vues pendant l'image en cours (fenêtre → rectangle en points, repère de la surface).
+    icon_hints: Vec<(WindowId, egui::Rect)>,
+    /// Dernier rectangle (px absolus) transmis à `set_window_icon_geometry` pour chaque fenêtre.
+    sent_icon_rects: HashMap<WindowId, PxRect>,
+    last_prefs_spawn: Option<Instant>,
 }
 
 const BOUNCE_SECONDS: f32 = 3.0;
@@ -226,7 +238,7 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
         ..Default::default()
     };
 
-    eframe::run_native("DockCraft", options, Box::new(move |cc| Ok(Box::new(DockApp::new(cc, args)?)))).map_err(|e| match e {
+    eframe::run_native("DockCraft", options, Box::new(move |cc| Ok(Box::new(DockApp::new(cc.egui_ctx.clone(), args, None)?)))).map_err(|e| match e {
         // Erreur remontée par `DockApp::new` (notre code), pas par le moteur de rendu.
         eframe::Error::AppCreation(inner) => UiError::App(inner.to_string()),
         other => UiError::Gui(other.to_string()),

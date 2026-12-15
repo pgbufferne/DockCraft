@@ -30,13 +30,21 @@ impl DockApp {
             _ => None,
         });
         if let Some(id) = id {
-            // Type DOCK, STICKY, ABOVE, tous les bureaux : redondant avec `with_window_type`, mais
-            // indispensable pour l'état « sticky/above » d'une fenêtre déjà mappée.
-            if let Err(e) = self.backend.setup_dock_window(id, self.cfg.dock.position) {
-                tracing::warn!("configuration EWMH du Dock: {e}");
-            }
-            self.native = Some(id);
+            self.bind_native(id, true);
         }
+    }
+
+    /// Mémorise l'identifiant natif de la fenêtre du Dock. `configure` : appelle `setup_dock_window` (type DOCK, STICKY,
+    /// ABOVE, tous les bureaux — redondant avec `with_window_type`, mais indispensable pour l'état « sticky/above » d'une
+    /// fenêtre déjà mappée). L'hôte layer-shell le fait déjà au placement initial (`place_hosted`) : `configure = false`.
+    pub(super) fn bind_native(&mut self, id: u64, configure: bool) {
+        if self.native.is_some() {
+            return;
+        }
+        if configure && let Err(e) = self.backend.setup_dock_window(id, self.cfg.dock.position) {
+            tracing::warn!("configuration EWMH du Dock: {e}");
+        }
+        self.native = Some(id);
     }
 
     /// Place la fenêtre sur le moniteur choisi et réécrit les struts.

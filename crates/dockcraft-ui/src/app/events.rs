@@ -48,7 +48,7 @@ impl DockApp {
             }
             Command::Reload => self.reload_config(ctx),
             Command::Prefs { tab } => self.open_prefs(ctx, tab.as_deref().and_then(Tab::from_name)),
-            Command::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::Quit => self.request_quit(ctx),
             Command::State => {} // traité côté IPC
         }
         self.layout_dirty = true;
