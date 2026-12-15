@@ -21,7 +21,7 @@ jobs:
       - name: Install system dependencies
         run: |
           apt-get update
-          apt-get install -y curl git python3 build-essential pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev libvulkan-dev
+          apt-get install -y curl git python3 build-essential pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev libvulkan-dev libwayland-dev rpm
           
       # Le projet demande Rust 1.95 ou plus récent (voir `rust-version` dans Cargo.toml) : `stable` convient.
       - uses: dtolnay/rust-toolchain@stable
@@ -49,11 +49,15 @@ jobs:
             exit 1
           fi
 
+      # `--features wayland` : l'hôte layer-shell est dans le binaire, d'où les dépendances libwayland / libvulkan des paquets.
       - name: Build release & packages
         run: |
-          cargo build --release --locked
+          cargo build --release --locked --features wayland
           cargo deb -p dockcraft --no-build
           cargo generate-rpm -p crates/dockcraft
+          echo "::group::rpm -qpR (dépendances du .rpm)"
+          rpm -qpR target/generate-rpm/*.rpm
+          echo "::endgroup::"
           mkdir -p dist/dockcraft-linux-x86_64
           cp target/release/dockcraft LICENSE THIRD_PARTY_LICENSES.md README.md config/config.example.toml assets/dockcraft.png assets/dockcraft.desktop dist/dockcraft-linux-x86_64/
           tar -czvf dist/dockcraft-linux-x86_64.tar.gz -C dist dockcraft-linux-x86_64

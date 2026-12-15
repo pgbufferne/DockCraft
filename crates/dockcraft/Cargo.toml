@@ -41,7 +41,7 @@ extended-description = "A lightweight, high-performance macOS-style dock for Lin
 section = "utils"
 priority = "optional"
 depends = "$auto, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrender1, libxcb1, libwayland-client0, libwayland-egl1, libvulkan1"
-recommends = "libgl1-mesa-dri"
+recommends = "libgl1-mesa-dri, mesa-vulkan-drivers, adwaita-icon-theme"
 assets = [
     ["target/release/dockcraft", "usr/bin/", "755"],
     ["../../assets/icons/dockcraft-48.png", "usr/share/icons/hicolor/48x48/apps/dockcraft.png", "644"],

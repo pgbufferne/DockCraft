@@ -14,7 +14,7 @@
 
 **Runtime libraries / Bibliothèques d'exécution (Linux).** The executable loads OpenGL/X11 libraries when it starts (`dlopen`), so the package manager does not detect them by itself. They are declared by hand:
 
-- `.deb` (`[package.metadata.deb]` in `crates/dockcraft/Cargo.toml`): `libgl1`, `libegl1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libxrender1`, `libxcb1`, plus the Wayland host's `libwayland-client0`, `libwayland-egl1`, `libvulkan1` (and `libgl1-mesa-dri` as a recommendation). The Wayland libraries are listed in `docs/PACKAGING-WAYLAND.md`.
+- `.deb` (`[package.metadata.deb]` in `crates/dockcraft/Cargo.toml`): `libgl1`, `libegl1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libxrender1`, `libxcb1`, plus the Wayland host's `libwayland-client0`, `libwayland-egl1`, `libvulkan1` (and `libgl1-mesa-dri`, `mesa-vulkan-drivers`, `adwaita-icon-theme` as recommendations). The Wayland libraries are listed in `docs/PACKAGING-WAYLAND.md`.
 - `.rpm` (`[package.metadata.generate-rpm.requires]`): the same libraries by file name (`libEGL.so.1()(64bit)`, `libwayland-client.so.0()(64bit)`, `libvulkan.so.1()(64bit)`…), which works on Fedora and openSUSE.
 
 If you add a dependency that loads another library at run time, update both lists.
@@ -25,13 +25,14 @@ If you add a dependency that loads another library at run time, update both list
 # Before any release: refresh the licenses of the embedded libraries
 python3 tools/gen-third-party-licenses.py
 
-# Linux .deb  (cargo install --locked cargo-deb)
-cargo deb -p dockcraft                      # -> target/debian/dockcraft_<version>-1_amd64.deb
+# Linux .deb  (cargo install --locked cargo-deb) -- built with the Wayland host, like the release workflow
+cargo build --release --features wayland
+cargo deb -p dockcraft --no-build           # -> target/debian/dockcraft_<version>-1_amd64.deb
 dpkg -c target/debian/*.deb                 # list the contents
 dpkg -I target/debian/*.deb                 # dependencies
 
 # Linux .rpm  (cargo install --locked cargo-generate-rpm)
-cargo build --release
+cargo build --release --features wayland
 cargo generate-rpm -p crates/dockcraft      # -> target/generate-rpm/*.rpm
 rpm -qpl target/generate-rpm/*.rpm          # contents
 rpm -qpR target/generate-rpm/*.rpm          # requirements
