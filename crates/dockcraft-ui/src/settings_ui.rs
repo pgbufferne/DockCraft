@@ -155,7 +155,7 @@ impl PrefsWindow {
         let lang = cfg.dock.language;
         let s = dockcraft_core::i18n::strings(lang);
         let builder =
-            ViewportBuilder::default().with_title(s.menu_prefs).with_app_id("dockcraft-prefs").with_inner_size(PREFS_SIZE).with_min_inner_size([620.0, 460.0]).with_position(center - PREFS_SIZE / 2.0);
+            ViewportBuilder::default().with_title(s.menu_prefs).with_app_id(crate::app::PREFS_APP_ID).with_inner_size(PREFS_SIZE).with_min_inner_size([620.0, 460.0]).with_position(center - PREFS_SIZE / 2.0);
         let shared = Arc::clone(&self.shared);
         let parent = ctx.clone();
         ctx.show_viewport_deferred(self.id, builder, move |ui, _class| draw_prefs(ui, &shared, &parent));

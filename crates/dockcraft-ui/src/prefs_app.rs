@@ -5,7 +5,10 @@
 
 use std::path::PathBuf;
 
+use std::sync::Arc;
+
 use dockcraft_core::{Config, ThemeMode};
+use dockcraft_platform::{AppIndex, BackendChoice, create_backend_with};
 
 use crate::{
     UiError,
@@ -27,14 +30,15 @@ struct PrefsApp {
 }
 
 impl PrefsApp {
-    fn new(cc: &eframe::CreationContext<'_>, args: PrefsArgs) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, args: PrefsArgs, desktop: Option<(Vec<String>, &'static str)>) -> Self {
         let dark = match args.config.dock.theme {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
             ThemeMode::Auto => cc.egui_ctx.theme() == egui::Theme::Dark,
         };
-        // Ce processus n'a pas de backend de bureau : pas de liste de moniteurs (l'onglet Position garde l'index saisi).
-        let env = PrefsEnv { config_path: args.config_path.clone(), socket_path: args.socket_path, monitors: Vec::new(), dark, backend: "wayland", config_error: None, center: egui::Pos2::ZERO };
+        // Écrans et nom du backend si le bureau a pu être interrogé ; sinon liste vide (l'onglet Position garde l'index saisi).
+        let (monitors, backend) = desktop.unwrap_or_else(|| (Vec::new(), "indisponible"));
+        let env = PrefsEnv { config_path: args.config_path.clone(), socket_path: args.socket_path, monitors, dark, backend, config_error: None, center: egui::Pos2::ZERO };
         let tab = args.tab.as_deref().and_then(Tab::from_name).unwrap_or(Tab::Appearance);
         Self { prefs: PrefsWindow::new(&args.config, env, tab), config_path: args.config_path }
     }
@@ -57,10 +61,21 @@ impl eframe::App for PrefsApp {
     }
 }
 
+/// Interroge le bureau (sélection de backend habituelle, `Auto` ou `DOCKCRAFT_BACKEND`) pour lister les écrans : ce
+/// processus n'est pas le Dock et n'a pas de backend à lui. Index d'applications vide : seul `screen_info` sert ici.
+/// Toute indisponibilité (pas de session, protocoles absents…) donne `None`, sans bruit.
+fn probe_desktop() -> Option<(Vec<String>, &'static str)> {
+    let index = Arc::new(AppIndex::from_dirs(Vec::new()));
+    let backend = create_backend_with(index, BackendChoice::Auto).ok()?;
+    let screen = backend.screen_info().ok()?;
+    Some((crate::app::monitor_labels(&screen), backend.name()))
+}
+
 /// Ouvre la fenêtre de préférences et bloque jusqu'à sa fermeture.
 pub fn run_prefs(args: PrefsArgs) -> Result<(), UiError> {
     let title = dockcraft_core::i18n::strings(args.config.dock.language).menu_prefs;
-    let viewport = egui::ViewportBuilder::default().with_title(title).with_app_id("dockcraft-prefs").with_inner_size(PREFS_SIZE).with_min_inner_size([620.0, 460.0]);
+    let viewport = egui::ViewportBuilder::default().with_title(title).with_app_id(crate::app::PREFS_APP_ID).with_inner_size(PREFS_SIZE).with_min_inner_size([620.0, 460.0]);
+    let desktop = probe_desktop();
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("DockCraft — préférences", options, Box::new(move |cc| Ok(Box::new(PrefsApp::new(cc, args))))).map_err(|e| UiError::Gui(e.to_string()))
+    eframe::run_native("DockCraft — préférences", options, Box::new(move |cc| Ok(Box::new(PrefsApp::new(cc, args, desktop))))).map_err(|e| UiError::Gui(e.to_string()))
 }

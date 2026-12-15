@@ -4,22 +4,12 @@ use egui::pos2;
 
 use crate::settings_ui::{PrefsEnv, PrefsWindow, Tab};
 
-use super::{DockApp, metrics::ordered_monitors};
+use super::{DockApp, metrics::monitor_labels};
 
 impl DockApp {
     fn prefs_env(&self, ctx: &egui::Context) -> PrefsEnv {
         let ppp = ctx.pixels_per_point();
-        let monitors = self
-            .screen
-            .as_ref()
-            .map(|s| {
-                ordered_monitors(s)
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| format!("{i} — {} ({}×{}){}", if m.name.is_empty() { "écran" } else { &m.name }, m.rect.w, m.rect.h, if m.primary { " · principal" } else { "" }))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let monitors = self.screen.as_ref().map(monitor_labels).unwrap_or_default();
         let m = self.monitor;
         PrefsEnv {
             config_path: self.cfg_path.clone(),

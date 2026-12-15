@@ -52,7 +52,10 @@ mod paint;
 mod popups;
 mod prefs;
 
-pub use self::hosted::{HostedDock, hosted_output, place_hosted};
+pub(crate) use self::metrics::monitor_labels;
+pub use self::hosted::{
+    FileDrop, HostEvent, HostSurfaceSupport, HostedDock, OverlayRequest, PREFS_APP_ID, PopupKind, PopupRequest, SurfaceCommand, SurfaceKind, SurfaceRequest, WindowRequest, hosted_output, place_hosted,
+};
 use self::metrics::{Metrics, select_monitor, window_rect};
 
 #[derive(Debug, thiserror::Error)]

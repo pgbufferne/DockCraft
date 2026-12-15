@@ -18,5 +18,7 @@ mod visibility;
 #[cfg(feature = "wgpu")]
 mod wgpu_light;
 
-pub use app::{HostedDock, RunArgs, UiError, hosted_output, place_hosted, run};
+pub use app::{
+    FileDrop, HostEvent, HostSurfaceSupport, HostedDock, OverlayRequest, PopupKind, PopupRequest, PREFS_APP_ID, RunArgs, SurfaceCommand, SurfaceKind, SurfaceRequest, UiError, WindowRequest, hosted_output, place_hosted, run,
+};
 pub use prefs_app::{PrefsArgs, run_prefs};

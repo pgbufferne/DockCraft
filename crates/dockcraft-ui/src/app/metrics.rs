@@ -61,6 +61,15 @@ pub(super) fn ordered_monitors(screen: &ScreenInfo) -> Vec<&MonitorInfo> {
     v
 }
 
+/// Libellés des moniteurs affichés par les préférences, dans l'ordre de `monitor_index`.
+pub(crate) fn monitor_labels(screen: &ScreenInfo) -> Vec<String> {
+    ordered_monitors(screen)
+        .iter()
+        .enumerate()
+        .map(|(i, m)| format!("{i} — {} ({}×{}){}", if m.name.is_empty() { "écran" } else { &m.name }, m.rect.w, m.rect.h, if m.primary { " · principal" } else { "" }))
+        .collect()
+}
+
 pub(super) fn select_monitor(screen: &ScreenInfo, index: usize) -> MonitorInfo {
     let v = ordered_monitors(screen);
     match v.get(index) {
@@ -88,6 +97,13 @@ mod tests {
     use dockcraft_core::DockConfig;
 
     use super::*;
+
+    #[test]
+    fn monitor_labels_follow_the_monitor_index_order() {
+        let mon = |name: &str, x, primary| MonitorInfo { name: name.into(), rect: PxRect::new(x, 0, 1920, 1080), primary };
+        let screen = ScreenInfo { size: (3840, 1080), monitors: vec![mon("HDMI-1", 1920, false), mon("", 0, true)] };
+        assert_eq!(monitor_labels(&screen), vec!["0 — écran (1920×1080) · principal".to_string(), "1 — HDMI-1 (1920×1080)".to_string()]);
+    }
 
     fn config(f: impl FnOnce(&mut DockConfig)) -> Config {
         let mut dock = DockConfig {

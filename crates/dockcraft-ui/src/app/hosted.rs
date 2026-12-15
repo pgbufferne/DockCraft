@@ -8,9 +8,12 @@
 //! ni aperçu des fenêtres (leurs demandes sont abandonnées dans `ui_step`) ; les préférences s'ouvrent dans un
 //! processus séparé (`dockcraft --prefs-window`).
 
-use std::sync::{Arc, OnceLock, mpsc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, OnceLock, mpsc},
+};
 
-use dockcraft_core::Config;
+use dockcraft_core::{Config, DockPosition};
 use dockcraft_platform::{BackendError, DesktopBackend};
 use egui::{Id, LayerId, Pos2, Rect, Ui, UiBuilder, Vec2};
 
@@ -146,5 +149,180 @@ impl DockApp {
         if retry {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+    }
+}
+
+// ── contrat des surfaces secondaires ───────────────────────────────────────────────────────────────────────────────
+//
+// Types **neutres** (aucune dépendance vers `dockcraft-layer-host`) qui décrivent ce que le Dock demandera à un hôte
+// capable d'ouvrir plus d'une surface, et ce que l'hôte lui renverra. Rien ne les émet encore : sous l'hôte actuel,
+// `ui_step` abandonne ces fenêtres. Le jour où l'hôte expose ses APIs, le branchement se limite à produire des
+// `SurfaceCommand` à la place de `show_*` et à consommer des `HostEvent`.
+//
+// Conventions communes :
+// - longueurs en **points logiques**, repère de la surface du Dock (origine en haut à gauche) — la même unité que
+//   `FrameInfo::size_points` ; l'hôte convertit avec l'échelle de la sortie ;
+// - une seule surface secondaire de chaque [`SurfaceKind`] à la fois (comme les `Option` de `DockApp`) : rouvrir un
+//   genre déjà ouvert la remplace ; `SurfaceCommand::Close` la ferme.
+
+/// Genre de surface secondaire ; sert de clé (une seule ouverte par genre).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SurfaceKind {
+    ContextMenu,
+    FolderStack,
+    WindowPreview,
+    Launcher,
+    Preferences,
+}
+
+/// Popups ancrés au Dock (`xdg_popup` côté Wayland).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupKind {
+    ContextMenu,
+    FolderStack,
+    WindowPreview,
+}
+
+impl PopupKind {
+    pub fn surface_kind(self) -> SurfaceKind {
+        match self {
+            Self::ContextMenu => SurfaceKind::ContextMenu,
+            Self::FolderStack => SurfaceKind::FolderStack,
+            Self::WindowPreview => SurfaceKind::WindowPreview,
+        }
+    }
+
+    /// Le menu et la pile se ferment au clic extérieur (`xdg_popup.grab`) ; l'aperçu suit le survol et ne prend pas le focus.
+    pub fn grabs_by_default(self) -> bool {
+        !matches!(self, Self::WindowPreview)
+    }
+}
+
+/// Un popup ancré sur un rectangle du Dock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PopupRequest {
+    pub kind: PopupKind,
+    /// Rectangle d'ancrage (typiquement l'icône), en points, repère de la surface du Dock (`xdg_positioner.set_anchor_rect`).
+    pub anchor: Rect,
+    /// Bord de l'écran qui porte le Dock : le popup s'ouvre vers l'intérieur de l'écran, à l'opposé de ce bord.
+    pub dock_edge: DockPosition,
+    /// Taille demandée, en points (le contenu est dimensionné côté Dock).
+    pub size: Vec2,
+    /// Fermeture au clic extérieur / à Échap (`xdg_popup.grab`).
+    pub grab: bool,
+}
+
+impl PopupRequest {
+    /// `grab` pris selon [`PopupKind::grabs_by_default`].
+    pub fn new(kind: PopupKind, anchor: Rect, dock_edge: DockPosition, size: Vec2) -> Self {
+        Self { kind, anchor, dock_edge, size, grab: kind.grabs_by_default() }
+    }
+}
+
+/// Overlay plein écran (le lanceur d'applications), au-dessus des fenêtres.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OverlayRequest {
+    /// Nom de la sortie (`wl_output.name`) ; `None` : celle du Dock.
+    pub output: Option<String>,
+    /// Le lanceur a une zone de saisie : clavier exclusif tant qu'il est ouvert.
+    pub keyboard_exclusive: bool,
+}
+
+/// `app_id` de la fenêtre de préférences : toujours en `dockcraft*`, pour que le backend l'exclue de la liste des fenêtres.
+pub const PREFS_APP_ID: &str = "dockcraft-prefs";
+
+/// Une fenêtre ordinaire (`xdg_toplevel`) : les préférences.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowRequest {
+    /// Doit commencer par `dockcraft`.
+    pub app_id: &'static str,
+    pub title: String,
+    pub size: Vec2,
+    pub min_size: Vec2,
+    /// Onglet à ouvrir (`appearance`, `position`, `windows`, `advanced`).
+    pub tab: Option<String>,
+}
+
+impl WindowRequest {
+    /// Fenêtre de préférences, mêmes dimensions que le viewport d'eframe.
+    pub fn preferences(title: impl Into<String>, tab: Option<String>) -> Self {
+        Self { app_id: PREFS_APP_ID, title: title.into(), size: crate::settings_ui::PREFS_SIZE, min_size: Vec2::new(620.0, 460.0), tab }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SurfaceRequest {
+    Popup(PopupRequest),
+    Launcher(OverlayRequest),
+    Preferences(WindowRequest),
+}
+
+impl SurfaceRequest {
+    pub fn kind(&self) -> SurfaceKind {
+        match self {
+            Self::Popup(p) => p.kind.surface_kind(),
+            Self::Launcher(_) => SurfaceKind::Launcher,
+            Self::Preferences(_) => SurfaceKind::Preferences,
+        }
+    }
+}
+
+/// Dock → hôte.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SurfaceCommand {
+    /// Ouvre la surface, ou remplace celle du même genre.
+    Open(SurfaceRequest),
+    Close(SurfaceKind),
+}
+
+/// Fichiers déposés sur le Dock (glisser-déposer externe).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FileDrop {
+    pub paths: Vec<PathBuf>,
+    /// Position du dépôt, en points, repère de la surface du Dock : le Dock en déduit l'icône visée.
+    pub position: Pos2,
+}
+
+/// Hôte → Dock.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostEvent {
+    /// Surface fermée par l'hôte ou par l'utilisateur (clic extérieur, Échap, compositeur) sans demande du Dock.
+    SurfaceClosed(SurfaceKind),
+    FilesDropped(FileDrop),
+}
+
+/// Ce que l'hôte sait faire ; tout à `false` pour l'hôte actuel (surface unique, pas de glisser-déposer).
+/// Le Dock s'en sert pour choisir entre la surface native et l'abandon décrit en tête de ce module.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HostSurfaceSupport {
+    pub popups: bool,
+    pub overlay: bool,
+    pub windows: bool,
+    pub file_drop: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_reports_the_kind_it_replaces() {
+        let anchor = Rect::from_min_size(Pos2::new(10.0, 4.0), Vec2::splat(48.0));
+        let popup = SurfaceRequest::Popup(PopupRequest::new(PopupKind::FolderStack, anchor, DockPosition::Bottom, Vec2::new(300.0, 200.0)));
+        assert_eq!(popup.kind(), SurfaceKind::FolderStack);
+        assert_eq!(SurfaceRequest::Launcher(OverlayRequest::default()).kind(), SurfaceKind::Launcher);
+        assert_eq!(SurfaceRequest::Preferences(WindowRequest::preferences("Réglages", None)).kind(), SurfaceKind::Preferences);
+    }
+
+    #[test]
+    fn only_the_preview_skips_the_grab() {
+        assert!(PopupKind::ContextMenu.grabs_by_default());
+        assert!(PopupKind::FolderStack.grabs_by_default());
+        assert!(!PopupKind::WindowPreview.grabs_by_default());
+    }
+
+    #[test]
+    fn secondary_windows_keep_a_dockcraft_app_id() {
+        assert!(WindowRequest::preferences("x", Some("position".into())).app_id.starts_with("dockcraft"));
     }
 }
