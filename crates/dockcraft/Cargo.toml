@@ -40,7 +40,7 @@ license-file = ["../../LICENSE", "0"]
 extended-description = "A lightweight, high-performance macOS-style dock for Linux and Windows."
 section = "utils"
 priority = "optional"
-depends = "$auto, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrender1, libxcb1"
+depends = "$auto, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxrender1, libxcb1, libwayland-client0, libwayland-egl1, libvulkan1"
 recommends = "libgl1-mesa-dri"
 assets = [
     ["target/release/dockcraft", "usr/bin/", "755"],
@@ -62,6 +62,9 @@ assets = [
 "libXi.so.6()(64bit)" = "*"
 "libXrender.so.1()(64bit)" = "*"
 "libxcb.so.1()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libvulkan.so.1()(64bit)" = "*"
 
 [package.metadata.generate-rpm]
 assets = [

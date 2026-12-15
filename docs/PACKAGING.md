@@ -14,8 +14,8 @@
 
 **Runtime libraries / Bibliothèques d'exécution (Linux).** The executable loads OpenGL/X11 libraries when it starts (`dlopen`), so the package manager does not detect them by itself. They are declared by hand:
 
-- `.deb` (`[package.metadata.deb]` in `crates/dockcraft/Cargo.toml`): `libgl1`, `libegl1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libxrender1`, `libxcb1` (and `libgl1-mesa-dri` as a recommendation).
-- `.rpm` (`[package.metadata.generate-rpm.requires]`): the same libraries by file name (`libEGL.so.1()(64bit)`…), which works on Fedora and openSUSE.
+- `.deb` (`[package.metadata.deb]` in `crates/dockcraft/Cargo.toml`): `libgl1`, `libegl1`, `libxkbcommon0`, `libxkbcommon-x11-0`, `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6`, `libxrender1`, `libxcb1`, plus the Wayland host's `libwayland-client0`, `libwayland-egl1`, `libvulkan1` (and `libgl1-mesa-dri` as a recommendation). The Wayland libraries are listed in `docs/PACKAGING-WAYLAND.md`.
+- `.rpm` (`[package.metadata.generate-rpm.requires]`): the same libraries by file name (`libEGL.so.1()(64bit)`, `libwayland-client.so.0()(64bit)`, `libvulkan.so.1()(64bit)`…), which works on Fedora and openSUSE.
 
 If you add a dependency that loads another library at run time, update both lists.
 
