@@ -18,8 +18,8 @@ pub fn run(args: RunArgs) -> Result<()> {
     let (quit_tx, quit_rx) = mpsc::channel::<()>();
     let mut dock = HostedDock::new(args, Arc::clone(&native), quit_tx);
 
-    let host = LayerHost::spawn(HostOptions { output, ..Default::default() }, move |ctx, frame| dock.frame(ctx, frame.size_points, frame.pixels_per_point))
-        .context("création de la surface layer-shell")?;
+    let host =
+        LayerHost::spawn(HostOptions { output, ..Default::default() }, move |ctx, frame| dock.frame(ctx, frame.size_points, frame.pixels_per_point)).context("création de la surface layer-shell")?;
     let id = host.native_window_id();
     let _ = native.set(id);
 

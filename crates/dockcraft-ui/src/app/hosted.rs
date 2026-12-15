@@ -72,7 +72,7 @@ impl HostedDock {
         }
         if app.native.is_none() {
             match self.native.get() {
-                Some(&id) => app.bind_native(id, false), // `place_hosted` a déjà appelé `setup_dock_window`
+                Some(&id) => app.bind_native(id, false),                                 // `place_hosted` a déjà appelé `setup_dock_window`
                 None => ctx.request_repaint_after(std::time::Duration::from_millis(50)), // l'id n'est pas encore publié
             }
         }
@@ -80,11 +80,7 @@ impl HostedDock {
 
         // L'hôte exécute déjà `run_ui` : sa racine est empruntée (`Context::root_ui` y paniquerait). On bâtit donc la nôtre,
         // sur la couche de fond, à la taille de la surface.
-        let mut ui = Ui::new(
-            ctx.clone(),
-            Id::new("dockcraft-hosted-root"),
-            UiBuilder::new().layer_id(LayerId::background()).max_rect(Rect::from_min_size(Pos2::ZERO, size_points)),
-        );
+        let mut ui = Ui::new(ctx.clone(), Id::unique("dockcraft-hosted-root"), UiBuilder::new().layer_id(LayerId::background()).max_rect(Rect::from_min_size(Pos2::ZERO, size_points)));
         app.ui_step(&mut ui);
         app.sync_icon_geometry(ctx, pixels_per_point);
     }

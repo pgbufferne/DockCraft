@@ -9,8 +9,8 @@ mod icons;
 mod launcher;
 mod menu_builders;
 mod menu_ui;
-mod preview_ui;
 mod prefs_app;
+mod preview_ui;
 mod render;
 mod settings_ui;
 mod stack_ui;
@@ -19,6 +19,7 @@ mod visibility;
 mod wgpu_light;
 
 pub use app::{
-    FileDrop, HostEvent, HostSurfaceSupport, HostedDock, OverlayRequest, PopupKind, PopupRequest, PREFS_APP_ID, RunArgs, SurfaceCommand, SurfaceKind, SurfaceRequest, UiError, WindowRequest, hosted_output, place_hosted, run,
+    FileDrop, HostEvent, HostSurfaceSupport, HostedDock, OverlayRequest, PREFS_APP_ID, PopupKind, PopupRequest, RunArgs, SurfaceCommand, SurfaceKind, SurfaceRequest, UiError, WindowRequest,
+    hosted_output, place_hosted, run,
 };
 pub use prefs_app::{PrefsArgs, run_prefs};
