@@ -165,6 +165,25 @@ fn renderer(cfg: &Config) -> eframe::Renderer {
     }
 }
 
+/// Backend X11 retenu alors qu'une session Wayland est présente (`WAYLAND_DISPLAY`) : on impose aussi X11 (XWayland) à winit,
+/// pour que la fenêtre du Dock et le backend `x11rb` parlent au même serveur. `std::env::remove_var` est `unsafe`
+/// (interdit ici) : on passe par le constructeur de boucle d'événements.
+#[cfg(target_os = "linux")]
+fn x11_event_loop_hook(backend: &str) -> Option<eframe::EventLoopBuilderHook> {
+    let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+    (backend == "x11" && on_wayland).then(|| {
+        Box::new(|builder: &mut eframe::EventLoopBuilder<eframe::UserEvent>| {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            builder.with_x11();
+        }) as eframe::EventLoopBuilderHook
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11_event_loop_hook(_backend: &str) -> Option<eframe::EventLoopBuilderHook> {
+    None
+}
+
 /// Ouvre la fenêtre du Dock et bloque jusqu'à sa fermeture.
 pub fn run(args: RunArgs) -> Result<(), UiError> {
     let m = Metrics::new(&args.config);
@@ -198,6 +217,7 @@ pub fn run(args: RunArgs) -> Result<(), UiError> {
     let options = eframe::NativeOptions {
         viewport,
         renderer: renderer(&args.config),
+        event_loop_builder: x11_event_loop_hook(args.backend.name()),
         // wgpu n'est que le moteur de secours (glow est le défaut) : on le fait peser le moins possible.
         #[cfg(feature = "wgpu")]
         wgpu_options: crate::wgpu_light::configuration(),

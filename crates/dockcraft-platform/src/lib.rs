@@ -3,7 +3,7 @@
 //! | Cible                     | Module      | État        |
 //! |---------------------------|-------------|-------------|
 //! | Linux X11 (Xorg/Muffin)   | [`x11`]     | **complet** |
-//! | Linux Wayland             | `wayland`   | stub (phase 2) |
+//! | Linux Wayland (wlroots-like) | `wayland` | fenêtres (foreign-toplevel) + dock (layer-shell, via `dockcraft-layer-host`) |
 //! | Windows 10/11             | `win32`     | fenêtres, AppBar, icônes, catalogue `.lnk` (phase 3, à tester) |
 
 pub mod autostart;
@@ -24,6 +24,57 @@ pub mod win32;
 pub mod x11;
 
 pub use backend::*;
+
+/// Backend demandé par l'utilisateur (`--backend`, variable `DOCKCRAFT_BACKEND`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackendChoice {
+    /// Wayland si le compositeur annonce `zwlr_layer_shell_v1` **et** `zwlr_foreign_toplevel_management_v1`, sinon X11.
+    #[default]
+    Auto,
+    X11,
+    Wayland,
+}
+
+impl BackendChoice {
+    /// Variable d'environnement lue quand `--backend` n'est pas précisé.
+    pub const ENV_VAR: &'static str = "DOCKCRAFT_BACKEND";
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::X11 => "x11",
+            Self::Wayland => "wayland",
+        }
+    }
+
+    /// Un choix explicite en ligne de commande l'emporte sur `DOCKCRAFT_BACKEND` ; `Auto` laisse la main à l'environnement.
+    pub fn resolve(cli: Self) -> Result<Self> {
+        Self::resolve_with(cli, std::env::var(Self::ENV_VAR).ok().as_deref())
+    }
+
+    fn resolve_with(cli: Self, env: Option<&str>) -> Result<Self> {
+        if cli != Self::Auto {
+            return Ok(cli);
+        }
+        match env.map(str::trim).filter(|v| !v.is_empty()) {
+            Some(v) => v.parse().map_err(|e: String| BackendError::Connection(format!("{}: {e}", Self::ENV_VAR))),
+            None => Ok(Self::Auto),
+        }
+    }
+}
+
+impl std::str::FromStr for BackendChoice {
+    type Err = String;
+
+    fn from_str(s: &str) -> std::result::Result<Self, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "x11" => Ok(Self::X11),
+            "wayland" => Ok(Self::Wayland),
+            other => Err(format!("« {other} » n'est pas un backend connu (auto, x11, wayland)")),
+        }
+    }
+}
 
 /// Transport IPC de la plateforme (`default_socket_path`, `serve`, `request`) : socket Unix ou named pipe.
 #[cfg(unix)]
@@ -53,25 +104,129 @@ pub mod desktop_entry {
 #[cfg(windows)]
 pub use win32::trash;
 
-/// Choisit le backend selon la session : Wayland natif si `WAYLAND_DISPLAY` est défini
-/// *sans* `DISPLAY`, sinon X11 (y compris XWayland).
+/// Un compositeur Wayland peut-il porter un dock ? `struts` = `zwlr_layer_shell_v1` (zone exclusive),
+/// `window_list` = `zwlr_foreign_toplevel_management_v1` (liste des fenêtres).
+// TODO : remplacer par `wayland::probe()` (sondage des globaux sans thread ni connexion persistante) dès qu'il existe.
+#[cfg(unix)]
+fn wayland_can_dock(c: &Capabilities) -> bool {
+    docking_protocols(c.struts, c.window_list)
+}
+
+#[cfg(unix)]
+fn docking_protocols(layer_shell: bool, foreign_toplevel: bool) -> bool {
+    layer_shell && foreign_toplevel
+}
+
+#[cfg(unix)]
+fn env_is_set(key: &str) -> bool {
+    std::env::var_os(key).is_some_and(|v| !v.is_empty())
+}
+
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+fn connect_wayland(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
+    Ok(std::sync::Arc::new(wayland::WaylandBackend::connect(index)?))
+}
+
+#[cfg(all(unix, not(all(target_os = "linux", feature = "wayland"))))]
+fn connect_wayland(_: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
+    Err(BackendError::Connection("backend Wayland non compilé (fonctionnalité `wayland` de dockcraft-platform)".into()))
+}
+
+#[cfg(all(target_os = "linux", feature = "x11"))]
+fn connect_x11(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
+    if !env_is_set("DISPLAY") {
+        return Err(BackendError::Connection(
+            "DISPLAY est absent : ni serveur X11 ni XWayland à utiliser (sous Wayland, le compositeur doit annoncer zwlr_layer_shell_v1 et zwlr_foreign_toplevel_management_v1)".into(),
+        ));
+    }
+    Ok(std::sync::Arc::new(x11::X11Backend::connect(index)?))
+}
+
+#[cfg(all(unix, not(all(target_os = "linux", feature = "x11"))))]
+fn connect_x11(_: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
+    Err(BackendError::Connection("backend X11 non compilé (fonctionnalité `x11` de dockcraft-platform)".into()))
+}
+
+/// Choisit le backend avec le choix par défaut (`Auto`, ou `DOCKCRAFT_BACKEND`). Voir [`create_backend_with`].
 #[cfg(unix)]
 pub fn create_backend(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
-    let has = |k: &str| std::env::var_os(k).is_some_and(|v| !v.is_empty());
+    create_backend_with(index, BackendChoice::Auto)
+}
 
-    #[cfg(all(target_os = "linux", feature = "wayland"))]
-    if has("WAYLAND_DISPLAY") && !has("DISPLAY") {
-        return Ok(std::sync::Arc::new(wayland::WaylandBackend::connect(index)?));
+/// Règle de sélection, dans l'ordre :
+/// 1. choix explicite : `--backend x11|wayland`, sinon `DOCKCRAFT_BACKEND=x11|wayland` (jamais de repli silencieux) ;
+/// 2. sinon Wayland, seulement si le compositeur annonce `zwlr_layer_shell_v1` **et** `zwlr_foreign_toplevel_management_v1` ;
+/// 3. sinon X11 (XWayland compris) ; sans `DISPLAY`, c'est une erreur explicite.
+///
+/// Un Wayland forcé exige au moins `zwlr_layer_shell_v1` ; sans `zwlr_foreign_toplevel_management_v1`, le dock démarre sans liste de fenêtres.
+#[cfg(unix)]
+pub fn create_backend_with(index: std::sync::Arc<DesktopIndex>, choice: BackendChoice) -> Result<std::sync::Arc<dyn DesktopBackend>> {
+    match BackendChoice::resolve(choice)? {
+        BackendChoice::X11 => connect_x11(index),
+        BackendChoice::Wayland => {
+            let backend = connect_wayland(index)?;
+            let caps = backend.capabilities();
+            if !caps.struts {
+                return Err(BackendError::Unsupported { backend: "wayland", feature: "zwlr_layer_shell_v1" });
+            }
+            if !caps.window_list {
+                tracing::warn!("le compositeur n'annonce pas zwlr_foreign_toplevel_management_v1 : le dock n'aura pas la liste des fenêtres");
+            }
+            Ok(backend)
+        }
+        BackendChoice::Auto => {
+            if env_is_set("WAYLAND_DISPLAY") {
+                match connect_wayland(index.clone()) {
+                    Ok(backend) if wayland_can_dock(&backend.capabilities()) => return Ok(backend),
+                    Ok(_) => tracing::info!("compositeur sans zwlr_layer_shell_v1 + zwlr_foreign_toplevel_management_v1 : repli sur X11"),
+                    Err(e) => tracing::info!("Wayland indisponible ({e}) : repli sur X11"),
+                }
+            }
+            connect_x11(index)
+        }
     }
-    #[cfg(all(target_os = "linux", feature = "x11"))]
-    if has("DISPLAY") {
-        return Ok(std::sync::Arc::new(x11::X11Backend::connect(index)?));
-    }
-    let _ = (has, index);
-    Err(BackendError::Connection("aucune session graphique détectée (DISPLAY / WAYLAND_DISPLAY) ou backend non compilé".into()))
 }
 
 #[cfg(windows)]
 pub fn create_backend(index: std::sync::Arc<AppIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
-    Ok(std::sync::Arc::new(win32::WindowsBackend::new(index)?))
+    create_backend_with(index, BackendChoice::Auto)
+}
+
+/// Sous Windows, seul `Auto` a un sens (`x11` / `wayland` : `Unsupported`).
+#[cfg(windows)]
+pub fn create_backend_with(index: std::sync::Arc<AppIndex>, choice: BackendChoice) -> Result<std::sync::Arc<dyn DesktopBackend>> {
+    match BackendChoice::resolve(choice)? {
+        BackendChoice::Auto => Ok(std::sync::Arc::new(win32::WindowsBackend::new(index)?)),
+        other => Err(BackendError::Unsupported { backend: "win32", feature: other.name() }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backend_names_are_parsed() {
+        assert_eq!("x11".parse(), Ok(BackendChoice::X11));
+        assert_eq!(" Wayland ".parse(), Ok(BackendChoice::Wayland));
+        assert_eq!("AUTO".parse(), Ok(BackendChoice::Auto));
+        assert!("mir".parse::<BackendChoice>().is_err());
+    }
+
+    #[test]
+    fn explicit_cli_choice_beats_the_environment() {
+        assert_eq!(BackendChoice::resolve_with(BackendChoice::X11, Some("wayland")).unwrap(), BackendChoice::X11);
+        assert_eq!(BackendChoice::resolve_with(BackendChoice::Auto, Some("wayland")).unwrap(), BackendChoice::Wayland);
+        assert_eq!(BackendChoice::resolve_with(BackendChoice::Auto, Some("  ")).unwrap(), BackendChoice::Auto);
+        assert_eq!(BackendChoice::resolve_with(BackendChoice::Auto, None).unwrap(), BackendChoice::Auto);
+        assert!(BackendChoice::resolve_with(BackendChoice::Auto, Some("mir")).is_err(), "valeur inconnue : erreur, pas de repli silencieux");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wayland_needs_layer_shell_and_foreign_toplevel() {
+        assert!(docking_protocols(true, true));
+        assert!(!docking_protocols(true, false));
+        assert!(!docking_protocols(false, true));
+    }
 }

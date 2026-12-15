@@ -13,7 +13,7 @@ mod renderer;
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use dockcraft_core::{Config, config::RenderBackend, ipc::Command};
-use dockcraft_platform::{AppIndex, create_backend, ipc_transport as transport};
+use dockcraft_platform::{AppIndex, BackendChoice, create_backend_with, ipc_transport as transport};
 use dockcraft_ui::RunArgs;
 use tracing_subscriber::EnvFilter;
 
@@ -47,10 +47,18 @@ struct Cli {
     /// Chemin de config.toml (défaut : ~/.config/dockcraft/config.toml).
     #[arg(long, value_name = "FICHIER")]
     config: Option<PathBuf>,
+    /// Backend de bureau : `auto` (défaut : Wayland si le compositeur annonce layer-shell et foreign-toplevel, sinon X11),
+    /// `x11` ou `wayland`. Sans cette option, la variable `DOCKCRAFT_BACKEND` est lue.
+    #[arg(long, value_name = "AUTO|X11|WAYLAND", value_parser = parse_backend)]
+    backend: Option<BackendChoice>,
     /// Moteur de rendu pour cette exécution : `glow` (léger) ou `wgpu` (dépannage). Sans cette option, celui de
     /// config.toml est utilisé.
     #[arg(long, value_name = "MOTEUR")]
     renderer: Option<String>,
+}
+
+fn parse_backend(s: &str) -> Result<BackendChoice, String> {
+    s.parse()
 }
 
 impl Cli {
@@ -118,6 +126,7 @@ fn main() -> Result<()> {
         tracing::info!("DockCraft est déjà en cours d'exécution ({}) : cette instance se termine", socket.display());
         return Ok(());
     }
+    let backend_choice = cli.backend.unwrap_or_default();
     let custom_config = cli.config.clone();
     let forced_renderer = cli.renderer.as_deref().map(renderer::parse).transpose()?;
     let config_path = cli.config.unwrap_or_else(Config::default_path);
@@ -138,7 +147,7 @@ fn main() -> Result<()> {
             tracing::warn!("création de {} impossible : {e}", config_path.display());
         }
     }
-    let backend = create_backend(index.clone()).context("connexion au serveur d'affichage")?;
+    let backend = create_backend_with(index.clone(), backend_choice).context("connexion au serveur d'affichage")?;
 
     // Moteur de rendu : `--renderer` l'emporte, pour cette exécution seulement ; sinon c'est celui de la configuration.
     if let Some(forced) = forced_renderer {

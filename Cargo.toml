@@ -63,6 +63,8 @@ windows                  = { version = "=0.62.2", features = [
     "Win32_System_Variant",
 ] }
 raw-window-handle        = "=0.6.2"
+# Même version que celle tirée par eframe : sert seulement à forcer le backend X11 de winit (`EventLoopBuilderExtX11`).
+winit                    = { version = "=0.30.13", default-features = false, features = ["x11"] }
 
 # --- icônes ---
 freedesktop-icons = "=0.4.0"
