@@ -20,7 +20,7 @@ DockCraft is a lightweight, high-performance, and customizable macOS-style dock 
 | --- | --- |
 | Linux, X11 session | Supported |
 | Windows 10 / 11 | Supported |
-| Linux, Wayland | Not supported yet. The Wayland backend only lists windows; docking (`wlr-layer-shell`) is planned. |
+| Linux, Wayland (wlroots-like) | Experimental, opt-in build (`--features wayland`). Needs `zwlr_layer_shell_v1` and `zwlr_foreign_toplevel_management_v1` (Sway, Hyprland, labwc, river, Wayfire…); otherwise DockCraft uses X11 / XWayland. See *Wayland* below. |
 
 ## Project Architecture
 
@@ -51,6 +51,7 @@ dockcraft/
     ├── dockcraft/            # Main binary, CLI flags & panic handler
     ├── dockcraft-core/       # Shared data models, config, i18n & JSON-RPC / MCP
     ├── dockcraft-platform/   # OS abstraction & backends (Win32, X11, Wayland)
+    ├── dockcraft-layer-host/ # Wayland layer-shell surface + egui/wgpu renderer (feature `wayland`)
     └── dockcraft-ui/         # egui interface, magnification, menus, stacks & previews
 ```
 
@@ -65,7 +66,7 @@ sudo apt install ./dockcraft_*_amd64.deb     # Debian, Ubuntu, Mint
 sudo dnf install ./dockcraft-*.rpm           # Fedora (openSUSE: sudo zypper install ./dockcraft-*.rpm)
 ```
 
-The Windows installer is not code-signed, so Windows SmartScreen may show a warning the first time: choose "More info", then "Run anyway". On Linux, DockCraft needs an X11 session.
+The Windows installer is not code-signed, so Windows SmartScreen may show a warning the first time: choose "More info", then "Run anyway". On Linux, the packages above target X11 (XWayland included); the Wayland dock is a separate build (see *Wayland* below).
 
 ### Build & Run
 
@@ -78,6 +79,16 @@ cargo run --release
 Only one dock runs per session: starting `dockcraft` again while it is already running exits immediately. By default the dock renders with OpenGL (`glow`); if that fails at startup it falls back to `wgpu` automatically. You can force an engine with `--renderer glow|wgpu` or `[render] backend` in the configuration.
 
 Installers (`.deb`, `.rpm`, `.msi`) and the release procedure are described in [`docs/PACKAGING.md`](docs/PACKAGING.md).
+
+### Wayland (experimental)
+
+```bash
+cargo run --release --features wayland
+```
+
+The backend is chosen at startup: `--backend auto|x11|wayland` (or `DOCKCRAFT_BACKEND`) when given; otherwise Wayland only if the compositor advertises both `zwlr_layer_shell_v1` and `zwlr_foreign_toplevel_management_v1`; otherwise X11 (this needs `DISPLAY`, i.e. XWayland). A forced `wayland` never falls back silently.
+
+On Wayland the dock is a `wlr-layer-shell` surface drawn by `dockcraft-layer-host` (egui + wgpu, no winit). Compositors that lack one of the two protocols (GNOME, and KDE Plasma for the window list) are not covered. First-integration limits: the context menu, the built-in launcher, folder stacks and window previews are not available yet, and the preferences open in a separate window (`dockcraft --prefs`, which needs XWayland). Packaging notes: [`docs/PACKAGING-WAYLAND.md`](docs/PACKAGING-WAYLAND.md).
 
 ### Configuration
 
@@ -95,6 +106,7 @@ Every option, with its default value, is documented in [`config/config.example.t
 - `dockcraft --bounce <app>`: Trigger an attention bounce animation.
 - `dockcraft --prefs [tab]`: Open settings (`appearance`, `position`, `windows`, `advanced`).
 - `dockcraft --reload` / `--quit`: Hot-reload configuration or exit gracefully.
+- `dockcraft --backend auto|x11|wayland`: Force the desktop backend for this run (default `auto`; also `DOCKCRAFT_BACKEND`).
 
 ### MCP (AI agents)
 
@@ -134,7 +146,7 @@ DockCraft est un dock léger, performant et personnalisable inspiré de macOS po
 | --- | --- |
 | Linux, session X11 | Prise en charge |
 | Windows 10 / 11 | Prise en charge |
-| Linux, Wayland | Pas encore pris en charge. Le backend Wayland ne fait que lister les fenêtres ; l'ancrage du dock (`wlr-layer-shell`) est prévu. |
+| Linux, Wayland (type wlroots) | Expérimental, à activer à la compilation (`--features wayland`). Demande `zwlr_layer_shell_v1` et `zwlr_foreign_toplevel_management_v1` (Sway, Hyprland, labwc, river, Wayfire…) ; sinon DockCraft utilise X11 / XWayland. Voir *Wayland* plus bas. |
 
 ## Architecture du Projet
 
@@ -165,6 +177,7 @@ dockcraft/
     ├── dockcraft/            # Binaire principal, options CLI & gestionnaire de panique
     ├── dockcraft-core/       # Modèles partagés, configuration, i18n & JSON-RPC / MCP
     ├── dockcraft-platform/   # Abstraction OS & backends (Win32, X11, Wayland)
+    ├── dockcraft-layer-host/ # Surface layer-shell Wayland + rendu egui/wgpu (fonctionnalité `wayland`)
     └── dockcraft-ui/         # Interface egui, magnification, menus, piles & aperçus
 ```
 
@@ -179,7 +192,7 @@ sudo apt install ./dockcraft_*_amd64.deb     # Debian, Ubuntu, Mint
 sudo dnf install ./dockcraft-*.rpm           # Fedora (openSUSE : sudo zypper install ./dockcraft-*.rpm)
 ```
 
-L'installeur Windows n'est pas signé : Windows SmartScreen peut afficher un avertissement la première fois (« Informations complémentaires », puis « Exécuter quand même »). Sous Linux, DockCraft demande une session X11.
+L'installeur Windows n'est pas signé : Windows SmartScreen peut afficher un avertissement la première fois (« Informations complémentaires », puis « Exécuter quand même »). Sous Linux, ces paquets visent X11 (XWayland compris) ; le dock Wayland est une compilation à part (voir *Wayland* plus bas).
 
 ### Compilation et lancement
 
@@ -192,6 +205,16 @@ cargo run --release
 Un seul dock par session : relancer `dockcraft` alors qu'il tourne déjà se termine immédiatement. Par défaut le rendu utilise OpenGL (`glow`) ; en cas d'échec au démarrage, le dock bascule automatiquement sur `wgpu`. Vous pouvez imposer un moteur avec `--renderer glow|wgpu` ou `[render] backend` dans la configuration.
 
 Les installeurs (`.deb`, `.rpm`, `.msi`) et la procédure de publication sont décrits dans [`docs/PACKAGING.md`](docs/PACKAGING.md).
+
+### Wayland (expérimental)
+
+```bash
+cargo run --release --features wayland
+```
+
+Le backend est choisi au démarrage : `--backend auto|x11|wayland` (ou `DOCKCRAFT_BACKEND`) s'il est précisé ; sinon Wayland uniquement si le compositeur annonce `zwlr_layer_shell_v1` **et** `zwlr_foreign_toplevel_management_v1` ; sinon X11 (il faut alors `DISPLAY`, donc XWayland). Un `wayland` imposé ne bascule jamais silencieusement sur X11.
+
+Sous Wayland, le dock est une surface `wlr-layer-shell` dessinée par `dockcraft-layer-host` (egui + wgpu, sans winit). Les compositeurs qui n'offrent pas l'un des deux protocoles (GNOME, et KDE Plasma pour la liste des fenêtres) ne sont pas couverts. Limites de cette première intégration : le menu contextuel, le lanceur intégré, les piles de dossiers et l'aperçu des fenêtres ne sont pas encore disponibles, et les réglages s'ouvrent dans une fenêtre séparée (`dockcraft --prefs`, qui demande XWayland). Notes de paquetage : [`docs/PACKAGING-WAYLAND.md`](docs/PACKAGING-WAYLAND.md).
 
 ### Configuration
 
@@ -209,6 +232,7 @@ Toutes les options, avec leur valeur par défaut, sont documentées dans [`confi
 - `dockcraft --bounce <app>` : Déclenche un rebond d'attention sur une icône.
 - `dockcraft --prefs [onglet]` : Ouvre les réglages (`appearance`, `position`, `windows`, `advanced`).
 - `dockcraft --reload` / `--quit` : Recharge la configuration à chaud ou quitte proprement.
+- `dockcraft --backend auto|x11|wayland` : Impose le backend de bureau pour cette exécution (défaut `auto` ; variable `DOCKCRAFT_BACKEND` aussi).
 
 ### MCP (agents IA)
 
