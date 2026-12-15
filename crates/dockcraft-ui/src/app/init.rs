@@ -56,6 +56,7 @@ impl DockApp {
         }
 
         let icons = IconLoader::new(&ctx, Arc::clone(&backend));
+        let can_position = backend.capabilities().positioning;
         Ok(Self {
             metrics: Metrics::new(&config),
             cfg: config,
@@ -87,6 +88,7 @@ impl DockApp {
             wanted_rect: None,
             win_geom: None,
             geom_polls: 0,
+            can_position,
             last_geom_poll: Instant::now(),
             reasserts: 0,
             content: Vec2::ZERO,

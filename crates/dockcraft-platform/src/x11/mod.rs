@@ -60,7 +60,7 @@ impl DesktopBackend for X11Backend {
     }
 
     fn capabilities(&self) -> Capabilities {
-        Capabilities { struts: true, input_region: true, window_list: true, minimize: true }
+        Capabilities { struts: true, input_region: true, window_list: true, minimize: true, positioning: true }
     }
 
     fn screen_info(&self) -> Result<ScreenInfo> {

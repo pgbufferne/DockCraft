@@ -2,8 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use dockcraft_core::{DockPosition, HideMode, PxRect};
-use dockcraft_platform::StrutReservation;
+use dockcraft_core::{DockPosition, PxRect};
 use egui::Rect;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use serde_json::json;
@@ -12,7 +11,7 @@ use crate::render::Frame;
 
 use super::{
     DockApp,
-    metrics::{ordered_monitors, select_monitor, window_rect},
+    metrics::{dock_strut, ordered_monitors, select_monitor, window_rect},
 };
 
 impl DockApp {
@@ -59,14 +58,18 @@ impl DockApp {
         if let Err(e) = self.backend.place_window(win, rect) {
             tracing::warn!("placement: {e}");
         }
-        // Le WM peut déplacer ou redimensionner la fenêtre : on mesure ensuite (cf. `poll_geometry`).
         self.wanted_rect = Some(rect);
-        self.geom_polls = 40;
         self.reasserts = 0;
-        let strut = (self.cfg.dock.hide_mode == HideMode::AlwaysVisible).then(|| {
-            let thickness = ((self.metrics.margin + self.metrics.shelf) * ppp).ceil() as u32;
-            StrutReservation::for_edge(pos, thickness, mon, screen.size)
-        });
+        if self.can_position {
+            // Le WM peut déplacer ou redimensionner la fenêtre : on mesure ensuite (cf. `poll_geometry`).
+            self.geom_polls = 40;
+        } else {
+            // Layer-shell (Wayland) : le compositeur place la surface d'après l'ancre et la marge demandées, il n'y a ni
+            // décalage à mesurer ni demande à renouveler. La géométrie « mesurée » est celle qu'on a demandée.
+            self.geom_polls = 0;
+            self.win_geom = Some(rect);
+        }
+        let strut = dock_strut(&self.cfg, &self.metrics, mon, screen.size, ppp);
         if let Err(e) = self.backend.reserve_space(win, strut) {
             tracing::warn!("struts: {e}");
         }
@@ -74,9 +77,14 @@ impl DockApp {
         self.need_place = false;
         self.last_region = None;
         self.screen = Some(screen);
+        if !self.can_position {
+            self.log_display(ppp); // pas de boucle de mesure : le résumé d'affichage est publié tout de suite
+        }
         self.refresh_prefs_env(ctx);
     }
 
+    /// Sans effet quand `Capabilities::positioning` est `false` (`geom_polls` reste à 0 : voir `apply_geometry`).
+    ///
     /// Mesure la fenêtre réellement obtenue pendant ~4 s après chaque placement (le gestionnaire de
     /// fenêtres répond de façon asynchrone, et Muffin peut décaler ou rogner un dock). Si la demande
     /// n'est pas respectée, elle est renouvelée ; le dessin se centre ensuite sur la position mesurée.

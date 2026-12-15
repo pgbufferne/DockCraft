@@ -168,6 +168,10 @@ pub struct Capabilities {
     pub input_region: bool,
     pub window_list: bool,
     pub minimize: bool,
+    /// Le Dock choisit la position de sa fenêtre et peut relire où elle a atterri (`place_window` + `window_geometry`).
+    /// `false` sous Wayland : une layer-surface est placée par le compositeur (ancre + marge), il n'y a rien à mesurer
+    /// ni à redemander ; l'UI saute alors la boucle de mesure.
+    pub positioning: bool,
 }
 
 /// Opérations dont le Dock a besoin ; toutes prennent `&self` (backend partagé entre threads).

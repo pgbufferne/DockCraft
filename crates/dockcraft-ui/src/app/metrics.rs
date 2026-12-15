@@ -1,7 +1,7 @@
 //! Métriques du Dock (longueurs en points logiques), choix du moniteur et rectangle de la fenêtre.
 
-use dockcraft_core::{Config, DockPosition, PxRect};
-use dockcraft_platform::{MonitorInfo, ScreenInfo};
+use dockcraft_core::{Config, DockPosition, HideMode, PxRect};
+use dockcraft_platform::{MonitorInfo, ScreenInfo, StrutReservation};
 
 /// Toutes les longueurs sont en points logiques ; la conversion en pixels se fait au dernier moment.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,6 +43,15 @@ impl Metrics {
     fn window_thickness(&self) -> f32 {
         self.margin + self.shelf + self.extra
     }
+}
+
+/// Espace réservé au bord de l'écran : seulement en `AlwaysVisible` (sinon `None` libère toute réservation).
+/// `StrutReservation::for_edge` remet à zéro les autres bords, donc un changement de position ne laisse rien derrière lui.
+pub(super) fn dock_strut(cfg: &Config, m: &Metrics, monitor: PxRect, screen: (u32, u32), ppp: f32) -> Option<StrutReservation> {
+    (cfg.dock.hide_mode == HideMode::AlwaysVisible).then(|| {
+        let thickness = ((m.margin + m.shelf) * ppp).ceil() as u32;
+        StrutReservation::for_edge(cfg.dock.position, thickness, monitor, screen)
+    })
 }
 
 /// Moniteurs dans l'ordre de `monitor_index` : le principal d'abord, puis de gauche à droite.

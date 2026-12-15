@@ -122,6 +122,8 @@ struct DockApp {
     wanted_rect: Option<PxRect>,
     win_geom: Option<PxRect>,
     geom_polls: u32,
+    /// `Capabilities::positioning` : `false` → pas de boucle de mesure ni de nouvelle demande de placement.
+    can_position: bool,
     last_geom_poll: Instant,
     reasserts: u8,
     content: Vec2,

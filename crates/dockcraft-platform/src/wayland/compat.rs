@@ -40,7 +40,7 @@ pub fn edge_from(p: DockPosition) -> Edge {
 }
 
 pub fn capabilities(struts: bool, input_region: bool, window_list: bool, minimize: bool) -> Capabilities {
-    Capabilities { struts, input_region, window_list, minimize }
+    Capabilities { struts, input_region, window_list, minimize, positioning: false }
 }
 
 pub fn monitor(name: String, rect: Rect, primary: bool) -> MonitorInfo {
