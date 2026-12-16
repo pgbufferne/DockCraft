@@ -38,7 +38,7 @@ rpm -qpl target/generate-rpm/*.rpm          # contents
 rpm -qpR target/generate-rpm/*.rpm          # requirements
 
 # Windows .msi  (cargo install --locked cargo-wix; needs the WiX Toolset v3)
-cargo build --release
+cargo build --release -p dockcraft        # -p: the Wayland host (dockcraft-layer-host) does not build on Windows
 cargo wix -p dockcraft --no-build --nocapture   # -> target\wix\*.msi
 ```
 
