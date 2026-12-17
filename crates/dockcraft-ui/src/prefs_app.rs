@@ -38,7 +38,7 @@ impl PrefsApp {
         };
         // Écrans et nom du backend si le bureau a pu être interrogé ; sinon liste vide (l'onglet Position garde l'index saisi).
         let (monitors, backend) = desktop.unwrap_or_else(|| (Vec::new(), "indisponible"));
-        let env = PrefsEnv { config_path: args.config_path.clone(), socket_path: args.socket_path, monitors, dark, backend, config_error: None, center: egui::Pos2::ZERO };
+        let env = PrefsEnv { config_path: args.config_path.clone(), socket_path: args.socket_path, monitors, dark, backend, config_error: None, center: egui::Pos2::ZERO, positioning: backend != "wayland" };
         let tab = args.tab.as_deref().and_then(Tab::from_name).unwrap_or(Tab::Appearance);
         Self { prefs: PrefsWindow::new(&args.config, env, tab), config_path: args.config_path }
     }

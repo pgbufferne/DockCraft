@@ -51,7 +51,7 @@ impl DockApp {
         let zone = self.pointer_zone(pointer, &base, ppp);
 
         // 3. Masquage : machine à états (délai de réapparition, esquive de la fenêtre active…).
-        let hide_mode = self.cfg.dock.hide_mode;
+        let hide_mode = self.cfg.dock.hide_mode.effective(self.can_position);
         let overlaps = hide_mode == HideMode::IntelligentDodge && self.active_overlaps_dock(ppp);
         let force = self.launcher.is_some() || self.menu.is_some() || self.stack_popup.is_some() || self.preview_popup.is_some();
         self.visibility.update(now, dt, &Inputs { mode: hide_mode, reveal_delay: Duration::from_millis(self.cfg.dock.reveal_delay_ms), overlaps_active_window: overlaps, zone, force_visible: force });

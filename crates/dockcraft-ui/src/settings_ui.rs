@@ -115,6 +115,8 @@ pub struct PrefsEnv {
     pub config_error: Option<String>,
     /// Centre de l'écran, en points : position initiale de la fenêtre.
     pub center: Pos2,
+    /// `Capabilities::positioning` : `false` (Wayland) grise l'esquive intelligente et les miniatures.
+    pub positioning: bool,
 }
 
 struct PrefsShared {
@@ -220,8 +222,8 @@ fn draw_prefs(ui: &mut Ui, shared: &Mutex<PrefsShared>, parent: &egui::Context) 
                 ui.spacing_mut().item_spacing.y = 14.0;
                 match *tab {
                     Tab::Appearance => tab_appearance(ui, &c, cfg),
-                    Tab::Position => tab_position(ui, &c, cfg, &env.monitors),
-                    Tab::Windows => tab_windows(ui, &c, cfg),
+                    Tab::Position => tab_position(ui, &c, cfg, &env.monitors, env.positioning),
+                    Tab::Windows => tab_windows(ui, &c, cfg, env.positioning),
                     Tab::Advanced => tab_advanced(ui, &c, cfg, env, reset_confirm, ipc_alive),
                 }
             });
@@ -372,6 +374,11 @@ fn toggle_row(ui: &mut Ui, c: &Colors, title: &str, hint: Option<&str>, value: &
 
 /// Contrôle segmenté ; renvoie `true` si la valeur a changé.
 fn segmented<T: PartialEq + Copy>(ui: &mut Ui, c: &Colors, value: &mut T, options: &[(T, &str)]) -> bool {
+    segmented_gated(ui, c, value, options, None)
+}
+
+/// Comme [`segmented`], avec au besoin une option grisée et non cliquable (et la raison en infobulle).
+fn segmented_gated<T: PartialEq + Copy>(ui: &mut Ui, c: &Colors, value: &mut T, options: &[(T, &str)], blocked: Option<(T, &str)>) -> bool {
     let mut changed = false;
     let w = 92.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w * options.len() as f32, 28.0), Sense::hover());
@@ -379,12 +386,29 @@ fn segmented<T: PartialEq + Copy>(ui: &mut Ui, c: &Colors, value: &mut T, option
     let salt = rect.min.y.to_bits();
     for (i, (v, label)) in options.iter().enumerate() {
         let r = Rect::from_min_size(rect.min + vec2(w * i as f32, 0.0), vec2(w, 28.0)).shrink(2.0);
-        let resp = ui.interact(r, ui.scope_id().with(("seg", salt, i)), Sense::click());
+        let reason = blocked.filter(|(b, _)| b == v).map(|(_, why)| why);
+        let sense = if reason.is_some() { Sense::hover() } else { Sense::click() };
+        let mut resp = ui.interact(r, ui.scope_id().with(("seg", salt, i)), sense);
+        if let Some(why) = reason {
+            resp = resp.on_hover_text(why);
+        }
         let selected = *value == *v;
         if selected {
             ui.painter().rect(r, CornerRadius::from(5.5), c.card, Stroke::new(1.0, c.line), StrokeKind::Inside);
         }
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, *label, FontId::proportional(12.5), if selected { c.text } else { c.dim });
+        ui.painter().text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            *label,
+            FontId::proportional(12.5),
+            if selected {
+                c.text
+            } else if reason.is_some() {
+                c.dim.gamma_multiply(0.45)
+            } else {
+                c.dim
+            },
+        );
         if resp.clicked() && !selected {
             *value = *v;
             changed = true;
@@ -436,7 +460,7 @@ fn tab_appearance(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
     });
 }
 
-fn tab_position(ui: &mut Ui, c: &Colors, cfg: &mut Config, monitors: &[String]) {
+fn tab_position(ui: &mut Ui, c: &Colors, cfg: &mut Config, monitors: &[String], positioning: bool) {
     let d = &mut cfg.dock;
     let s = dockcraft_core::i18n::strings(d.language);
     section_title(ui, c, s.section_edge);
@@ -457,9 +481,14 @@ fn tab_position(ui: &mut Ui, c: &Colors, cfg: &mut Config, monitors: &[String]) 
     section_title(ui, c, s.section_hide);
     card(ui, c, |ui| {
         row(ui, c, s.label_hide_mode, None, |ui| {
-            segmented(ui, c, &mut d.hide_mode, &[(HideMode::AlwaysVisible, s.hide_always), (HideMode::AutoHide, s.hide_auto), (HideMode::IntelligentDodge, s.hide_intelligent)]);
+            // Affiche la valeur effective ; config.toml n'est modifié que sur un clic.
+            let mut shown = d.hide_mode.effective(positioning);
+            let blocked = (!positioning).then_some((HideMode::IntelligentDodge, "Indisponible sous Wayland : la position des fenêtres est inconnue."));
+            if segmented_gated(ui, c, &mut shown, &[(HideMode::AlwaysVisible, s.hide_always), (HideMode::AutoHide, s.hide_auto), (HideMode::IntelligentDodge, s.hide_intelligent)], blocked) {
+                d.hide_mode = shown;
+            }
         });
-        let hint = match d.hide_mode {
+        let hint = match d.hide_mode.effective(positioning) {
             HideMode::AlwaysVisible => "Le Dock reste affiché et réserve son espace : les fenêtres maximisées s'arrêtent au-dessus.",
             HideMode::AutoHide => "Le Dock se masque dès que le curseur le quitte ; il réapparaît au contact du bord de l'écran.",
             HideMode::IntelligentDodge => "Le Dock se masque seulement quand la fenêtre active le chevauche.",
@@ -520,7 +549,7 @@ fn edge_picker(ui: &mut Ui, c: &Colors, pos: &mut DockPosition, lang: Language) 
     ui.painter().text(pos2(area.center().x, area.bottom() - 4.0), egui::Align2::CENTER_BOTTOM, format!("Dock : {}", pos.label(lang).to_lowercase()), FontId::proportional(12.5), c.dim);
 }
 
-fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
+fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config, positioning: bool) {
     let d = &mut cfg.dock;
     let s = dockcraft_core::i18n::strings(d.language);
     section_title(ui, c, s.section_zones);
@@ -545,7 +574,11 @@ fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
         divider(ui, c);
         row(ui, c, s.label_window_list, Some(s.hint_window_list), |ui| {
             use dockcraft_core::config::HoverPreviewMode;
-            segmented(ui, c, &mut d.hover_window_preview, &[(HoverPreviewMode::Off, s.preview_off), (HoverPreviewMode::List, s.preview_list), (HoverPreviewMode::Thumbnails, s.preview_thumbnails)]);
+            let mut shown = d.hover_window_preview.effective(positioning);
+            let blocked = (!positioning).then_some((HoverPreviewMode::Thumbnails, "Indisponible sous Wayland : la liste est utilisée à la place."));
+            if segmented_gated(ui, c, &mut shown, &[(HoverPreviewMode::Off, s.preview_off), (HoverPreviewMode::List, s.preview_list), (HoverPreviewMode::Thumbnails, s.preview_thumbnails)], blocked) {
+                d.hover_window_preview = shown;
+            }
         });
     });
 }

@@ -15,7 +15,7 @@ name = "dockcraft"
 path = "src/main.rs"
 
 [features]
-wayland = ["dockcraft-platform/wayland", "dep:dockcraft-layer-host"]
+wayland = ["dockcraft-platform/wayland", "dockcraft-ui/wayland", "dep:dockcraft-layer-host"]
 
 [dependencies]
 dockcraft-core.workspace = true

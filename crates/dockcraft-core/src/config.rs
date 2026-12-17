@@ -251,6 +251,16 @@ pub enum HoverPreviewMode {
     Thumbnails,
 }
 
+impl HoverPreviewMode {
+    /// Sans positionnement (Wayland), pas de miniatures : repli sur `List`.
+    pub fn effective(self, positioning: bool) -> Self {
+        match self {
+            Self::Thumbnails if !positioning => Self::List,
+            mode => mode,
+        }
+    }
+}
+
 // Désérialisation tolérante : accepte `true`/`false` (ancien format booléen) en plus des
 // variantes textuelles (`off`, `list`, `thumbnails`).
 impl<'de> Deserialize<'de> for HoverPreviewMode {
@@ -295,6 +305,17 @@ pub enum HideMode {
     AutoHide,
     /// Masqué seulement quand la fenêtre active le chevauche.
     IntelligentDodge,
+}
+
+impl HideMode {
+    /// Sans positionnement (Wayland), le chevauchement est indétectable : repli sur `AutoHide`.
+    /// La valeur enregistrée reste intacte (config.toml est partagé avec les sessions X11).
+    pub fn effective(self, positioning: bool) -> Self {
+        match self {
+            Self::IntelligentDodge if !positioning => Self::AutoHide,
+            mode => mode,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

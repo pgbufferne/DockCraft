@@ -16,6 +16,7 @@ impl DockApp {
             socket_path: self.socket_path.clone(),
             monitors,
             dark: self.dark_mode(ctx),
+            positioning: self.can_position,
             backend: self.backend.name(),
             config_error: self.config_error.clone(),
             center: pos2((m.x as f32 + m.w as f32 / 2.0) / ppp, (m.y as f32 + m.h as f32 / 2.0) / ppp - 20.0),
