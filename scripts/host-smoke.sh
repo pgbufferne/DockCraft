@@ -20,10 +20,16 @@ for _ in $(seq 50); do
 done
 [ -n "$WAYLAND_DISPLAY" ] || { echo "ÉCHEC : le compositeur n'a créé aucune socket Wayland (journal : /tmp/sway-host.log)" >&2; exit 1; }
 export WAYLAND_DISPLAY
+# swaymsg (tests des fenêtres) : socket IPC de sway.
+SWAYSOCK=''
+for s in "$XDG_RUNTIME_DIR"/sway-ipc.*.sock; do
+  [ -S "$s" ] && SWAYSOCK="$s" && break
+done
+export SWAYSOCK
 log="$(mktemp)"
 out="$(mktemp)"
 WAYLAND_DEBUG=1 cargo test -p dockcraft-layer-host --test host_smoke -- --nocapture "$@" >"$out" 2>"$log" || { cat "$out"; tail -30 "$log" >&2; exit 1; }
-grep -E "^test |test result" "$out" || true
+grep -E "^test |test result|REPOS" "$out" || true
 # Curseur : la trace du protocole doit montrer la forme « pointer » (4) puis « text » (9) envoyées au compositeur
 # (wp_cursor_shape_v1) ou, à défaut, un `wl_pointer.set_cursor` (repli thème wl_cursor).
 if grep -qE "wp_cursor_shape_device_v1@[0-9]+\.set_shape\([0-9]+, 4\)" "$log" && grep -qE "wp_cursor_shape_device_v1@[0-9]+\.set_shape\([0-9]+, 9\)" "$log"; then
@@ -50,3 +56,19 @@ if grep -qE "wl_region@[0-9]+\.add\($rx, $ry, $rw, $rh\)" "$log"; then
 else
   echo "ÉCHEC région d'entrée : attendu wl_region.add($rx, $ry, $rw, $rh)" >&2; grep "wl_region@.*add(" "$log" | head -5 >&2; exit 1
 fi
+
+# ── Surfaces secondaires : popup, overlay, fenêtre xdg_toplevel (+ clavier virtuel `wtype`) ─────────────────
+out2="$(mktemp)"; log2="$(mktemp)"
+WAYLAND_DEBUG=1 cargo test -p dockcraft-layer-host --test surfaces_smoke -- --nocapture "$@" >"$out2" 2>"$log2" || { cat "$out2"; tail -30 "$log2" >&2; exit 1; }
+grep -E "^test |test result|REPOS" "$out2" || true
+check() { # $1 = description, $2 = motif (ERE) cherché dans la trace du protocole
+  if grep -qE "$2" "$log2"; then echo "protocole OK : $1"; else echo "ÉCHEC protocole : $1 (motif : $2)" >&2; exit 1; fi
+}
+check "popup : constraint_adjustment = flip + slide (15)" "xdg_positioner@[0-9]+\.set_constraint_adjustment\(15\)"
+check "popup : parenté layer-surface (get_popup)"        "zwlr_layer_surface_v1@[0-9]+\.get_popup\(xdg_popup@"
+check "popup : grab demandé"                              "xdg_popup@[0-9]+\.grab\(wl_seat@[0-9]+, [0-9]+\)"
+check "overlay : couche overlay (3), espace de noms"      "get_layer_surface\(.*, 3, \"dockcraft-launcher\"\)"
+check "overlay : ancré aux 4 bords (15)"                  "set_anchor\(15\)"
+check "overlay : zone exclusive -1"                       "set_exclusive_zone\(-1\)"
+check "overlay : clavier exclusif (1)"                    "set_keyboard_interactivity\(1\)"
+check "fenêtre : app_id dockcraft"                        "xdg_toplevel@[0-9]+\.set_app_id\(\"dockcraft\"\)"

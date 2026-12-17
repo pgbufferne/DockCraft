@@ -21,6 +21,8 @@ egui-wgpu.workspace = true
 wgpu.workspace = true
 raw-window-handle.workspace = true
 pollster = "0.4"
+# Traduction clavier : keymap xkb + code evdev → touche et texte egui (requis par l'overlay du lanceur).
+xkbcommon = "0.8"
 tracing.workspace = true
 thiserror.workspace = true
 

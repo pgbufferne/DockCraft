@@ -1,0 +1,199 @@
+//! Surfaces secondaires du dock, toutes sur la connexion du backend (comme la surface principale) :
+//! * **popup** : `xdg_popup` fils de la layer-surface du dock (`zwlr_layer_surface_v1.get_popup`) ;
+//! * **overlay** : layer-surface `overlay`, 4 bords, clavier exclusif (lanceur) ;
+//! * **fenêtre** : `xdg_toplevel` classique (préférences).
+//!
+//! Chaque surface reçoit ses propres événements ([`HostEvent`]) dans le canal fourni à l'ouverture. Ordre de fermeture :
+//! l'hôte détruit **d'abord** sa surface GPU (wgpu), puis appelle [`close_surface`].
+
+use super::compat::{Result, err_connection, err_protocol, err_unsupported};
+use super::shared::{HostCursor, HostEvent, HostKeyboard, HostSink, Inner, Role, Secondary};
+use super::{WaylandHostHandles, keyboard_interactivity};
+use crate::backend::WakeFn;
+use smithay_client_toolkit::reexports::client::Proxy;
+use smithay_client_toolkit::reexports::client::protocol::wl_surface::WlSurface;
+use smithay_client_toolkit::reexports::protocols::xdg::shell::client::xdg_positioner::{Anchor as PosAnchor, ConstraintAdjustment, Gravity};
+use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, Layer};
+use smithay_client_toolkit::shell::xdg::XdgPositioner;
+use smithay_client_toolkit::shell::xdg::popup::Popup;
+use smithay_client_toolkit::shell::xdg::window::WindowDecorations;
+use std::ffi::c_void;
+use std::ptr::NonNull;
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
+
+/// Rectangle d'ancrage et taille d'un popup, en **pixels logiques locaux à la surface du dock**
+/// (= points egui du dock : l'origine est le coin haut-gauche de la barre).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PopupSpec {
+    /// `(x, y, largeur, hauteur)` de l'élément qui ouvre le popup (ex. une icône).
+    pub anchor_rect: (i32, i32, u32, u32),
+    /// Taille demandée du popup.
+    pub size: (u32, u32),
+    /// `true` : `xdg_popup.grab` — un clic hors du popup le ferme (`popup_done`). Exige un clic préalable sur le dock
+    /// (numéro de série de l'événement). `false` : le popup reste jusqu'à `close_surface`.
+    pub grab: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToplevelSpec {
+    pub title: String,
+    pub app_id: String,
+    /// Taille initiale ; le compositeur peut en imposer une autre (tuilage…).
+    pub size: (u32, u32),
+}
+
+fn current() -> Result<Arc<Inner>> {
+    super::current_inner().ok_or_else(|| err_connection("backend Wayland non initialisé (appeler connect d'abord)"))
+}
+
+fn handles(inner: &Inner, surface: &WlSurface) -> Result<WaylandHostHandles> {
+    let surf = NonNull::new(surface.id().as_ptr() as *mut c_void).ok_or_else(|| err_protocol("wl_surface sans pointeur natif"))?;
+    let display = NonNull::new(inner.conn.backend().display_ptr() as *mut c_void).ok_or_else(|| err_connection("wl_display sans pointeur natif"))?;
+    Ok(WaylandHostHandles { display, surface: surf })
+}
+
+fn scale_objects(inner: &Inner, surface: &WlSurface) -> (Option<super::shared::FracObj>, Option<super::shared::Viewport>) {
+    match (&inner.frac_manager, &inner.viewporter) {
+        (Some(fm), Some(vp)) => (Some(fm.get_fractional_scale(surface, &inner.qh, super::state::Marker)), Some(vp.get_viewport(surface, &inner.qh, super::state::Marker))),
+        _ => (None, None),
+    }
+}
+
+fn register(g: &mut super::shared::Shared, inner: &Inner, surface: WlSurface, role: Role, tx: Sender<HostEvent>, wake: WakeFn, requested: (i32, i32)) {
+    let (frac_obj, viewport) = scale_objects(inner, &surface);
+    g.secondary.push(Secondary {
+        key: surface.id().as_ptr() as usize as u64,
+        surface,
+        role,
+        sink: HostSink { tx, wake },
+        requested,
+        configured: None,
+        scale: 1.0,
+        fractional: false,
+        viewport,
+        frac_obj,
+    });
+}
+
+/// Ouvre un popup ancré à un rectangle de la barre. Placement : le popup s'ouvre du côté opposé au bord d'ancrage du
+/// dock (au-dessus d'une barre en bas, etc.), centré sur le rectangle, avec `constraint_adjustment` = glissement +
+/// retournement sur X et Y (il reste dans l'écran). Pas de focus clavier supposé sur le dock : avec `grab`, un clic
+/// extérieur ferme le popup.
+pub fn open_popup(spec: PopupSpec, tx: Sender<HostEvent>, wake: WakeFn) -> Result<WaylandHostHandles> {
+    let inner = current()?;
+    let xdg = inner.xdg_shell.as_ref().ok_or_else(|| err_unsupported("xdg-shell"))?;
+    let mut g = inner.lock();
+    let dock = g.dock.as_ref().ok_or_else(|| err_protocol("surface du dock absente : appeler host_handles d'abord"))?;
+    let seat = g.seat.clone();
+    let serial = g.last_press_serial;
+    if spec.grab && (serial == 0 || seat.is_none()) {
+        return Err(err_protocol("popup avec grab : exige un clic préalable sur le dock (numéro de série d'événement)"));
+    }
+
+    let positioner = XdgPositioner::new(xdg).map_err(err_protocol)?;
+    let (ax, ay, aw, ah) = spec.anchor_rect;
+    positioner.set_size(spec.size.0.max(1) as i32, spec.size.1.max(1) as i32);
+    positioner.set_anchor_rect(ax, ay, aw.max(1) as i32, ah.max(1) as i32);
+    let (anchor, gravity) = match dock.edge {
+        super::layout::Edge::Bottom => (PosAnchor::Top, Gravity::Top),
+        super::layout::Edge::Top => (PosAnchor::Bottom, Gravity::Bottom),
+        super::layout::Edge::Left => (PosAnchor::Right, Gravity::Right),
+        super::layout::Edge::Right => (PosAnchor::Left, Gravity::Left),
+    };
+    positioner.set_anchor(anchor);
+    positioner.set_gravity(gravity);
+    positioner.set_constraint_adjustment(ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY | ConstraintAdjustment::FlipX | ConstraintAdjustment::FlipY);
+
+    let surface = inner.compositor.create_surface(&inner.qh);
+    let popup = Popup::from_surface(None, &positioner, &inner.qh, surface.clone(), xdg).map_err(err_protocol)?;
+    dock.layer.get_popup(popup.xdg_popup()); // parent = layer-surface du dock (avant le 1er commit)
+    if let (true, Some(seat)) = (spec.grab, seat.as_ref()) {
+        popup.xdg_popup().grab(seat, serial);
+    }
+    popup.wl_surface().commit();
+    let h = handles(&inner, &surface)?;
+    register(&mut g, &inner, surface, Role::Popup(popup), tx, wake, (spec.size.0 as i32, spec.size.1 as i32));
+    drop(g);
+    let _ = inner.conn.flush();
+    Ok(h)
+}
+
+/// Ouvre l'overlay plein écran du lanceur : layer-surface `overlay`, ancrée aux 4 bords, `exclusive_zone = -1`
+/// (ignore les zones exclusives des barres) et clavier **exclusif** : les touches, `Échap` compris, arrivent à l'hôte
+/// (`HostEvent::Key`). Fermer = [`close_surface`] (la surface est détruite, le focus clavier est rendu).
+pub fn open_overlay(output: Option<&str>, tx: Sender<HostEvent>, wake: WakeFn) -> Result<WaylandHostHandles> {
+    let inner = current()?;
+    let shell = inner.layer_shell.as_ref().ok_or_else(|| err_unsupported("wlr-layer-shell"))?;
+    let mut g = inner.lock();
+    let out = output.and_then(|n| g.outputs.iter().find(|o| o.name == n)).or_else(|| g.dock_output());
+    let (out_wl, size) = (out.map(|o| o.wl.clone()), out.map_or((1, 1), |o| (o.logical.w.max(1), o.logical.h.max(1))));
+    let surface = inner.compositor.create_surface(&inner.qh);
+    let layer = shell.create_layer_surface(&inner.qh, surface.clone(), Layer::Overlay, Some("dockcraft-launcher"), out_wl.as_ref());
+    layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+    layer.set_size(0, 0); // 0 = la taille de la sortie
+    layer.set_exclusive_zone(-1);
+    layer.set_keyboard_interactivity(keyboard_interactivity(HostKeyboard::Exclusive));
+    layer.commit();
+    let h = handles(&inner, &surface)?;
+    register(&mut g, &inner, surface, Role::Overlay(layer), tx, wake, size);
+    drop(g);
+    let _ = inner.conn.flush();
+    Ok(h)
+}
+
+/// Ouvre une fenêtre `xdg_toplevel` (préférences) avec décorations serveur si le compositeur les propose.
+/// `app_id` doit commencer par `dockcraft` pour être exclue des snapshots de fenêtres.
+pub fn open_toplevel(spec: &ToplevelSpec, tx: Sender<HostEvent>, wake: WakeFn) -> Result<WaylandHostHandles> {
+    let inner = current()?;
+    let xdg = inner.xdg_shell.as_ref().ok_or_else(|| err_unsupported("xdg-shell"))?;
+    let mut g = inner.lock();
+    let surface = inner.compositor.create_surface(&inner.qh);
+    let window = xdg.create_window(surface.clone(), WindowDecorations::ServerDefault, &inner.qh);
+    window.set_title(spec.title.clone());
+    window.set_app_id(spec.app_id.clone());
+    window.set_min_size(Some((160, 120)));
+    window.commit();
+    let h = handles(&inner, &surface)?;
+    register(&mut g, &inner, surface, Role::Toplevel(window), tx, wake, (spec.size.0.max(1) as i32, spec.size.1.max(1) as i32));
+    drop(g);
+    let _ = inner.conn.flush();
+    Ok(h)
+}
+
+/// Détruit une surface secondaire (rôle + `wl_surface`). **L'hôte doit avoir détruit sa surface GPU avant** (une
+/// swapchain ne doit pas survivre à sa `wl_surface`). Sans effet si `key` est inconnue.
+pub fn close_surface(key: u64) {
+    let Some(inner) = super::current_inner() else { return };
+    let sec = {
+        let mut g = inner.lock();
+        g.cursors.remove(&key);
+        if g.pointer_on == Some(key) {
+            g.pointer_on = None;
+        }
+        if g.kb_focus == Some(key) {
+            g.kb_focus = None;
+        }
+        g.secondary.iter().position(|s| s.key == key).map(|i| g.secondary.remove(i))
+    };
+    if let Some(s) = sec {
+        s.destroy();
+    }
+    let _ = inner.conn.flush();
+}
+
+/// Curseur voulu pour la surface `key` (dock ou secondaire) ; appliqué quand le pointeur est dessus.
+pub fn set_surface_cursor(key: u64, cursor: HostCursor) {
+    let Some(inner) = super::current_inner() else { return };
+    let mut g = inner.lock();
+    if g.cursors.get(&key) == Some(&cursor) {
+        return;
+    }
+    g.cursors.insert(key, cursor);
+    if g.pointer_on == Some(key) {
+        g.apply_cursor(&inner.conn);
+    }
+    drop(g);
+    let _ = inner.conn.flush();
+}

@@ -15,6 +15,9 @@ use smithay_client_toolkit::reexports::protocols::wp::{
 use smithay_client_toolkit::reexports::protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
 use smithay_client_toolkit::seat::pointer::{CursorIcon, ThemedPointer};
 use smithay_client_toolkit::shell::wlr_layer::{LayerShell, LayerSurface};
+use smithay_client_toolkit::shell::xdg::{XdgShell, popup::Popup, window::Window};
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Tout ce qui est `Send + Sync` et accessible depuis n'importe quel thread.
@@ -23,6 +26,7 @@ pub struct Inner {
     pub qh: QueueHandle<State>,
     pub compositor: CompositorState,
     pub layer_shell: Option<LayerShell>,
+    pub xdg_shell: Option<XdgShell>,
     pub frac_manager: Option<WpFractionalScaleManagerV1>,
     pub viewporter: Option<WpViewporter>,
     pub index: Arc<DesktopIndex>,
@@ -47,9 +51,20 @@ pub struct Shared {
     /// Pointeur du seat avec gestion du curseur : `wp_cursor_shape_v1` si le compositeur l'expose,
     /// sinon thème `wl_cursor` + `wl_shm` (repli fourni par sctk).
     pub themed: Option<ThemedPointer>,
-    /// Le pointeur est actuellement sur la surface du dock (un curseur ne peut être posé qu'après un `enter`).
-    pub pointer_inside: bool,
-    pub cursor: HostCursor,
+    /// Clé de la surface (dock ou secondaire) actuellement sous le pointeur : un curseur ne peut être posé qu'après un `enter`.
+    pub pointer_on: Option<u64>,
+    /// Curseur voulu par surface (chaque contexte egui a le sien).
+    pub cursors: HashMap<u64, HostCursor>,
+    /// Surfaces secondaires ouvertes (popups, overlay du lanceur, fenêtre de préférences).
+    pub secondary: Vec<Secondary>,
+    /// Surface qui a le focus clavier (dock en `OnDemand`/`Exclusive`, overlay, préférences).
+    pub kb_focus: Option<u64>,
+    /// Dernier keymap reçu : (génération, texte xkb) ; rejoué à chaque `enter` clavier.
+    pub keymap: Option<(u64, Arc<[u8]>)>,
+    /// (débit en Hz, délai initial en ms) de répétition des touches.
+    pub repeat: Option<(i32, i32)>,
+    /// Numéro de série du dernier appui de bouton : exigé par `xdg_popup.grab`.
+    pub last_press_serial: u32,
     pub last_sent: Option<Vec<View>>,
     pub alive: bool,
 }
@@ -135,6 +150,45 @@ pub enum HostEvent {
     },
     /// Modificateurs clavier : n'arrive que pendant que le dock a le focus clavier (voir [`HostKeyboard`]).
     Modifiers(HostModifiers),
+    /// Keymap xkb (format texte v1) du clavier du seat, rejoué à chaque entrée du focus clavier ; `generation` ne change
+    /// que si le keymap change (l'hôte n'a donc à le recompiler que dans ce cas).
+    KeyboardKeymap {
+        generation: u64,
+        text: Arc<[u8]>,
+    },
+    /// Masques xkb bruts de `wl_keyboard.modifiers` (à injecter dans `xkb_state_update_mask`).
+    KeyboardModifiers {
+        depressed: u32,
+        latched: u32,
+        locked: u32,
+        group: u32,
+    },
+    /// Touche enfoncée / relâchée : code evdev brut (`xkb_keycode = keycode + 8`). Pas de répétition automatique :
+    /// c'est à l'hôte de la générer (`KeyboardRepeat`).
+    Key {
+        keycode: u32,
+        pressed: bool,
+    },
+    /// Débit (Hz) et délai initial (ms) de répétition annoncés par le compositeur ; `rate == 0` : pas de répétition.
+    KeyboardRepeat {
+        rate: i32,
+        delay: i32,
+    },
+    /// La surface perd le focus clavier : toutes les touches sont considérées relâchées.
+    KeyboardLeft,
+    /// Un glisser-déposer `text/uri-list` survole la surface (coordonnées locales, points logiques).
+    DragHover {
+        x: f32,
+        y: f32,
+    },
+    /// Le glisser-déposer a quitté la surface sans déposer.
+    DragLeft,
+    /// Dépôt de fichiers/dossiers (`text/uri-list`) : position locale en points logiques et chemins décodés des URI `file://`.
+    Drop {
+        x: f32,
+        y: f32,
+        paths: Vec<PathBuf>,
+    },
     /// Le compositeur a fermé la surface (ex. écran débranché) : l'hôte doit s'arrêter ou se recréer.
     Closed,
 }
@@ -188,6 +242,47 @@ pub struct View {
     pub activated: bool,
 }
 
+/// Objet de rôle d'une surface secondaire. Le détruire (drop) détruit aussi sa `wl_surface`.
+pub enum Role {
+    Popup(Popup),
+    Overlay(LayerSurface),
+    Toplevel(Window),
+}
+
+/// Surface secondaire : popup (`xdg_popup` fils du dock), overlay du lanceur (layer-shell `overlay`) ou fenêtre `xdg_toplevel`.
+pub type FracObj = WpFractionalScaleV1;
+pub type Viewport = WpViewport;
+
+pub struct Secondary {
+    pub key: u64,
+    pub surface: WlSurface,
+    pub role: Role,
+    pub sink: HostSink,
+    /// Taille logique demandée (utilisée tant que le compositeur n'impose rien).
+    pub requested: (i32, i32),
+    pub configured: Option<(i32, i32)>,
+    pub scale: f32,
+    pub fractional: bool,
+    pub viewport: Option<WpViewport>,
+    pub frac_obj: Option<WpFractionalScaleV1>,
+}
+
+impl Secondary {
+    pub fn is_popup(&self, p: &Popup) -> bool {
+        matches!(&self.role, Role::Popup(x) if x == p)
+    }
+    /// Libère les objets protocolaires dans l'ordre : viewport, fractional-scale, puis rôle (donc `wl_surface`).
+    pub fn destroy(self) {
+        if let Some(v) = &self.viewport {
+            v.destroy();
+        }
+        if let Some(f) = &self.frac_obj {
+            f.destroy();
+        }
+        drop(self.role);
+    }
+}
+
 pub struct Dock {
     pub layer: LayerSurface,
     pub surface: WlSurface,
@@ -225,17 +320,32 @@ impl Dock {
 }
 
 impl Shared {
-    /// Pose le curseur voulu si le pointeur est sur le dock. À rappeler à chaque `enter` : le compositeur
-    /// oublie le curseur du client dès que le pointeur sort.
+    /// Pose le curseur voulu par la surface sous le pointeur. À rappeler à chaque `enter` : le compositeur oublie le
+    /// curseur du client dès que le pointeur sort.
     pub fn apply_cursor(&self, conn: &Connection) {
-        let (true, Some(p)) = (self.pointer_inside, self.themed.as_ref()) else { return };
-        let res = match self.cursor {
+        let (Some(key), Some(p)) = (self.pointer_on, self.themed.as_ref()) else { return };
+        let res = match self.cursors.get(&key).copied().unwrap_or_default() {
             HostCursor::Icon(i) => p.set_cursor(conn, i),
             HostCursor::Hidden => p.hide_cursor(),
         };
         if let Err(e) = res {
             tracing::debug!("curseur non appliqué : {e}");
         }
+    }
+
+    /// Clé de la surface du dock, si elle existe.
+    pub fn dock_key(&self) -> Option<u64> {
+        self.dock.as_ref().map(Dock::key)
+    }
+
+    /// `true` si `key` désigne le dock ou une surface secondaire.
+    pub fn is_ours(&self, key: u64) -> bool {
+        self.dock_key() == Some(key) || self.secondary.iter().any(|s| s.key == key)
+    }
+
+    /// Destinataire des événements de la surface `key` (dock ou secondaire).
+    pub fn sink_of(&self, key: u64) -> Option<HostSink> {
+        if self.dock_key() == Some(key) { self.host.clone() } else { self.secondary.iter().find(|s| s.key == key).map(|s| s.sink.clone()) }
     }
 
     /// Sortie du dock : celle où le compositeur l'a placé, sinon la première connue.

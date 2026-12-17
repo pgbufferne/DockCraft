@@ -1,13 +1,18 @@
 //! État propriétaire de la file d'événements Wayland (thread `dockcraft-wayland`) : handlers sctk
 //! (sorties, seat, layer-shell, compositeur) et `Dispatch` de `zwlr_foreign_toplevel_management_v1`.
 
+use super::dnd;
 use super::layout::Rect;
-use super::shared::{self, Dock, Fields, HostButton, HostEvent, HostModifiers, Inner, OutputRec, Toplevel};
+use super::shared::{self, Fields, HostButton, HostEvent, HostModifiers, Inner, OutputRec, Role, Secondary, Toplevel};
 use crate::backend::BackendEvent;
 use smithay_client_toolkit::compositor::CompositorHandler;
+use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
+use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
+use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::calloop::LoopHandle;
 use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay_client_toolkit::reexports::client::protocol::{wl_data_device::WlDataDevice, wl_data_device_manager::DndAction};
 use smithay_client_toolkit::reexports::client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface};
 use smithay_client_toolkit::reexports::client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
 use smithay_client_toolkit::reexports::protocols::wp::{
@@ -24,8 +29,11 @@ use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, Poin
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{LayerShellHandler, LayerSurface, LayerSurfaceConfigure};
+use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
+use smithay_client_toolkit::shell::xdg::window::{Window, WindowConfigure, WindowHandler};
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
+use std::io::Read;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -47,6 +55,21 @@ pub struct State {
     /// `wl_keyboard` brut (sctk ne gère le clavier qu'avec `xkbcommon`, feature désactivée) : modificateurs seulement.
     pub keyboard: Option<wl_keyboard::WlKeyboard>,
     pub mods: HostModifiers,
+    pub data_manager: Option<DataDeviceManagerState>,
+    pub data_device: Option<DataDevice>,
+    /// Glisser-déposer en cours sur l'une de nos surfaces.
+    pub dnd: Option<Dnd>,
+}
+
+/// Session de glisser-déposer entrante (offre acceptée pour `text/uri-list`).
+pub struct Dnd {
+    pub key: u64,
+    pub offer: DragOffer,
+}
+
+/// Clé d'une surface : son pointeur natif (identique au `NativeWindowId` exposé à l'UI).
+fn key_of(surface: &wl_surface::WlSurface) -> u64 {
+    surface.id().as_ptr() as usize as u64
 }
 
 impl State {
@@ -119,11 +142,35 @@ impl State {
         }
     }
 
+    /// Envoie un événement à la surface `key` (dock ou secondaire) et réveille l'hôte.
+    fn emit_to(&self, key: u64, ev: HostEvent) {
+        let sink = self.inner.lock().sink_of(key);
+        if let Some(sink) = sink
+            && sink.tx.send(ev).is_ok()
+        {
+            (sink.wake)();
+        }
+    }
+
+    /// Mémorise les modificateurs et prévient la surface `key` s'ils ont changé.
+    fn set_modifiers_for(&mut self, key: u64, m: HostModifiers) {
+        if self.mods != m {
+            self.mods = m;
+            self.emit_to(key, HostEvent::Modifiers(m));
+        }
+    }
+
     /// Mémorise les modificateurs et prévient l'hôte s'ils ont changé.
     fn set_modifiers(&mut self, m: HostModifiers) {
         if self.mods != m {
             self.mods = m;
-            self.emit_host(HostEvent::Modifiers(m));
+            let key = {
+                let sh = self.inner.lock();
+                sh.kb_focus.or(sh.dock_key())
+            };
+            if let Some(key) = key {
+                self.emit_to(key, HostEvent::Modifiers(m));
+            }
         }
     }
 
@@ -140,54 +187,80 @@ impl State {
 /// Aligne le buffer du dock sur son échelle effective et renvoie l'événement `Configure` à envoyer à l'hôte.
 /// * échelle fractionnaire : `buffer_scale` reste à 1 et `wp_viewport` fixe la taille logique ;
 /// * échelle entière : `buffer_scale` = échelle, pas de viewport.
-fn sync_dock(d: &mut Dock) -> Option<HostEvent> {
-    let (w, h) = d.configured?;
-    if d.fractional {
-        d.surface.set_buffer_scale(1);
-        if let Some(vp) = &d.viewport {
+fn sync_surface(surface: &wl_surface::WlSurface, viewport: &Option<WpViewport>, fractional: bool, scale: f32, configured: Option<(i32, i32)>) -> Option<HostEvent> {
+    let (w, h) = configured?;
+    if fractional {
+        surface.set_buffer_scale(1);
+        if let Some(vp) = viewport {
             vp.set_destination(w, h);
         }
     } else {
-        d.surface.set_buffer_scale(d.scale.round().max(1.0) as i32);
-        if let Some(vp) = &d.viewport {
+        surface.set_buffer_scale(scale.round().max(1.0) as i32);
+        if let Some(vp) = viewport {
             vp.set_destination(-1, -1); // désactive le viewport
         }
     }
-    d.surface.commit();
-    Some(HostEvent::Configure { size: (w as u32, h as u32), scale: d.scale })
+    surface.commit();
+    Some(HostEvent::Configure { size: (w as u32, h as u32), scale })
+}
+
+fn sync_dock(d: &mut shared::Dock) -> Option<HostEvent> {
+    sync_surface(&d.surface, &d.viewport, d.fractional, d.scale, d.configured)
+}
+
+fn sync_secondary(s: &mut Secondary) -> Option<HostEvent> {
+    sync_surface(&s.surface, &s.viewport, s.fractional, s.scale, s.configured)
+}
+
+impl State {
+    /// Applique `f` au dock **ou** à la surface secondaire portant `surface`, puis prévient son hôte.
+    /// `f` renvoie `true` si la surface a effectivement changé d'échelle.
+    fn with_surface_scale(&mut self, surface: &wl_surface::WlSurface, f: impl FnOnce(&mut f32, &mut bool) -> bool) {
+        let key = key_of(surface);
+        let ev = {
+            let mut sh = self.inner.lock();
+            if let Some(d) = sh.dock.as_mut().filter(|d| &d.surface == surface) {
+                f(&mut d.scale, &mut d.fractional).then(|| sync_dock(d)).flatten()
+            } else if let Some(sec) = sh.secondary.iter_mut().find(|x| &x.surface == surface) {
+                f(&mut sec.scale, &mut sec.fractional).then(|| sync_secondary(sec)).flatten()
+            } else {
+                None
+            }
+        };
+        if let Some(ev) = ev {
+            self.emit_to(key, ev);
+        }
+    }
 }
 
 impl CompositorHandler for State {
     fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, new_factor: i32) {
-        let mut sh = self.inner.lock();
-        let ev = sh.dock.as_mut().filter(|d| &d.surface == surface && !d.fractional).and_then(|d| {
-            d.scale = new_factor.max(1) as f32;
-            sync_dock(d)
+        // Échelle entière : sans effet quand une échelle fractionnaire est active pour cette surface.
+        self.with_surface_scale(surface, |scale, fractional| {
+            if *fractional {
+                return false;
+            }
+            *scale = new_factor.max(1) as f32;
+            true
         });
-        drop(sh);
-        if let Some(ev) = ev {
-            self.emit_host(ev);
-        }
     }
     fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: wl_output::Transform) {}
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
     fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &wl_surface::WlSurface, output: &wl_output::WlOutput) {
         let scale = self.outputs.info(output).map(|i| i.scale_factor.max(1) as f32);
-        let mut sh = self.inner.lock();
-        let ev = sh.dock.as_mut().filter(|d| &d.surface == surface).and_then(|d| {
-            d.output = Some(output.clone());
-            match scale {
-                Some(s) if !d.fractional && s != d.scale => {
-                    d.scale = s;
-                    sync_dock(d)
-                }
-                _ => None,
+        {
+            let mut sh = self.inner.lock();
+            if let Some(d) = sh.dock.as_mut().filter(|d| &d.surface == surface) {
+                d.output = Some(output.clone());
             }
-        });
-        drop(sh);
-        if let Some(ev) = ev {
-            self.emit_host(ev);
         }
+        self.with_surface_scale(surface, |cur, fractional| match scale {
+            Some(s) if !*fractional && s != *cur => {
+                *cur = s;
+                true
+            }
+            _ => false,
+        });
     }
     fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: &wl_output::WlOutput) {}
 }
@@ -211,7 +284,12 @@ impl SeatHandler for State {
     fn seat_state(&mut self) -> &mut SeatState {
         &mut self.seats
     }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+    fn new_seat(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        if self.data_device.is_none()
+            && let Some(m) = &self.data_manager
+        {
+            self.data_device = Some(m.get_data_device(qh, &seat));
+        }
         let mut sh = self.inner.lock();
         if sh.seat.is_none() {
             sh.seat = Some(seat); // nécessaire à `activate` ; on garde le premier seat
@@ -239,7 +317,7 @@ impl SeatHandler for State {
         }
         if cap == Capability::Pointer {
             let mut sh = self.inner.lock();
-            sh.pointer_inside = false;
+            sh.pointer_on = None;
             if let Some(p) = sh.themed.take() {
                 p.pointer().release();
             }
@@ -255,7 +333,13 @@ impl SeatHandler for State {
 
 impl LayerShellHandler for State {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
-        // Le compositeur retire la surface (ex. écran débranché) : l'UI devra rappeler `setup_dock_window`.
+        let overlay = self.inner.lock().secondary.iter().find(|x| matches!(&x.role, Role::Overlay(l) if l.wl_surface() == layer.wl_surface())).map(|x| x.key);
+        if let Some(key) = overlay {
+            // Overlay fermé par le compositeur : l'hôte détruit ses objets puis appelle `close_surface`.
+            self.emit_to(key, HostEvent::Closed);
+            return;
+        }
+        // Le compositeur retire la surface du dock (ex. écran débranché) : l'UI devra rappeler `setup_dock_window`.
         let mut sh = self.inner.lock();
         if sh.dock.as_ref().is_some_and(|d| d.layer.wl_surface() == layer.wl_surface()) {
             sh.dock = None;
@@ -267,9 +351,9 @@ impl LayerShellHandler for State {
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
+        let (w, h) = configure.new_size;
         let mut sh = self.inner.lock();
         if let Some(d) = sh.dock.as_mut().filter(|d| d.layer.wl_surface() == layer.wl_surface()) {
-            let (w, h) = configure.new_size;
             // (0, 0) = « choisis toi-même » : on garde la taille demandée.
             let size = if w > 0 && h > 0 { (w as i32, h as i32) } else { d.requested };
             d.configured = Some(size);
@@ -278,31 +362,51 @@ impl LayerShellHandler for State {
             if let Some(ev) = ev {
                 self.emit_host(ev);
             }
+        } else if let Some(sec) = sh.secondary.iter_mut().find(|x| matches!(&x.role, Role::Overlay(l) if l.wl_surface() == layer.wl_surface())) {
+            // Overlay ancré aux 4 bords : le compositeur donne la taille de la sortie.
+            let size = if w > 0 && h > 0 { (w as i32, h as i32) } else { sec.requested };
+            sec.configured = Some(size);
+            let (key, ev) = (sec.key, sync_secondary(sec));
+            drop(sh);
+            if let Some(ev) = ev {
+                self.emit_to(key, ev);
+            }
         }
     }
 }
 
 impl PointerHandler for State {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
-        let dock_surface = self.inner.lock().dock.as_ref().map(|d| d.surface.clone());
-        for e in events.iter().filter(|e| Some(&e.surface) == dock_surface.as_ref()) {
+        for e in events {
+            let key = key_of(&e.surface);
+            if !self.inner.lock().is_ours(key) {
+                continue;
+            }
             let (x, y) = (e.position.0 as f32, e.position.1 as f32);
             match &e.kind {
                 PointerEventKind::Enter { .. } => {
                     {
                         let mut sh = self.inner.lock();
-                        sh.pointer_inside = true;
+                        sh.pointer_on = Some(key);
                         sh.apply_cursor(&self.inner.conn); // le compositeur a oublié notre curseur
                     }
-                    self.emit_host(HostEvent::PointerMoved { x, y });
+                    self.emit_to(key, HostEvent::PointerMoved { x, y });
                 }
-                PointerEventKind::Motion { .. } => self.emit_host(HostEvent::PointerMoved { x, y }),
+                PointerEventKind::Motion { .. } => self.emit_to(key, HostEvent::PointerMoved { x, y }),
                 PointerEventKind::Leave { .. } => {
-                    self.inner.lock().pointer_inside = false;
-                    self.emit_host(HostEvent::PointerLeft);
+                    {
+                        let mut sh = self.inner.lock();
+                        if sh.pointer_on == Some(key) {
+                            sh.pointer_on = None;
+                        }
+                    }
+                    self.emit_to(key, HostEvent::PointerLeft);
                 }
-                PointerEventKind::Press { button, .. } | PointerEventKind::Release { button, .. } => {
+                PointerEventKind::Press { button, serial, .. } | PointerEventKind::Release { button, serial, .. } => {
                     let pressed = matches!(e.kind, PointerEventKind::Press { .. });
+                    if pressed {
+                        self.inner.lock().last_press_serial = *serial; // requis par `xdg_popup.grab`
+                    }
                     // Codes evdev (linux/input-event-codes.h).
                     let button = match *button {
                         0x110 => HostButton::Primary,
@@ -312,18 +416,134 @@ impl PointerHandler for State {
                         0x114 => HostButton::Extra2,
                         _ => continue,
                     };
-                    self.emit_host(HostEvent::Button { pressed, button });
+                    self.emit_to(key, HostEvent::Button { pressed, button });
                 }
                 PointerEventKind::Axis { horizontal, vertical, .. } => {
                     // Wayland : valeur positive = vers le bas / la droite ; winit/egui : l'inverse en vertical.
                     let (dx, dy) = (-horizontal.absolute as f32, -vertical.absolute as f32);
                     if dx != 0.0 || dy != 0.0 {
-                        self.emit_host(HostEvent::Scroll { dx, dy });
+                        self.emit_to(key, HostEvent::Scroll { dx, dy });
                     }
                 }
             }
         }
     }
+}
+
+// ── xdg_popup / xdg_toplevel ──────────────────────────────────────────────────────────────────
+
+impl PopupHandler for State {
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup, config: PopupConfigure) {
+        let mut sh = self.inner.lock();
+        if let Some(sec) = sh.secondary.iter_mut().find(|x| x.is_popup(popup)) {
+            sec.configured = Some(if config.width > 0 && config.height > 0 { (config.width, config.height) } else { sec.requested });
+            let (key, ev) = (sec.key, sync_secondary(sec));
+            drop(sh);
+            if let Some(ev) = ev {
+                self.emit_to(key, ev);
+            }
+        }
+    }
+
+    /// `popup_done` : grab perdu (clic extérieur, `Échap`…) ou popup rejeté par le compositeur.
+    fn done(&mut self, _: &Connection, _: &QueueHandle<Self>, popup: &Popup) {
+        let key = self.inner.lock().secondary.iter().find(|x| x.is_popup(popup)).map(|x| x.key);
+        if let Some(key) = key {
+            self.emit_to(key, HostEvent::Closed);
+        }
+    }
+}
+
+impl WindowHandler for State {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
+        let key = self.inner.lock().secondary.iter().find(|x| matches!(&x.role, Role::Toplevel(w) if w.wl_surface() == window.wl_surface())).map(|x| x.key);
+        if let Some(key) = key {
+            self.emit_to(key, HostEvent::Closed);
+        }
+    }
+
+    fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window, configure: WindowConfigure, _: u32) {
+        let mut sh = self.inner.lock();
+        if let Some(sec) = sh.secondary.iter_mut().find(|x| matches!(&x.role, Role::Toplevel(w) if w.wl_surface() == window.wl_surface())) {
+            // `None` : « choisis toi-même » → taille demandée à l'ouverture (puis dernière taille connue).
+            let fallback = sec.configured.unwrap_or(sec.requested);
+            let (w, h) = configure.new_size;
+            sec.configured = Some((w.map_or(fallback.0, |v| v.get() as i32), h.map_or(fallback.1, |v| v.get() as i32)));
+            let (key, ev) = (sec.key, sync_secondary(sec));
+            drop(sh);
+            if let Some(ev) = ev {
+                self.emit_to(key, ev);
+            }
+        }
+    }
+}
+
+// ── glisser-déposer entrant (`wl_data_device`, `text/uri-list`) ──────────────────────────────
+
+impl DataDeviceHandler for State {
+    fn enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, x: f64, y: f64, surface: &wl_surface::WlSurface) {
+        let key = key_of(surface);
+        if !self.inner.lock().is_ours(key) {
+            return;
+        }
+        let Some(offer) = self.data_device.as_ref().and_then(|d| d.data().drag_offer()) else { return };
+        if !offer.with_mime_types(|m| m.iter().any(|t| t == dnd::URI_LIST)) {
+            offer.accept_mime_type(offer.serial, None); // type non pris en charge : curseur « interdit »
+            return;
+        }
+        offer.set_actions(DndAction::Copy, DndAction::Copy);
+        offer.accept_mime_type(offer.serial, Some(dnd::URI_LIST.to_string()));
+        self.dnd = Some(Dnd { key, offer });
+        self.emit_to(key, HostEvent::DragHover { x: x as f32, y: y as f32 });
+    }
+
+    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, x: f64, y: f64) {
+        if let Some(d) = &self.dnd {
+            let key = d.key;
+            self.emit_to(key, HostEvent::DragHover { x: x as f32, y: y as f32 });
+        }
+    }
+
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        // Après un dépôt (`drop_performed` a déjà pris la session), `leave` ne doit rien signaler.
+        if let Some(d) = self.dnd.take() {
+            self.emit_to(d.key, HostEvent::DragLeft);
+        }
+    }
+
+    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+
+    fn drop_performed(&mut self, conn: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        let Some(d) = self.dnd.take() else { return };
+        // Offre « fraîche » : porte la dernière position.
+        let offer = self.data_device.as_ref().and_then(|dd| dd.data().drag_offer()).unwrap_or(d.offer);
+        let (x, y) = (offer.x as f32, offer.y as f32);
+        let Ok(mut pipe) = offer.receive(dnd::URI_LIST.to_string()) else {
+            offer.destroy();
+            return;
+        };
+        let _ = conn.flush(); // la requête `receive` doit partir pour que la source écrive dans le tube
+        let (sink, conn) = (self.inner.lock().sink_of(d.key), conn.clone());
+        // Lecture bloquante hors du thread d'événements (la source écrit quand elle veut).
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            offer.finish();
+            offer.destroy();
+            let _ = conn.flush();
+            let paths = dnd::parse_uri_list(&buf);
+            if let (Some(sink), false) = (sink, paths.is_empty())
+                && sink.tx.send(HostEvent::Drop { x, y, paths }).is_ok()
+            {
+                (sink.wake)();
+            }
+        });
+    }
+}
+
+impl DataOfferHandler for State {
+    fn source_actions(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
+    fn selected_action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &mut DragOffer, _: DndAction) {}
 }
 
 impl ShmHandler for State {
@@ -415,15 +635,20 @@ impl Dispatch<WpFractionalScaleV1, Marker> for State {
     fn event(state: &mut Self, proxy: &WpFractionalScaleV1, event: wp_fractional_scale_v1::Event, _: &Marker, _: &Connection, _: &QueueHandle<Self>) {
         let wp_fractional_scale_v1::Event::PreferredScale { scale } = event else { return };
         // `scale` est en 120ᵉ : 180 = 1.5. Le compositeur l'annonce avant ou après la 1re `configure`.
-        let mut sh = state.inner.lock();
-        let ev = sh.dock.as_mut().filter(|d| d.frac_obj.as_ref() == Some(proxy)).and_then(|d| {
-            d.fractional = true;
-            d.scale = (scale as f32 / 120.0).max(1.0);
-            sync_dock(d)
-        });
-        drop(sh);
-        if let Some(ev) = ev {
-            state.emit_host(ev);
+        let target = {
+            let sh = state.inner.lock();
+            sh.dock
+                .as_ref()
+                .filter(|d| d.frac_obj.as_ref() == Some(proxy))
+                .map(|d| d.surface.clone())
+                .or_else(|| sh.secondary.iter().find(|x| x.frac_obj.as_ref() == Some(proxy)).map(|x| x.surface.clone()))
+        };
+        if let Some(surface) = target {
+            state.with_surface_scale(&surface, |cur, fractional| {
+                *fractional = true;
+                *cur = (scale as f32 / 120.0).max(1.0);
+                true
+            });
         }
     }
 }
@@ -439,18 +664,91 @@ impl Dispatch<WpViewport, Marker> for State {
     fn event(_: &mut Self, _: &WpViewport, _: <WpViewport as Proxy>::Event, _: &Marker, _: &Connection, _: &QueueHandle<Self>) {}
 }
 
-// ── wl_keyboard (modificateurs uniquement) ───────────────────────────────────────────────────
+// ── wl_keyboard ───────────────────────────────────────────────────────────────────────────────
+// sctk ne traduit le clavier qu'avec `xkbcommon` (désactivé dans nos pins) : on relaie les événements bruts
+// (keymap, code evdev, masques de modificateurs) ; c'est l'hôte de rendu qui fait la traduction xkb → egui.
 
 impl Dispatch<wl_keyboard::WlKeyboard, Marker> for State {
     fn event(state: &mut Self, _: &wl_keyboard::WlKeyboard, event: wl_keyboard::Event, _: &Marker, _: &Connection, _: &QueueHandle<Self>) {
         use wl_keyboard::Event as E;
-        let on_dock = |state: &State, surface: &wl_surface::WlSurface| state.inner.lock().dock.as_ref().is_some_and(|d| &d.surface == surface);
         match event {
-            // Le compositeur n'envoie `modifiers` qu'au client qui a le focus clavier ; `leave` remet tout à zéro
-            // (une touche relâchée hors focus ne serait jamais signalée).
-            E::Leave { surface, .. } if on_dock(state, &surface) => state.set_modifiers(HostModifiers::default()),
-            E::Modifiers { mods_depressed, mods_latched, .. } => state.set_modifiers(HostModifiers::from_xkb(mods_depressed, mods_latched)),
-            _ => {} // `keymap` : le descripteur reçu est fermé à sa destruction ; `key`, `enter`, `repeat_info` inutilisés
+            E::Keymap { fd, size, .. } => {
+                let mut buf = Vec::with_capacity(size as usize);
+                if std::fs::File::from(fd).take(size as u64).read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                    let text: std::sync::Arc<[u8]> = buf.into();
+                    let (focus, generation) = {
+                        let mut sh = state.inner.lock();
+                        let generation = sh.keymap.as_ref().map_or(1, |(g, _)| g + 1);
+                        sh.keymap = Some((generation, text.clone()));
+                        (sh.kb_focus, generation)
+                    };
+                    // Un keymap peut changer pendant le focus (disposition, clavier virtuel) : la surface focalisée
+                    // doit le recevoir tout de suite, pas seulement à son prochain `enter`.
+                    if let Some(f) = focus {
+                        state.emit_to(f, HostEvent::KeyboardKeymap { generation, text });
+                    }
+                }
+            }
+            E::Enter { surface, .. } => {
+                let key = key_of(&surface);
+                let (ours, keymap, repeat) = {
+                    let mut sh = state.inner.lock();
+                    let ours = sh.is_ours(key);
+                    if ours {
+                        sh.kb_focus = Some(key);
+                    }
+                    (ours, sh.keymap.clone(), sh.repeat)
+                };
+                if ours {
+                    if let Some((generation, text)) = keymap {
+                        state.emit_to(key, HostEvent::KeyboardKeymap { generation, text });
+                    }
+                    if let Some((rate, delay)) = repeat {
+                        state.emit_to(key, HostEvent::KeyboardRepeat { rate, delay });
+                    }
+                }
+            }
+            // `leave` remet tout à zéro (une touche relâchée hors focus ne serait jamais signalée).
+            E::Leave { surface, .. } => {
+                let key = key_of(&surface);
+                let was_focus = {
+                    let mut sh = state.inner.lock();
+                    let was = sh.kb_focus == Some(key);
+                    if was {
+                        sh.kb_focus = None;
+                    }
+                    was
+                };
+                if was_focus {
+                    state.emit_to(key, HostEvent::KeyboardLeft);
+                    state.set_modifiers_for(key, HostModifiers::default());
+                }
+            }
+            E::Key { key: keycode, state: ks, .. } => {
+                let focus = state.inner.lock().kb_focus;
+                if let Some(f) = focus {
+                    let pressed = matches!(ks, smithay_client_toolkit::reexports::client::WEnum::Value(wl_keyboard::KeyState::Pressed));
+                    state.emit_to(f, HostEvent::Key { keycode, pressed });
+                }
+            }
+            E::Modifiers { mods_depressed, mods_latched, mods_locked, group, .. } => {
+                let focus = state.inner.lock().kb_focus;
+                if let Some(f) = focus {
+                    state.emit_to(f, HostEvent::KeyboardModifiers { depressed: mods_depressed, latched: mods_latched, locked: mods_locked, group });
+                    state.set_modifiers_for(f, HostModifiers::from_xkb(mods_depressed, mods_latched));
+                }
+            }
+            E::RepeatInfo { rate, delay } => {
+                let focus = {
+                    let mut sh = state.inner.lock();
+                    sh.repeat = Some((rate, delay));
+                    sh.kb_focus
+                };
+                if let Some(f) = focus {
+                    state.emit_to(f, HostEvent::KeyboardRepeat { rate, delay });
+                }
+            }
+            _ => {}
         }
     }
 }

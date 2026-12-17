@@ -9,7 +9,9 @@
 //! * pas de miniatures (`window_thumbnail` garde son défaut `Ok(None)`) ni de sonde du pointeur global.
 
 mod compat;
+mod dnd;
 mod layout;
+mod secondary;
 mod shared;
 mod state;
 
@@ -19,9 +21,11 @@ use compat::{EventSender, Result, err_connection, err_no_window, err_protocol, e
 use dockcraft_core::{DockPosition, PxRect, WindowId};
 use layout::Edge;
 pub use layout::buffer_size;
+pub use secondary::{PopupSpec, ToplevelSpec, close_surface, open_overlay, open_popup, open_toplevel, set_surface_cursor};
 use shared::{Dock, HostSink, Inner, Shared, Stream};
 pub use shared::{HostButton, HostCursor, HostEvent, HostKeyboard, HostModifiers};
 use smithay_client_toolkit::compositor::{CompositorState, Region};
+use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
 use smithay_client_toolkit::output::OutputState;
 use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
@@ -34,6 +38,7 @@ use smithay_client_toolkit::seat::SeatState;
 pub use smithay_client_toolkit::seat::pointer::CursorIcon;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell};
+use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shm::Shm;
 use state::{Marker, State};
 use std::ffi::c_void;
@@ -54,7 +59,7 @@ pub fn set_host_keyboard(mode: HostKeyboard) -> Result<()> {
     Ok(())
 }
 
-fn keyboard_interactivity(mode: HostKeyboard) -> KeyboardInteractivity {
+pub(super) fn keyboard_interactivity(mode: HostKeyboard) -> KeyboardInteractivity {
     match mode {
         HostKeyboard::None => KeyboardInteractivity::None,
         HostKeyboard::OnDemand => KeyboardInteractivity::OnDemand,
@@ -67,14 +72,15 @@ fn keyboard_interactivity(mode: HostKeyboard) -> KeyboardInteractivity {
 /// sinon le thème `wl_cursor` (XCURSOR_THEME / XCURSOR_SIZE).
 pub fn set_host_cursor(cursor: HostCursor) {
     let Some(inner) = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade() else { return };
-    let mut g = inner.lock();
-    if g.cursor == cursor {
-        return;
+    let key = inner.lock().dock_key();
+    if let Some(key) = key {
+        set_surface_cursor(key, cursor);
     }
-    g.cursor = cursor;
-    g.apply_cursor(&inner.conn);
-    drop(g);
-    let _ = inner.conn.flush();
+}
+
+/// Instance courante (`None` avant `connect`), pour les fonctions libres du module.
+pub(crate) fn current_inner() -> Option<Arc<Inner>> {
+    CURRENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
 }
 
 /// Abonne l'hôte de rendu aux événements de la surface du dock (configuration, pointeur).
@@ -234,12 +240,13 @@ fn init(index: Arc<DesktopIndex>, loop_handle: LoopHandle<'static, State>) -> Re
         qh: qh.clone(),
         compositor,
         layer_shell,
+        xdg_shell: XdgShell::bind(&globals, &qh).ok(),
         frac_manager: globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, Marker).ok(),
         viewporter: globals.bind::<WpViewporter, _, _>(&qh, 1..=1, Marker).ok(),
         index,
         shared: Mutex::new(Shared { has_toplevel_manager: manager.is_some(), alive: true, ..Default::default() }),
     });
-    let state = State {
+    let mut state = State {
         inner,
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -250,11 +257,17 @@ fn init(index: Arc<DesktopIndex>, loop_handle: LoopHandle<'static, State>) -> Re
         screen_dirty: false,
         keyboard: None,
         mods: HostModifiers::default(),
+        data_manager: DataDeviceManagerState::bind(&globals, &qh).ok(),
+        data_device: None,
+        dnd: None,
         shm: Shm::bind(&globals, &qh).map_err(|e| err_protocol(format!("wl_shm: {e}")))?,
     };
     // sctk n'appelle `SeatHandler::new_seat` que pour les seats apparus APRÈS le démarrage : ceux déjà
     // présents sont liés dans `SeatState::new`. On retient donc le premier explicitement (requis par `activate`).
     if let Some(seat) = state.seats.seats().next() {
+        if let Some(m) = &state.data_manager {
+            state.data_device = Some(m.get_data_device(&qh, &seat)); // glisser-déposer : un `wl_data_device` par seat
+        }
         state.inner.lock().seat = Some(seat);
     }
     Ok((state, queue, conn))
@@ -375,6 +388,9 @@ impl DesktopBackend for WaylandBackend {
         Ok(())
     }
 
+    /// `region` : rectangles en pixels **physiques, locaux à la surface** (origine = coin haut-gauche du dock), comme pour
+    /// `XShape` sous X11. Ils sont divisés par l'échelle effective de la surface (éventuellement fractionnaire) pour
+    /// obtenir les coordonnées logiques de `wl_region.add`.
     fn set_input_region(&self, window: NativeWindowId, region: Option<&[PxRect]>) -> Result<()> {
         let mut g = self.inner.lock();
         let dock = dock_mut(&mut g, window)?;
