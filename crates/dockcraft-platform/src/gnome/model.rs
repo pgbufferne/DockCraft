@@ -62,18 +62,11 @@ fn frame_to_px([x, y, w, h]: [i32; 4], scale: f64) -> PxRect {
 /// Même règle que le backend X11 : on masque nos propres fenêtres, sauf celle des préférences.
 fn is_own_window_to_hide(w: &WindowInfo, own_pid: u32) -> bool {
     w.pid == Some(own_pid)
-        && !(w.wm_instance.as_deref() == Some("dockcraft-prefs")
-            || w.wm_class.as_deref() == Some("dockcraft-prefs")
-            || w.title.contains("Réglages du Dock")
-            || w.title.contains("Dock Settings"))
+        && !(w.wm_instance.as_deref() == Some("dockcraft-prefs") || w.wm_class.as_deref() == Some("dockcraft-prefs") || w.title.contains("Réglages du Dock") || w.title.contains("Dock Settings"))
 }
 
 /// Construit l'instantané à partir du JSON de `ListWindows()`. `resolve` complète un `app_id` absent.
-pub(super) fn snapshot_from_json(
-    json: &str,
-    own_pid: u32,
-    resolve: impl Fn(&WindowInfo) -> Option<String>,
-) -> serde_json::Result<DesktopSnapshot> {
+pub(super) fn snapshot_from_json(json: &str, own_pid: u32, resolve: impl Fn(&WindowInfo) -> Option<String>) -> serde_json::Result<DesktopSnapshot> {
     let entries: Vec<BridgeWindow> = serde_json::from_str(json)?;
     let mut snapshot = DesktopSnapshot::default();
     for entry in entries {

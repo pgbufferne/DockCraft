@@ -13,10 +13,7 @@ use zbus::Message;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{DynamicType, OwnedValue};
 
-use crate::backend::{
-    BackendError, BackendEvent, Capabilities, DesktopBackend, DesktopSnapshot, IconImage, NativeWindowId, Result, ScreenInfo,
-    StrutReservation, WakeFn,
-};
+use crate::backend::{BackendError, BackendEvent, Capabilities, DesktopBackend, DesktopSnapshot, IconImage, NativeWindowId, Result, ScreenInfo, StrutReservation, WakeFn};
 use crate::desktop_entry::{DesktopIndex, WindowHints};
 use model::{SentState, geometry_from_json, snapshot_from_json};
 
@@ -49,9 +46,7 @@ fn has_owner(connection: &Connection) -> Result<bool> {
 
 /// Refuse toute autre version : la charge utile de `ActiveGeometryChanged` diffère entre les API 1 et 2.
 fn check_version(connection: &Connection) -> Result<()> {
-    let reply = connection
-        .call_method(Some(BUS_NAME), OBJECT_PATH, Some("org.freedesktop.DBus.Properties"), "Get", &(INTERFACE, "ApiVersion"))
-        .map_err(dbus_error)?;
+    let reply = connection.call_method(Some(BUS_NAME), OBJECT_PATH, Some("org.freedesktop.DBus.Properties"), "Get", &(INTERFACE, "ApiVersion")).map_err(dbus_error)?;
     let body = reply.body();
     let value: OwnedValue = body.deserialize().map_err(dbus_error)?;
     match u32::try_from(value).map_err(dbus_error)? {
@@ -77,7 +72,7 @@ fn decode_signal(message: &Message) -> Option<Signal> {
         (INTERFACE, "ActiveGeometryChanged") => body.deserialize::<String>().ok().map(Signal::ActiveGeometry),
         (DBUS_NAME, "NameOwnerChanged") => {
             let (name, _old, new): (String, String, String) = body.deserialize().ok()?;
-            (name == BUS_NAME).then(|| Signal::Owner { present: !new.is_empty() })
+            (name == BUS_NAME).then_some(Signal::Owner { present: !new.is_empty() })
         }
         _ => None,
     }
@@ -102,12 +97,7 @@ impl Bridge {
     }
 
     fn resolve_app_id(&self, w: &WindowInfo) -> Option<String> {
-        let hints = WindowHints {
-            wm_class: w.wm_class.as_deref(),
-            wm_instance: w.wm_instance.as_deref(),
-            gtk_application_id: w.gtk_app_id.as_deref(),
-            pid: w.pid,
-        };
+        let hints = WindowHints { wm_class: w.wm_class.as_deref(), wm_instance: w.wm_instance.as_deref(), gtk_application_id: w.gtk_app_id.as_deref(), pid: w.pid };
         self.index.resolve(&hints).map(|entry| entry.id.clone())
     }
 
@@ -274,11 +264,12 @@ impl DesktopBackend for GnomeBackend {
         for rule in MATCH_RULES {
             signals.call_method(Some(DBUS_NAME), DBUS_PATH, Some(DBUS_NAME), "AddMatch", &(rule,)).map_err(dbus_error)?;
         }
-        if let Some(docking) = self.docking.as_deref() {
-            if let Err(e) = forward_screen_changes(docking, tx.clone(), wake.clone()) {
-                tracing::warn!("changements d'écran non suivis : {e}");
-            }
+        if let Some(docking) = self.docking.as_deref()
+            && let Err(e) = forward_screen_changes(docking, tx.clone(), wake.clone())
+        {
+            tracing::warn!("changements d'écran non suivis : {e}");
         }
+
         let bridge = self.bridge.clone();
         std::thread::Builder::new().name("dockcraft-gnome".into()).spawn(move || bridge.run(messages, tx, wake))?;
         Ok(())
