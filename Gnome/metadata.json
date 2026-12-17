@@ -1,0 +1,7 @@
+{
+  "uuid": "dockcraft-bridge@dockcraft.local",
+  "name": "DockCraft Bridge",
+  "description": "Expose à DockCraft la liste des fenêtres (Wayland et X11), leur activation, minimisation et fermeture, via D-Bus (org.dockcraft.Shell1).",
+  "shell-version": ["46", "47", "48"],
+  "version": 1
+}

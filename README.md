@@ -90,6 +90,8 @@ The backend is chosen at startup: `--backend auto|x11|wayland` (or `DOCKCRAFT_BA
 
 On Wayland the dock is a `wlr-layer-shell` surface drawn by `dockcraft-layer-host` (egui + wgpu, no winit). Compositors that lack one of the two protocols (GNOME, and KDE Plasma for the window list) are not covered. First-integration limits: the context menu, the built-in launcher, folder stacks and window previews are not available yet, and the preferences open in a separate window (`dockcraft --prefs`, which needs XWayland). Packaging notes: [`docs/PACKAGING-WAYLAND.md`](docs/PACKAGING-WAYLAND.md).
 
+**GNOME.** The GNOME Shell extension `dockcraft-bridge@dockcraft.local` exists in [`extensions/gnome-shell/`](extensions/gnome-shell/): it exposes the window list and window actions over D-Bus. The Rust client is **not implemented yet**; it is specified in [`docs/GNOME-BRIDGE.md`](docs/GNOME-BRIDGE.md). Until then, on GNOME the dock runs through X11 / XWayland.
+
 ### Configuration
 
 DockCraft is configured via `config.toml` (hot-reloaded on save):
@@ -215,6 +217,8 @@ cargo run --release --features wayland
 Le backend est choisi au démarrage : `--backend auto|x11|wayland` (ou `DOCKCRAFT_BACKEND`) s'il est précisé ; sinon Wayland uniquement si le compositeur annonce `zwlr_layer_shell_v1` **et** `zwlr_foreign_toplevel_management_v1` ; sinon X11 (il faut alors `DISPLAY`, donc XWayland). Un `wayland` imposé ne bascule jamais silencieusement sur X11.
 
 Sous Wayland, le dock est une surface `wlr-layer-shell` dessinée par `dockcraft-layer-host` (egui + wgpu, sans winit). Les compositeurs qui n'offrent pas l'un des deux protocoles (GNOME, et KDE Plasma pour la liste des fenêtres) ne sont pas couverts. Limites de cette première intégration : le menu contextuel, le lanceur intégré, les piles de dossiers et l'aperçu des fenêtres ne sont pas encore disponibles, et les réglages s'ouvrent dans une fenêtre séparée (`dockcraft --prefs`, qui demande XWayland). Notes de paquetage : [`docs/PACKAGING-WAYLAND.md`](docs/PACKAGING-WAYLAND.md).
+
+**GNOME.** L'extension GNOME Shell `dockcraft-bridge@dockcraft.local` existe dans [`extensions/gnome-shell/`](extensions/gnome-shell/) : elle expose la liste des fenêtres et leurs actions sur D-Bus. Le client Rust n'est **pas encore implémenté** ; il est spécifié dans [`docs/GNOME-BRIDGE.md`](docs/GNOME-BRIDGE.md). D'ici là, sous GNOME, le dock passe par X11 / XWayland.
 
 ### Configuration
 

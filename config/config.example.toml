@@ -2,49 +2,67 @@
 # Tous les champs sont optionnels (valeurs par défaut ci-dessous) et le fichier est rechargé à chaud :
 # enregistre-le dans ton éditeur, le Dock se met à jour sans redémarrer. Les réglages faits dans le menu
 # ou dans la fenêtre « Réglages du Dock » (dockcraft --prefs) y sont réécrits automatiquement.
-# Une valeur hors plage est ramenée dans la plage ; un fichier invalide est ignoré (la config courante est conservée).
+#
+# Règles de lecture :
+#  - une valeur numérique hors plage (ou non finie) est ramenée dans la plage indiquée ;
+#  - une clé inconnue est ignorée sans message : une faute de frappe dans un nom de clé n'a donc aucun effet ;
+#  - une valeur texte inconnue pour un choix (theme, position, hide_mode, display…) rend le fichier invalide
+#    (seule exception : hover_window_preview, qui retombe sur "off") ; les noms s'écrivent en minuscules ;
+#  - un fichier invalide est ignoré : la configuration courante est conservée et l'erreur est signalée.
+#
+# Le choix du backend de fenêtres (X11 ou Wayland) n'est pas dans ce fichier : option --backend auto|x11|wayland
+# ou variable DOCKCRAFT_BACKEND. Le moteur de rendu, lui, se règle ci-dessous dans [render].
 
 # Applications épinglées (identifiants .desktop), dans l'ordre. Les absentes du système sont ignorées.
+# Valeurs de repli si la clé manque ; au tout premier lancement, le Dock choisit lui-même les applications
+# par défaut du système.
 pinned = ["nemo.desktop", "firefox.desktop", "org.gnome.Terminal.desktop"]
 
 [render]
 backend = "glow"                 # glow (OpenGL, défaut) | wgpu (secours) — pris en compte au prochain démarrage
                                  # Si glow échoue au démarrage, le Dock bascule seul sur wgpu et l'enregistre ici.
+                                 # `dockcraft --renderer glow|wgpu` l'emporte pour un seul lancement.
 
 [dock]
 # ── Apparence ──
-icon_size = 48.0                 # 24 – 96 (points)
+icon_size = 48.0                 # 24 – 96 (points logiques)
 magnification_enabled = true
 magnification_scale = 1.6        # 1.0 – 2.5
-theme = "auto"                   # auto | light | dark
+theme = "auto"                   # auto | light | dark   ("system" est accepté comme synonyme de auto)
 opacity = 0.85                   # 0.2 – 1.0 (translucidité du socle)
 show_active_dots = true
 show_badges = true
 
 # ── Position & comportement ──
 position = "bottom"              # top | bottom | left | right
-monitor_index = 0                # 0 = écran principal ; puis de gauche à droite
+monitor_index = 0                # 0 = écran principal ; puis les autres écrans
 hide_mode = "always_visible"     # always_visible | auto_hide | intelligent_dodge
 reveal_delay_ms = 150            # 0 – 2000 : contact du bord avant réapparition
 language = "auto"                # auto | fr | en   (auto : langue du système, anglais par défaut)
 
 # ── Fenêtres & zones ──
 active_click_action = "none"     # none | minimize_active | minimize_all : clic sur l'icône d'une app déjà active
-show_recent_apps = true          # zone 2 : 3 apps ouvertes non épinglées au maximum
+show_recent_apps = true          # zone 2 : affiche jusqu'à 3 applications récemment fermées (non épinglées) ;
+                                 # les applications ouvertes non épinglées y figurent toujours
 minimize_to_app_icon = false     # true : pas de fenêtre réduite en zone 3
 hover_window_preview = "off"     # off | list | thumbnails : étiquette seule, liste des fenêtres, ou miniatures
+                                 # (true / false, ancien format, sont lus comme list / off)
 strict_zones = true              # false : récentes fondues avec les épinglées
 
 # ── Réglages fins (fichier uniquement) ──
-spacing = 6.0
-margin = 6.0
-padding = 8.0
-corner_radius = 18.0
-magnification_sigma = 1.5
+spacing = 6.0                    # 0 – 40
+margin = 6.0                     # 0 – 80
+padding = 8.0                    # 0 – 40
+corner_radius = 18.0             # 0 – 60
+magnification_sigma = 1.5        # 0.5 – 6.0 (largeur de la gaussienne, en pas d'icône)
 show_labels = true
 launcher_command = ""            # vide = lanceur intégré ; sinon ex. "rofi -show drun"
 
+# Piles de dossiers. Sans aucune section [[stacks]], le Dock utilise la pile par défaut ci-dessous ;
+# pour n'en avoir aucune, écris `stacks = []` (avant toute section [render] / [dock], avec `pinned`).
 [[stacks]]
-path = "$DOWNLOADS"                # ~, ~/dossier, ou $DOWNLOADS / $DOCUMENTS / $DESKTOP (dossiers du système, quelle que soit la langue)
-display = "fan"                  # fan | grid | list
+path = "$DOWNLOADS"                # obligatoire. ~, ~/dossier, ou $DOWNLOADS / $DOCUMENTS / $DESKTOP (dossiers du système,
+                                 # quelle que soit la langue ; casse indifférente ; sous-chemin permis : $DOCUMENTS/Projets).
+                                 # Un dossier système absent de la machine donne le dossier personnel.
+display = "fan"                  # fan | grid | list (défaut : fan)
 # label = "Téléchargements"      # facultatif : nom affiché (sinon le nom du dossier)

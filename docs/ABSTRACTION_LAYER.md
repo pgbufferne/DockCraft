@@ -93,6 +93,12 @@ pub trait DesktopBackend: Send + Sync {
 - `window_thumbnail` is best-effort: it returns `Ok(None)` rather than an error when the window disappeared between the snapshot and the call. The UI caches the last good thumbnail and shows a placeholder if the call fails twice in a row.
 - Methods are cheap and may be called from any thread (`Send + Sync`); the UI calls them from its main thread and from the icon/thumbnail worker (`window_icon`, `window_thumbnail`).
 
+### Linux / GNOME (Mutter)
+
+GNOME implements neither `zwlr_layer_shell_v1` nor `zwlr_foreign_toplevel_management_v1`, so on a GNOME session `BackendChoice::Auto` falls back to X11 / XWayland (see the selection rule above) and `WaylandBackend` cannot list windows there.
+
+The GNOME Shell extension `dockcraft-bridge@dockcraft.local` exists in `extensions/gnome-shell/`: it republishes the window list and the window actions (activate, minimize, close) on the session bus (`org.dockcraft.Shell1`). **No Rust client exists yet** in `dockcraft-platform`; the client is specified in [`GNOME-BRIDGE.md`](GNOME-BRIDGE.md), which maps the bridge exactly onto `DesktopBackend`, `DesktopSnapshot`, `BackendEvent` and `dockcraft_core::WindowInfo`. The bridge gives window information and actions only (no docking, struts, icons or thumbnails): a future GNOME backend would report `window_list` / `minimize` accordingly and keep the other capabilities honest.
+
 ---
 
 ## 2. Application catalog — `AppIndex` / `AppEntry`
