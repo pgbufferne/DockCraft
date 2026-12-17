@@ -36,6 +36,8 @@ pub enum BackendChoice {
     Auto,
     X11,
     Wayland,
+    /// Pont GNOME Shell (`org.dockcraft.Shell1`) ; le placement du Dock passe par XWayland.
+    Gnome,
 }
 
 impl BackendChoice {
@@ -47,6 +49,7 @@ impl BackendChoice {
             Self::Auto => "auto",
             Self::X11 => "x11",
             Self::Wayland => "wayland",
+            Self::Gnome => "gnome",
         }
     }
 
@@ -74,7 +77,8 @@ impl std::str::FromStr for BackendChoice {
             "auto" => Ok(Self::Auto),
             "x11" => Ok(Self::X11),
             "wayland" => Ok(Self::Wayland),
-            other => Err(format!("« {other} » n'est pas un backend connu (auto, x11, wayland)")),
+            "gnome" => Ok(Self::Gnome),
+            other => Err(format!("« {other} » n'est pas un backend connu (auto, x11, wayland, gnome)")),
         }
     }
 }
@@ -169,7 +173,7 @@ pub fn create_backend(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::
 }
 
 /// Règle de sélection, dans l'ordre :
-/// 1. choix explicite : `--backend x11|wayland`, sinon `DOCKCRAFT_BACKEND=x11|wayland` (jamais de repli silencieux) ;
+/// 1. choix explicite : `--backend x11|wayland|gnome`, sinon `DOCKCRAFT_BACKEND=x11|wayland|gnome` (jamais de repli silencieux) ;
 /// 2. sinon Wayland, seulement si le compositeur annonce `zwlr_layer_shell_v1` **et** `zwlr_foreign_toplevel_management_v1` ;
 /// 3. sinon le pont GNOME, si `WAYLAND_DISPLAY` est défini et que `org.dockcraft.Shell1` répond en API 2 ;
 /// 4. sinon X11 (XWayland compris) ; sans `DISPLAY`, c'est une erreur explicite.
@@ -179,6 +183,7 @@ pub fn create_backend(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::
 pub fn create_backend_with(index: std::sync::Arc<DesktopIndex>, choice: BackendChoice) -> Result<std::sync::Arc<dyn DesktopBackend>> {
     match BackendChoice::resolve(choice)? {
         BackendChoice::X11 => connect_x11(index),
+        BackendChoice::Gnome => connect_gnome(index),
         BackendChoice::Wayland => {
             let backend = connect_wayland(index)?;
             let caps = backend.capabilities();
@@ -229,6 +234,7 @@ mod tests {
     fn backend_names_are_parsed() {
         assert_eq!("x11".parse(), Ok(BackendChoice::X11));
         assert_eq!(" Wayland ".parse(), Ok(BackendChoice::Wayland));
+        assert_eq!("gnome".parse(), Ok(BackendChoice::Gnome));
         assert_eq!("AUTO".parse(), Ok(BackendChoice::Auto));
         assert!("mir".parse::<BackendChoice>().is_err());
     }
@@ -237,6 +243,7 @@ mod tests {
     fn explicit_cli_choice_beats_the_environment() {
         assert_eq!(BackendChoice::resolve_with(BackendChoice::X11, Some("wayland")).unwrap(), BackendChoice::X11);
         assert_eq!(BackendChoice::resolve_with(BackendChoice::Auto, Some("wayland")).unwrap(), BackendChoice::Wayland);
+        assert_eq!(BackendChoice::resolve_with(BackendChoice::Auto, Some("gnome")).unwrap(), BackendChoice::Gnome);
         assert_eq!(BackendChoice::resolve_with(BackendChoice::Auto, Some("  ")).unwrap(), BackendChoice::Auto);
         assert_eq!(BackendChoice::resolve_with(BackendChoice::Auto, None).unwrap(), BackendChoice::Auto);
         assert!(BackendChoice::resolve_with(BackendChoice::Auto, Some("mir")).is_err(), "valeur inconnue : erreur, pas de repli silencieux");

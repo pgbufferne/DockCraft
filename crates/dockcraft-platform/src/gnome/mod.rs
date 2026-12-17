@@ -8,7 +8,7 @@ mod model;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use dockcraft_core::{DockPosition, PxRect, WindowId, WindowInfo};
+use dockcraft_core::{AppCatalog, DockPosition, PxRect, WindowId, WindowInfo};
 use zbus::Message;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{DynamicType, OwnedValue};
@@ -287,8 +287,12 @@ impl DesktopBackend for GnomeBackend {
         self.window_action("Close", id)
     }
 
-    fn window_icon(&self, _id: WindowId, _min_size: u32) -> Result<Option<IconImage>> {
-        Ok(None)
+    fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>> {
+        let app_id = self.bridge.last().as_ref().and_then(|s| s.windows.iter().find(|w| w.id == id)).and_then(|w| w.app_id.clone());
+        Ok(app_id.and_then(|app_id| {
+            let name = self.bridge.index.icon_name(&app_id)?;
+            crate::icons::resolve_icon(&name, min_size, &crate::icons::detect_icon_theme())
+        }))
     }
 }
 
