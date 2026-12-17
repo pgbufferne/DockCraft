@@ -4,12 +4,15 @@
 //! |---------------------------|-------------|-------------|
 //! | Linux X11 (Xorg/Muffin)   | [`x11`]     | **complet** |
 //! | Linux Wayland (wlroots-like) | `wayland` | fenêtres (foreign-toplevel) + dock (layer-shell, via `dockcraft-layer-host`) |
+//! | Linux Wayland (GNOME)     | `gnome`     | fenêtres via l'extension D-Bus `org.dockcraft.Shell1` |
 //! | Windows 10/11             | `win32`     | fenêtres, AppBar, icônes, catalogue `.lnk` (phase 3, à tester) |
 
 pub mod autostart;
 pub mod backend;
 #[cfg(unix)]
 pub mod desktop_entry;
+#[cfg(all(target_os = "linux", feature = "gnome"))]
+pub mod gnome;
 #[cfg(unix)]
 pub mod icons;
 #[cfg(unix)]
@@ -132,6 +135,18 @@ fn connect_wayland(_: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn
     Err(BackendError::Connection("backend Wayland non compilé (fonctionnalité `wayland` de dockcraft-platform)".into()))
 }
 
+#[cfg(all(target_os = "linux", feature = "gnome"))]
+fn connect_gnome(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
+    let backend = gnome::GnomeBackend::connect(index.clone())?;
+    let docking = connect_x11(index).inspect_err(|e| tracing::warn!("pont GNOME sans XWayland, placement impossible : {e}")).ok();
+    Ok(std::sync::Arc::new(backend.with_docking(docking)))
+}
+
+#[cfg(all(unix, not(all(target_os = "linux", feature = "gnome"))))]
+fn connect_gnome(_: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
+    Err(BackendError::Connection("backend GNOME non compilé (fonctionnalité `gnome` de dockcraft-platform)".into()))
+}
+
 #[cfg(all(target_os = "linux", feature = "x11"))]
 fn connect_x11(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
     if !env_is_set("DISPLAY") {
@@ -156,7 +171,8 @@ pub fn create_backend(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::
 /// Règle de sélection, dans l'ordre :
 /// 1. choix explicite : `--backend x11|wayland`, sinon `DOCKCRAFT_BACKEND=x11|wayland` (jamais de repli silencieux) ;
 /// 2. sinon Wayland, seulement si le compositeur annonce `zwlr_layer_shell_v1` **et** `zwlr_foreign_toplevel_management_v1` ;
-/// 3. sinon X11 (XWayland compris) ; sans `DISPLAY`, c'est une erreur explicite.
+/// 3. sinon le pont GNOME, si `WAYLAND_DISPLAY` est défini et que `org.dockcraft.Shell1` répond en API 2 ;
+/// 4. sinon X11 (XWayland compris) ; sans `DISPLAY`, c'est une erreur explicite.
 ///
 /// Un Wayland forcé exige au moins `zwlr_layer_shell_v1` ; sans `zwlr_foreign_toplevel_management_v1`, le dock démarre sans liste de fenêtres.
 #[cfg(unix)]
@@ -178,8 +194,12 @@ pub fn create_backend_with(index: std::sync::Arc<DesktopIndex>, choice: BackendC
             if env_is_set("WAYLAND_DISPLAY") {
                 match connect_wayland(index.clone()) {
                     Ok(backend) if wayland_can_dock(&backend.capabilities()) => return Ok(backend),
-                    Ok(_) => tracing::info!("compositeur sans zwlr_layer_shell_v1 + zwlr_foreign_toplevel_management_v1 : repli sur X11"),
-                    Err(e) => tracing::info!("Wayland indisponible ({e}) : repli sur X11"),
+                    Ok(_) => tracing::info!("compositeur sans zwlr_layer_shell_v1 + zwlr_foreign_toplevel_management_v1"),
+                    Err(e) => tracing::info!("Wayland indisponible ({e})"),
+                }
+                match connect_gnome(index.clone()) {
+                    Ok(backend) => return Ok(backend),
+                    Err(e) => tracing::info!("pont GNOME indisponible ({e}) : repli sur X11"),
                 }
             }
             connect_x11(index)

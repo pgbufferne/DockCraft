@@ -1,0 +1,620 @@
+diff --git a/crates/dockcraft-platform/Cargo.toml b/crates/dockcraft-platform/Cargo.toml
+index 54a801b..234639b 100644
+--- a/crates/dockcraft-platform/Cargo.toml
++++ b/crates/dockcraft-platform/Cargo.toml
+@@ -12,7 +12,8 @@ license.workspace = true
+ unsafe_code = "deny"
+ 
+ [features]
+-default = ["x11"]
++default = ["x11", "gnome"]
++gnome = ["dep:zbus", "dep:serde"]
+ x11 = ["dep:x11rb"]
+ wayland = ["dep:smithay-client-toolkit"]
+ 
+@@ -33,6 +34,8 @@ resvg.workspace = true
+ [target.'cfg(target_os = "linux")'.dependencies]
+ x11rb = { workspace = true, optional = true }
+ smithay-client-toolkit = { workspace = true, optional = true }
++serde = { workspace = true, features = ["derive"], optional = true }
++zbus = { version = "5", optional = true }
+ 
+ [target.'cfg(windows)'.dependencies]
+ windows.workspace = true
+diff --git a/crates/dockcraft-platform/src/gnome/mod.rs b/crates/dockcraft-platform/src/gnome/mod.rs
+new file mode 100644
+index 0000000..6ff0314
+--- /dev/null
++++ b/crates/dockcraft-platform/src/gnome/mod.rs
+@@ -0,0 +1,327 @@
++//! Backend GNOME : fenêtres via l'extension « DockCraft Bridge » (D-Bus `org.dockcraft.Shell1`).
++//!
++//! Le pont ne fournit que la liste des fenêtres et les actions dessus. La géométrie des écrans et le placement
++//! du Dock sont délégués à un second backend (X11 via XWayland) quand il est disponible.
++
++mod model;
++
++use std::sync::mpsc::{self, Sender};
++use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
++
++use dockcraft_core::{DockPosition, PxRect, WindowId, WindowInfo};
++use zbus::Message;
++use zbus::blocking::{Connection, MessageIterator};
++use zbus::zvariant::{DynamicType, OwnedValue};
++
++use crate::backend::{
++    BackendError, BackendEvent, Capabilities, DesktopBackend, DesktopSnapshot, IconImage, NativeWindowId, Result, ScreenInfo,
++    StrutReservation, WakeFn,
++};
++use crate::desktop_entry::{DesktopIndex, WindowHints};
++use model::{SentState, geometry_from_json, snapshot_from_json};
++
++const BUS_NAME: &str = "org.dockcraft.Shell";
++const OBJECT_PATH: &str = "/org/dockcraft/Shell";
++const INTERFACE: &str = "org.dockcraft.Shell1";
++const API_VERSION: u32 = 2;
++
++const DBUS_NAME: &str = "org.freedesktop.DBus";
++const DBUS_PATH: &str = "/org/freedesktop/DBus";
++
++const MATCH_RULES: [&str; 2] = [
++    "type='signal',sender='org.dockcraft.Shell',path='/org/dockcraft/Shell',interface='org.dockcraft.Shell1'",
++    "type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.dockcraft.Shell'",
++];
++
++fn dbus_error(e: impl std::fmt::Display) -> BackendError {
++    BackendError::Protocol(e.to_string())
++}
++
++fn connection_error(e: impl std::fmt::Display) -> BackendError {
++    BackendError::Connection(format!("D-Bus: {e}"))
++}
++
++fn has_owner(connection: &Connection) -> Result<bool> {
++    let reply = connection.call_method(Some(DBUS_NAME), DBUS_PATH, Some(DBUS_NAME), "NameHasOwner", &(BUS_NAME,)).map_err(dbus_error)?;
++    let body = reply.body();
++    body.deserialize().map_err(dbus_error)
++}
++
++/// Refuse toute autre version : la charge utile de `ActiveGeometryChanged` diffère entre les API 1 et 2.
++fn check_version(connection: &Connection) -> Result<()> {
++    let reply = connection
++        .call_method(Some(BUS_NAME), OBJECT_PATH, Some("org.freedesktop.DBus.Properties"), "Get", &(INTERFACE, "ApiVersion"))
++        .map_err(dbus_error)?;
++    let body = reply.body();
++    let value: OwnedValue = body.deserialize().map_err(dbus_error)?;
++    match u32::try_from(value).map_err(dbus_error)? {
++        API_VERSION => Ok(()),
++        other => Err(BackendError::Connection(format!("pont GNOME en API {other}, API {API_VERSION} requise"))),
++    }
++}
++
++#[derive(Debug, PartialEq, Eq)]
++enum Signal {
++    WindowsChanged,
++    ActiveGeometry(String),
++    Owner { present: bool },
++}
++
++fn decode_signal(message: &Message) -> Option<Signal> {
++    let header = message.header();
++    let interface = header.interface()?.as_str();
++    let member = header.member()?.as_str();
++    let body = message.body();
++    match (interface, member) {
++        (INTERFACE, "WindowsChanged") => Some(Signal::WindowsChanged),
++        (INTERFACE, "ActiveGeometryChanged") => body.deserialize::<String>().ok().map(Signal::ActiveGeometry),
++        (DBUS_NAME, "NameOwnerChanged") => {
++            let (name, _old, new): (String, String, String) = body.deserialize().ok()?;
++            (name == BUS_NAME).then(|| Signal::Owner { present: !new.is_empty() })
++        }
++        _ => None,
++    }
++}
++
++/// Partie partagée entre le backend et son thread d'événements.
++#[derive(Clone)]
++struct Bridge {
++    connection: Connection,
++    index: Arc<DesktopIndex>,
++    /// Dernier état connu, conservé quand le pont disparaît (écran verrouillé).
++    last: Arc<Mutex<Option<DesktopSnapshot>>>,
++}
++
++impl Bridge {
++    fn last(&self) -> MutexGuard<'_, Option<DesktopSnapshot>> {
++        self.last.lock().unwrap_or_else(PoisonError::into_inner)
++    }
++
++    fn call<B: serde::Serialize + DynamicType>(&self, method: &str, body: &B) -> Result<Message> {
++        self.connection.call_method(Some(BUS_NAME), OBJECT_PATH, Some(INTERFACE), method, body).map_err(dbus_error)
++    }
++
++    fn resolve_app_id(&self, w: &WindowInfo) -> Option<String> {
++        let hints = WindowHints {
++            wm_class: w.wm_class.as_deref(),
++            wm_instance: w.wm_instance.as_deref(),
++            gtk_application_id: w.gtk_app_id.as_deref(),
++            pid: w.pid,
++        };
++        self.index.resolve(&hints).map(|entry| entry.id.clone())
++    }
++
++    fn fetch(&self) -> Result<DesktopSnapshot> {
++        let reply = self.call("ListWindows", &())?;
++        let body = reply.body();
++        let json: String = body.deserialize().map_err(dbus_error)?;
++        let snapshot = snapshot_from_json(&json, std::process::id(), |w| self.resolve_app_id(w)).map_err(dbus_error)?;
++        *self.last() = Some(snapshot.clone());
++        Ok(snapshot)
++    }
++
++    fn run(self, messages: MessageIterator, tx: Sender<BackendEvent>, wake: WakeFn) {
++        let mut sent = SentState::default();
++        let mut compatible = true;
++        let refresh = |sent: &mut SentState| match self.fetch() {
++            Ok(snapshot) => sent.snapshot(snapshot),
++            Err(e) => {
++                tracing::debug!("ListWindows : {e}");
++                None
++            }
++        };
++        let publish = |event: Option<BackendEvent>| match event {
++            Some(event) => {
++                let delivered = tx.send(event).is_ok();
++                wake();
++                delivered
++            }
++            None => true,
++        };
++
++        if !publish(refresh(&mut sent)) {
++            return;
++        }
++        for message in messages {
++            let message = match message {
++                Ok(message) => message,
++                Err(e) => {
++                    tracing::warn!("flux D-Bus interrompu : {e}");
++                    break;
++                }
++            };
++            let event = match decode_signal(&message) {
++                Some(Signal::WindowsChanged) if compatible => refresh(&mut sent),
++                Some(Signal::ActiveGeometry(json)) if compatible => geometry_from_json(&json).ok().and_then(|g| sent.geometry(g)),
++                Some(Signal::Owner { present: true }) => {
++                    compatible = check_version(&self.connection).inspect_err(|e| tracing::warn!("{e}")).is_ok();
++                    if compatible { refresh(&mut sent) } else { None }
++                }
++                _ => None,
++            };
++            if !publish(event) {
++                break;
++            }
++        }
++    }
++}
++
++/// Relaie les seuls changements d'écran du backend d'affichage ; ses instantanés sont ignorés.
++fn forward_screen_changes(docking: &dyn DesktopBackend, tx: Sender<BackendEvent>, wake: WakeFn) -> Result<()> {
++    let (screen_tx, screen_rx) = mpsc::channel();
++    docking.start_event_stream(screen_tx, Arc::new(|| {}))?;
++    std::thread::Builder::new().name("dockcraft-gnome-screen".into()).spawn(move || {
++        for event in screen_rx {
++            if matches!(event, BackendEvent::ScreenChanged) {
++                if tx.send(event).is_err() {
++                    break;
++                }
++                wake();
++            }
++        }
++    })?;
++    Ok(())
++}
++
++pub struct GnomeBackend {
++    bridge: Bridge,
++    docking: Option<Arc<dyn DesktopBackend>>,
++}
++
++impl GnomeBackend {
++    /// Échoue si le pont n'est pas sur le bus de session ou s'il n'est pas en API 2.
++    pub fn connect(index: Arc<DesktopIndex>) -> Result<Self> {
++        let connection = Connection::session().map_err(connection_error)?;
++        if !has_owner(&connection)? {
++            return Err(BackendError::Connection(format!("{BUS_NAME} absent du bus de session")));
++        }
++        check_version(&connection)?;
++        Ok(Self { bridge: Bridge { connection, index, last: Arc::default() }, docking: None })
++    }
++
++    /// Backend chargé des écrans et de la fenêtre du Dock, que le pont ne couvre pas.
++    pub fn with_docking(mut self, docking: Option<Arc<dyn DesktopBackend>>) -> Self {
++        self.docking = docking;
++        self
++    }
++
++    fn docking(&self, feature: &'static str) -> Result<&dyn DesktopBackend> {
++        self.docking.as_deref().ok_or(BackendError::Unsupported { backend: "gnome", feature })
++    }
++
++    fn window_action(&self, method: &str, id: WindowId) -> Result<()> {
++        // Le pont ignore en silence un identifiant inconnu : on le vérifie ici.
++        let unknown = self.bridge.last().as_ref().is_some_and(|s| s.windows.iter().all(|w| w.id != id));
++        if unknown {
++            return Err(BackendError::NoSuchWindow(id.0));
++        }
++        self.bridge.call(method, &(id.0,)).map(drop)
++    }
++}
++
++impl DesktopBackend for GnomeBackend {
++    fn name(&self) -> &'static str {
++        "gnome"
++    }
++
++    fn capabilities(&self) -> Capabilities {
++        let input_region = self.docking.as_deref().is_some_and(|d| d.capabilities().input_region);
++        Capabilities { struts: false, input_region, window_list: true, minimize: true, positioning: false }
++    }
++
++    fn screen_info(&self) -> Result<ScreenInfo> {
++        self.docking("screen_info")?.screen_info()
++    }
++
++    fn setup_dock_window(&self, window: NativeWindowId, edge: DockPosition) -> Result<()> {
++        self.docking("setup_dock_window")?.setup_dock_window(window, edge)
++    }
++
++    fn setup_popup_window(&self, window: NativeWindowId) -> Result<()> {
++        self.docking.as_deref().map_or(Ok(()), |d| d.setup_popup_window(window))
++    }
++
++    fn window_geometry(&self, window: NativeWindowId) -> Result<PxRect> {
++        self.docking("window_geometry")?.window_geometry(window)
++    }
++
++    fn place_window(&self, window: NativeWindowId, rect: PxRect) -> Result<()> {
++        self.docking("place_window")?.place_window(window, rect)
++    }
++
++    fn reserve_space(&self, _window: NativeWindowId, strut: Option<StrutReservation>) -> Result<()> {
++        match strut {
++            None => Ok(()),
++            Some(_) => Err(BackendError::Unsupported { backend: "gnome", feature: "struts" }),
++        }
++    }
++
++    fn set_input_region(&self, window: NativeWindowId, region: Option<&[PxRect]>) -> Result<()> {
++        self.docking("set_input_region")?.set_input_region(window, region)
++    }
++
++    fn snapshot(&self) -> Result<DesktopSnapshot> {
++        self.bridge.fetch().or_else(|e| match has_owner(&self.bridge.connection) {
++            Ok(false) => Ok(self.bridge.last().clone().unwrap_or_default()),
++            _ => Err(e),
++        })
++    }
++
++    fn start_event_stream(&self, tx: Sender<BackendEvent>, wake: WakeFn) -> Result<()> {
++        // Connexion réservée aux signaux : un flux en retard ne doit pas bloquer les réponses aux appels.
++        let signals = Connection::session().map_err(connection_error)?;
++        let messages = MessageIterator::from(signals.clone());
++        for rule in MATCH_RULES {
++            signals.call_method(Some(DBUS_NAME), DBUS_PATH, Some(DBUS_NAME), "AddMatch", &(rule,)).map_err(dbus_error)?;
++        }
++        if let Some(docking) = self.docking.as_deref() {
++            if let Err(e) = forward_screen_changes(docking, tx.clone(), wake.clone()) {
++                tracing::warn!("changements d'écran non suivis : {e}");
++            }
++        }
++        let bridge = self.bridge.clone();
++        std::thread::Builder::new().name("dockcraft-gnome".into()).spawn(move || bridge.run(messages, tx, wake))?;
++        Ok(())
++    }
++
++    fn activate_window(&self, id: WindowId) -> Result<()> {
++        self.window_action("Activate", id)
++    }
++
++    fn minimize_window(&self, id: WindowId) -> Result<()> {
++        self.window_action("Minimize", id)
++    }
++
++    fn close_window(&self, id: WindowId) -> Result<()> {
++        self.window_action("Close", id)
++    }
++
++    fn window_icon(&self, _id: WindowId, _min_size: u32) -> Result<Option<IconImage>> {
++        Ok(None)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn signal<B: serde::Serialize + DynamicType>(interface: &str, member: &str, body: &B) -> Message {
++        Message::signal(OBJECT_PATH, interface, member).unwrap().build(body).unwrap()
++    }
++
++    #[test]
++    fn bridge_signals_are_decoded() {
++        assert_eq!(decode_signal(&signal(INTERFACE, "WindowsChanged", &())), Some(Signal::WindowsChanged));
++        let geometry = signal(INTERFACE, "ActiveGeometryChanged", &("null",));
++        assert_eq!(decode_signal(&geometry), Some(Signal::ActiveGeometry("null".into())));
++        assert_eq!(decode_signal(&signal(INTERFACE, "ActiveGeometryChanged", &(1u32,))), None);
++    }
++
++    #[test]
++    fn name_owner_changes_are_decoded() {
++        let owner = |name: &str, new: &str| decode_signal(&signal(DBUS_NAME, "NameOwnerChanged", &(name, "", new)));
++        assert_eq!(owner(BUS_NAME, ":1.42"), Some(Signal::Owner { present: true }));
++        assert_eq!(owner(BUS_NAME, ""), Some(Signal::Owner { present: false }));
++        assert_eq!(owner("org.example.Other", ":1.42"), None);
++    }
++}
+diff --git a/crates/dockcraft-platform/src/gnome/model.rs b/crates/dockcraft-platform/src/gnome/model.rs
+new file mode 100644
+index 0000000..2bb02f2
+--- /dev/null
++++ b/crates/dockcraft-platform/src/gnome/model.rs
+@@ -0,0 +1,194 @@
++//! Décodage des données du pont GNOME (`docs/GNOME-BRIDGE.md`, §4 à §6). Aucun accès à D-Bus ici.
++
++use dockcraft_core::{PxRect, WindowId, WindowInfo};
++use serde::Deserialize;
++
++use crate::backend::{BackendEvent, DesktopSnapshot};
++
++/// Une entrée de `ListWindows()`. Les clés inutilisées (`app_name`, `wayland`, `monitor`) sont ignorées.
++#[derive(Debug, Deserialize)]
++struct BridgeWindow {
++    id: u64,
++    title: String,
++    app_id: Option<String>,
++    wm_class: Option<String>,
++    wm_instance: Option<String>,
++    gtk_app_id: Option<String>,
++    pid: i64,
++    minimized: bool,
++    focused: bool,
++    attention: bool,
++    workspace: i32,
++    frame: [i32; 4],
++    scale: f64,
++}
++
++#[derive(Debug, Deserialize)]
++struct ActiveGeometryPayload {
++    frame: [i32; 4],
++    scale: f64,
++}
++
++impl BridgeWindow {
++    fn into_window_info(self) -> WindowInfo {
++        // `null` et `""` donnent `None` : un `Some("")` regrouperait à tort des fenêtres sans rapport.
++        let non_empty = |v: Option<String>| v.filter(|s| !s.is_empty());
++        WindowInfo {
++            id: WindowId(self.id),
++            title: self.title,
++            wm_instance: non_empty(self.wm_instance),
++            wm_class: non_empty(self.wm_class),
++            gtk_app_id: non_empty(self.gtk_app_id),
++            pid: u32::try_from(self.pid).ok().filter(|&p| p != 0),
++            app_id: non_empty(self.app_id),
++            // Convention EWMH, comme X11 : tous les bureaux (-1) donne 0xFFFF_FFFF.
++            desktop: Some(u32::try_from(self.workspace).unwrap_or(u32::MAX)),
++            minimized: self.minimized,
++            demands_attention: self.attention,
++        }
++    }
++}
++
++/// Pixels logiques vers pixels physiques. On met à l'échelle les bords, pas la largeur et la hauteur.
++/// Exact seulement si tous les moniteurs ont la même échelle.
++fn frame_to_px([x, y, w, h]: [i32; 4], scale: f64) -> PxRect {
++    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
++    let px = |v: i32| (f64::from(v) * scale).round() as i32;
++    let (left, top) = (px(x), px(y));
++    let (right, bottom) = (px(x.saturating_add(w)), px(y.saturating_add(h)));
++    PxRect::new(left, top, (right - left).max(0) as u32, (bottom - top).max(0) as u32)
++}
++
++/// Même règle que le backend X11 : on masque nos propres fenêtres, sauf celle des préférences.
++fn is_own_window_to_hide(w: &WindowInfo, own_pid: u32) -> bool {
++    w.pid == Some(own_pid)
++        && !(w.wm_instance.as_deref() == Some("dockcraft-prefs")
++            || w.wm_class.as_deref() == Some("dockcraft-prefs")
++            || w.title.contains("Réglages du Dock")
++            || w.title.contains("Dock Settings"))
++}
++
++/// Construit l'instantané à partir du JSON de `ListWindows()`. `resolve` complète un `app_id` absent.
++pub(super) fn snapshot_from_json(
++    json: &str,
++    own_pid: u32,
++    resolve: impl Fn(&WindowInfo) -> Option<String>,
++) -> serde_json::Result<DesktopSnapshot> {
++    let entries: Vec<BridgeWindow> = serde_json::from_str(json)?;
++    let mut snapshot = DesktopSnapshot::default();
++    for entry in entries {
++        let focused = entry.focused;
++        let geometry = (!entry.minimized).then(|| frame_to_px(entry.frame, entry.scale));
++        let mut window = entry.into_window_info();
++        if is_own_window_to_hide(&window, own_pid) {
++            continue;
++        }
++        if window.app_id.is_none() {
++            window.app_id = resolve(&window);
++        }
++        if focused {
++            snapshot.active = Some(window.id);
++            snapshot.active_geometry = geometry;
++        }
++        snapshot.windows.push(window);
++    }
++    Ok(snapshot)
++}
++
++/// Charge utile de `ActiveGeometryChanged` (API 2) : un objet, ou la chaîne `"null"`.
++pub(super) fn geometry_from_json(json: &str) -> serde_json::Result<Option<PxRect>> {
++    let payload: Option<ActiveGeometryPayload> = serde_json::from_str(json)?;
++    Ok(payload.map(|p| frame_to_px(p.frame, p.scale)))
++}
++
++/// Ce que l'UI sait déjà : sert à n'émettre un événement que s'il change quelque chose.
++#[derive(Default)]
++pub(super) struct SentState(Option<DesktopSnapshot>);
++
++impl SentState {
++    pub(super) fn snapshot(&mut self, next: DesktopSnapshot) -> Option<BackendEvent> {
++        if self.0.as_ref() == Some(&next) {
++            return None;
++        }
++        self.0 = Some(next.clone());
++        Some(BackendEvent::Snapshot(next))
++    }
++
++    pub(super) fn geometry(&mut self, next: Option<PxRect>) -> Option<BackendEvent> {
++        if let Some(sent) = self.0.as_mut() {
++            if sent.active_geometry == next {
++                return None;
++            }
++            sent.active_geometry = next;
++        }
++        Some(BackendEvent::ActiveGeometry(next))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn window(id: u64, pid: i64, extra: &str) -> String {
++        format!(
++            r#"{{"id":{id},"title":"T","app_id":null,"app_name":null,"wm_class":"","wm_instance":null,"gtk_app_id":null,
++                "pid":{pid},"minimized":false,"focused":false,"attention":true,"workspace":-1,
++                "frame":[0,32,960,524],"wayland":true,"monitor":0,"scale":2{extra}}}"#
++        )
++    }
++
++    #[test]
++    fn documented_example_is_decoded() {
++        let json = r#"[{"id":4210,"title":"DockCraft — Mozilla Firefox","app_id":"firefox.desktop","app_name":"Firefox",
++            "wm_class":"firefox","wm_instance":"Navigator","gtk_app_id":null,"pid":3121,"minimized":false,"focused":true,
++            "attention":false,"workspace":0,"frame":[0,32,1920,1048],"wayland":true,"monitor":0,"scale":1}]"#;
++        let s = snapshot_from_json(json, 1, |_| panic!("app_id déjà fourni")).unwrap();
++        assert_eq!(s.active, Some(WindowId(4210)));
++        assert_eq!(s.active_geometry, Some(PxRect::new(0, 32, 1920, 1048)));
++        assert_eq!(s.windows[0].app_id.as_deref(), Some("firefox.desktop"));
++        assert_eq!((s.windows[0].pid, s.windows[0].desktop), (Some(3121), Some(0)));
++    }
++
++    #[test]
++    fn nulls_sentinels_and_resolution() {
++        let s = snapshot_from_json(&format!("[{}]", window(7, 0, "")), 1, |_| Some("x.desktop".into())).unwrap();
++        let w = &s.windows[0];
++        assert_eq!((w.pid, w.wm_class.clone(), w.desktop), (None, None, Some(u32::MAX)));
++        assert_eq!(w.app_id.as_deref(), Some("x.desktop"));
++        assert!(w.demands_attention);
++        assert_eq!((s.active, s.active_geometry), (None, None));
++    }
++
++    #[test]
++    fn own_windows_are_hidden_except_preferences() {
++        let prefs = window(2, 42, "").replace(r#""title":"T""#, r#""title":"Réglages du Dock""#);
++        let json = format!("[{},{prefs},{}]", window(1, 42, ""), window(3, 43, ""));
++        let s = snapshot_from_json(&json, 42, |_| None).unwrap();
++        assert_eq!(s.windows.iter().map(|w| w.id.0).collect::<Vec<_>>(), [2, 3]);
++    }
++
++    #[test]
++    fn invalid_list_is_an_error() {
++        assert!(snapshot_from_json("{}", 1, |_| None).is_err());
++        assert!(snapshot_from_json(r#"[{"id":1}]"#, 1, |_| None).is_err());
++    }
++
++    #[test]
++    fn geometry_payloads() {
++        assert_eq!(geometry_from_json("null").unwrap(), None);
++        let g = geometry_from_json(r#"{"frame":[10,10,101,101],"scale":1.25}"#).unwrap();
++        assert_eq!(g, Some(PxRect::new(13, 13, 126, 126)));
++        assert!(geometry_from_json("[0,0,10,10]").is_err(), "format de l'API 1 refusé");
++    }
++
++    #[test]
++    fn unchanged_state_is_not_resent() {
++        let mut sent = SentState::default();
++        assert!(sent.snapshot(DesktopSnapshot::default()).is_some());
++        assert!(sent.snapshot(DesktopSnapshot::default()).is_none());
++        let rect = Some(PxRect::new(0, 0, 10, 10));
++        assert!(sent.geometry(rect).is_some());
++        assert!(sent.geometry(rect).is_none());
++        assert!(sent.snapshot(DesktopSnapshot::default()).is_some(), "la géométrie a changé entre-temps");
++    }
++}
+diff --git a/crates/dockcraft-platform/src/lib.rs b/crates/dockcraft-platform/src/lib.rs
+index b5d8147..8ab3446 100644
+--- a/crates/dockcraft-platform/src/lib.rs
++++ b/crates/dockcraft-platform/src/lib.rs
+@@ -4,12 +4,15 @@
+ //! |---------------------------|-------------|-------------|
+ //! | Linux X11 (Xorg/Muffin)   | [`x11`]     | **complet** |
+ //! | Linux Wayland (wlroots-like) | `wayland` | fenêtres (foreign-toplevel) + dock (layer-shell, via `dockcraft-layer-host`) |
++//! | Linux Wayland (GNOME)     | `gnome`     | fenêtres via l'extension D-Bus `org.dockcraft.Shell1` |
+ //! | Windows 10/11             | `win32`     | fenêtres, AppBar, icônes, catalogue `.lnk` (phase 3, à tester) |
+ 
+ pub mod autostart;
+ pub mod backend;
+ #[cfg(unix)]
+ pub mod desktop_entry;
++#[cfg(all(target_os = "linux", feature = "gnome"))]
++pub mod gnome;
+ #[cfg(unix)]
+ pub mod icons;
+ #[cfg(unix)]
+@@ -132,6 +135,18 @@ fn connect_wayland(_: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn
+     Err(BackendError::Connection("backend Wayland non compilé (fonctionnalité `wayland` de dockcraft-platform)".into()))
+ }
+ 
++#[cfg(all(target_os = "linux", feature = "gnome"))]
++fn connect_gnome(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
++    let backend = gnome::GnomeBackend::connect(index.clone())?;
++    let docking = connect_x11(index).inspect_err(|e| tracing::warn!("pont GNOME sans XWayland, placement impossible : {e}")).ok();
++    Ok(std::sync::Arc::new(backend.with_docking(docking)))
++}
++
++#[cfg(all(unix, not(all(target_os = "linux", feature = "gnome"))))]
++fn connect_gnome(_: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
++    Err(BackendError::Connection("backend GNOME non compilé (fonctionnalité `gnome` de dockcraft-platform)".into()))
++}
++
+ #[cfg(all(target_os = "linux", feature = "x11"))]
+ fn connect_x11(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::Arc<dyn DesktopBackend>> {
+     if !env_is_set("DISPLAY") {
+@@ -156,7 +171,8 @@ pub fn create_backend(index: std::sync::Arc<DesktopIndex>) -> Result<std::sync::
+ /// Règle de sélection, dans l'ordre :
+ /// 1. choix explicite : `--backend x11|wayland`, sinon `DOCKCRAFT_BACKEND=x11|wayland` (jamais de repli silencieux) ;
+ /// 2. sinon Wayland, seulement si le compositeur annonce `zwlr_layer_shell_v1` **et** `zwlr_foreign_toplevel_management_v1` ;
+-/// 3. sinon X11 (XWayland compris) ; sans `DISPLAY`, c'est une erreur explicite.
++/// 3. sinon le pont GNOME, si `WAYLAND_DISPLAY` est défini et que `org.dockcraft.Shell1` répond en API 2 ;
++/// 4. sinon X11 (XWayland compris) ; sans `DISPLAY`, c'est une erreur explicite.
+ ///
+ /// Un Wayland forcé exige au moins `zwlr_layer_shell_v1` ; sans `zwlr_foreign_toplevel_management_v1`, le dock démarre sans liste de fenêtres.
+ #[cfg(unix)]
+@@ -178,8 +194,12 @@ pub fn create_backend_with(index: std::sync::Arc<DesktopIndex>, choice: BackendC
+             if env_is_set("WAYLAND_DISPLAY") {
+                 match connect_wayland(index.clone()) {
+                     Ok(backend) if wayland_can_dock(&backend.capabilities()) => return Ok(backend),
+-                    Ok(_) => tracing::info!("compositeur sans zwlr_layer_shell_v1 + zwlr_foreign_toplevel_management_v1 : repli sur X11"),
+-                    Err(e) => tracing::info!("Wayland indisponible ({e}) : repli sur X11"),
++                    Ok(_) => tracing::info!("compositeur sans zwlr_layer_shell_v1 + zwlr_foreign_toplevel_management_v1"),
++                    Err(e) => tracing::info!("Wayland indisponible ({e})"),
++                }
++                match connect_gnome(index.clone()) {
++                    Ok(backend) => return Ok(backend),
++                    Err(e) => tracing::info!("pont GNOME indisponible ({e}) : repli sur X11"),
+                 }
+             }
+             connect_x11(index)

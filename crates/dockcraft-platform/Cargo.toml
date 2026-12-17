@@ -12,7 +12,8 @@ license.workspace = true
 unsafe_code = "deny"
 
 [features]
-default = ["x11"]
+default = ["x11", "gnome"]
+gnome = ["dep:zbus", "dep:serde"]
 x11 = ["dep:x11rb"]
 wayland = ["dep:smithay-client-toolkit"]
 
@@ -33,6 +34,8 @@ resvg.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { workspace = true, optional = true }
 smithay-client-toolkit = { workspace = true, optional = true }
+serde = { workspace = true, features = ["derive"], optional = true }
+zbus = { version = "5", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
