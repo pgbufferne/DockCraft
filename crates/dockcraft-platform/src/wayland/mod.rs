@@ -13,46 +13,37 @@ mod layout;
 mod shared;
 mod state;
 
+use crate::backend::{BackendEvent, Capabilities, DesktopBackend, DesktopSnapshot, IconImage, NativeWindowId, ScreenInfo, StrutReservation, WakeFn};
 use crate::desktop_entry::DesktopIndex;
-use crate::backend::{
-    BackendEvent, Capabilities, DesktopBackend, DesktopSnapshot, IconImage, NativeWindowId, ScreenInfo,
-    StrutReservation, WakeFn,
-};
-use compat::{err_connection, err_no_window, err_protocol, err_unsupported, EventSender, Result};
+use compat::{EventSender, Result, err_connection, err_no_window, err_protocol, err_unsupported};
 use dockcraft_core::{DockPosition, PxRect, WindowId};
 use layout::Edge;
-use shared::{Dock, HostSink, Inner, Shared, Stream};
 pub use layout::buffer_size;
+use shared::{Dock, HostSink, Inner, Shared, Stream};
 pub use shared::{HostButton, HostCursor, HostEvent, HostKeyboard, HostModifiers};
-pub use smithay_client_toolkit::seat::pointer::CursorIcon;
 use smithay_client_toolkit::compositor::{CompositorState, Region};
 use smithay_client_toolkit::output::OutputState;
 use smithay_client_toolkit::reexports::calloop::{EventLoop, LoopHandle};
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::{Connection, EventQueue, Proxy};
+use smithay_client_toolkit::reexports::protocols::wp::{fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, viewporter::client::wp_viewporter::WpViewporter};
+use smithay_client_toolkit::reexports::protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 use smithay_client_toolkit::registry::RegistryState;
 use smithay_client_toolkit::seat::SeatState;
-use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell};
+pub use smithay_client_toolkit::seat::pointer::CursorIcon;
 use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::wlr_layer::{Anchor, KeyboardInteractivity, Layer, LayerShell};
 use smithay_client_toolkit::shm::Shm;
-use smithay_client_toolkit::reexports::protocols::wp::{
-    fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, viewporter::client::wp_viewporter::WpViewporter,
-};
 use state::{Marker, State};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, Weak};
-use smithay_client_toolkit::reexports::protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::ZwlrForeignToplevelManagerV1;
 
 /// Règle le focus clavier de la surface du dock. Défaut : [`HostKeyboard::None`] — le compositeur n'envoie alors
 /// aucun modificateur à l'hôte. Mémorisé : `setup_dock_window` ne le réinitialise pas.
 pub fn set_host_keyboard(mode: HostKeyboard) -> Result<()> {
-    let inner = CURRENT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .upgrade()
-        .ok_or_else(|| err_connection("backend Wayland non initialisé (appeler connect d'abord)"))?;
+    let inner = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade().ok_or_else(|| err_connection("backend Wayland non initialisé (appeler connect d'abord)"))?;
     let mut g = inner.lock();
     let dock = g.dock.as_mut().ok_or_else(|| err_protocol("surface du dock pas encore créée (host_handles)"))?;
     dock.keyboard = mode;
@@ -89,11 +80,7 @@ pub fn set_host_cursor(cursor: HostCursor) {
 /// Abonne l'hôte de rendu aux événements de la surface du dock (configuration, pointeur).
 /// L'état courant (`Configure`) est rejoué immédiatement si la surface est déjà configurée.
 pub fn host_events(tx: std::sync::mpsc::Sender<HostEvent>, wake: crate::backend::WakeFn) -> Result<()> {
-    let inner = CURRENT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .upgrade()
-        .ok_or_else(|| err_connection("backend Wayland non initialisé (appeler connect d'abord)"))?;
+    let inner = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade().ok_or_else(|| err_connection("backend Wayland non initialisé (appeler connect d'abord)"))?;
     let mut g = inner.lock();
     if let Some(d) = g.dock.as_ref().filter(|d| d.configured.is_some()) {
         let (w, h) = d.size();
@@ -127,17 +114,11 @@ impl WaylandHostHandles {
 /// `output` : nom de la sortie voulue (`wl_output.name`) ; `None` = choix du compositeur.
 /// Une layer-surface ne peut pas changer de sortie après création : pour cela, il faut recréer l'hôte.
 pub fn host_handles(output: Option<&str>) -> Result<WaylandHostHandles> {
-    let inner = CURRENT
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .upgrade()
-        .ok_or_else(|| err_connection("backend Wayland non initialisé (appeler create_backend d'abord)"))?;
+    let inner = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade().ok_or_else(|| err_connection("backend Wayland non initialisé (appeler create_backend d'abord)"))?;
     let shell = inner.layer_shell.as_ref().ok_or_else(|| err_unsupported("wlr-layer-shell"))?;
     let mut g = inner.lock();
     if g.dock.is_none() {
-        let out = output
-            .and_then(|n| g.outputs.iter().find(|o| o.name == n))
-            .map(|o| o.wl.clone());
+        let out = output.and_then(|n| g.outputs.iter().find(|o| o.name == n)).map(|o| o.wl.clone());
         let surface = inner.compositor.create_surface(&inner.qh);
         // Échelle fractionnaire : `preferred_scale` (en 120ᵉ) + viewport pour décorréler taille logique et buffer.
         let (frac_obj, viewport) = match (&inner.frac_manager, &inner.viewporter) {
@@ -185,13 +166,8 @@ impl WaylandBackend {
     /// sorties et la liste initiale des fenêtres sont connus.
     pub fn connect(index: Arc<DesktopIndex>) -> Result<Self> {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<Arc<Inner>>>();
-        std::thread::Builder::new()
-            .name("dockcraft-wayland".into())
-            .spawn(move || run_worker(index, ready_tx))
-            .map_err(err_connection)?;
-        let inner = ready_rx
-            .recv()
-            .map_err(|_| err_connection("le thread Wayland s'est arrêté pendant l'initialisation"))??;
+        std::thread::Builder::new().name("dockcraft-wayland".into()).spawn(move || run_worker(index, ready_tx)).map_err(err_connection)?;
+        let inner = ready_rx.recv().map_err(|_| err_connection("le thread Wayland s'est arrêté pendant l'initialisation"))??;
         *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&inner);
         Ok(Self { inner })
     }
@@ -222,10 +198,7 @@ fn run_worker(index: Arc<DesktopIndex>, ready_tx: std::sync::mpsc::Sender<Result
     // Roundtrips : sorties + seat, puis leurs événements (nom des sorties, `done` des fenêtres).
     // Les timers de coalescence armés ici partiront dès que la boucle tournera.
     let mut queue = queue;
-    let warmup = queue
-        .roundtrip(&mut state)
-        .and_then(|_| queue.roundtrip(&mut state))
-        .map_err(err_connection);
+    let warmup = queue.roundtrip(&mut state).and_then(|_| queue.roundtrip(&mut state)).map_err(err_connection);
     if let Err(e) = warmup {
         let _ = ready_tx.send(Err(e));
         return;
@@ -247,10 +220,7 @@ fn run_worker(index: Arc<DesktopIndex>, ready_tx: std::sync::mpsc::Sender<Result
     inner.lock().alive = false;
 }
 
-fn init(
-    index: Arc<DesktopIndex>,
-    loop_handle: LoopHandle<'static, State>,
-) -> Result<(State, EventQueue<State>, Connection)> {
+fn init(index: Arc<DesktopIndex>, loop_handle: LoopHandle<'static, State>) -> Result<(State, EventQueue<State>, Connection)> {
     let conn = Connection::connect_to_env().map_err(err_connection)?;
     let (globals, queue) = registry_queue_init::<State>(&conn).map_err(err_connection)?;
     let qh = queue.handle();
@@ -375,12 +345,7 @@ impl DesktopBackend for WaylandBackend {
         let sh = &mut *g;
         let (out_logical, scale) = {
             let dock = sh.dock.as_ref().filter(|d| d.key() == window).ok_or_else(|| err_no_window(window))?;
-            let out = sh
-                .outputs
-                .iter()
-                .find(|o| dock.output.as_ref() == Some(&o.wl))
-                .or_else(|| sh.outputs.first())
-                .ok_or_else(|| err_protocol("aucune sortie wl_output"))?;
+            let out = sh.outputs.iter().find(|o| dock.output.as_ref() == Some(&o.wl)).or_else(|| sh.outputs.first()).ok_or_else(|| err_protocol("aucune sortie wl_output"))?;
             (out.logical, dock.scale)
         };
         let dock = dock_mut(sh, window)?;
@@ -412,15 +377,13 @@ impl DesktopBackend for WaylandBackend {
 
     fn set_input_region(&self, window: NativeWindowId, region: Option<&[PxRect]>) -> Result<()> {
         let mut g = self.inner.lock();
-        let (origin, scale) = g.dock_rect().ok_or_else(|| err_protocol("sortie du dock inconnue"))?;
         let dock = dock_mut(&mut g, window)?;
         match region {
             None => dock.surface.set_input_region(None), // toute la fenêtre
             Some(rects) => {
                 let reg = Region::new(&self.inner.compositor).map_err(err_protocol)?;
-                for r in rects {
-                    let l = layout::to_logical(compat::rect_from_px(*r), scale);
-                    reg.add(l.x - origin.x, l.y - origin.y, l.w, l.h); // coordonnées locales à la surface
+                for l in rects.iter().filter_map(|r| layout::input_rect(compat::rect_from_px(*r), dock.scale)) {
+                    reg.add(l.x, l.y, l.w, l.h);
                 }
                 dock.surface.set_input_region(Some(reg.wl_region()));
             }
@@ -487,11 +450,11 @@ impl DesktopBackend for WaylandBackend {
     fn set_window_icon_geometry(&self, id: WindowId, dock_window: NativeWindowId, rect: PxRect) -> Result<()> {
         let g = self.inner.lock();
         let dock = g.dock.as_ref().filter(|d| d.key() == dock_window).ok_or_else(|| err_no_window(dock_window))?;
-        let (origin, scale) = g.dock_rect().ok_or_else(|| err_protocol("sortie du dock inconnue"))?;
+        let scale = dock.scale;
         let t = g.toplevel(id.0).ok_or_else(|| err_no_window(id.0))?;
         // Coordonnées locales à la surface du dock, en pixels logiques (contrat du protocole).
         let l = layout::to_logical(compat::rect_from_px(rect), scale);
-        t.handle.set_rectangle(&dock.surface, l.x - origin.x, l.y - origin.y, l.w.max(0), l.h.max(0));
+        t.handle.set_rectangle(&dock.surface, l.x, l.y, l.w.max(0), l.h.max(0));
         drop(g);
         self.flush();
         Ok(())

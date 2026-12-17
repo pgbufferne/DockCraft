@@ -91,8 +91,16 @@ impl Inner {
         Ok(())
     }
 
-    /// `_NET_ACTIVE_WINDOW` : le WM désiconifie, change de bureau si besoin et donne le focus.
+    /// Bascule d'abord `_NET_CURRENT_DESKTOP` si la fenêtre est sur un autre bureau (requis par
+    /// Muffin/Cinnamon), puis envoie `_NET_ACTIVE_WINDOW`.
     pub(super) fn activate(&self, w: Window) -> Result<()> {
+        if let Ok(c) = self.conn.get_property(false, w, self.atoms._NET_WM_DESKTOP, AtomEnum::CARDINAL, 0, 1)
+            && let Ok(r) = c.reply()
+            && let Some(desk) = r.value32().and_then(|mut it| it.next())
+            && desk != ALL_DESKTOPS
+        {
+            self.send_to_wm(self.root, self.atoms._NET_CURRENT_DESKTOP, [desk, 0, 0, 0, 0])?;
+        }
         self.send_to_wm(w, self.atoms._NET_ACTIVE_WINDOW, [SOURCE_PAGER, 0, 0, 0, 0])
     }
 

@@ -19,9 +19,7 @@ use smithay_client_toolkit::reexports::{
         globals::{GlobalListContents, registry_queue_init},
         protocol::{wl_pointer, wl_registry},
     },
-    protocols_wlr::virtual_pointer::v1::client::{
-        zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
-    },
+    protocols_wlr::virtual_pointer::v1::client::{zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1},
 };
 
 /// Pointeur virtuel (wlroots) : donne un `wl_pointer` au seat d'un sway headless, qui n'a aucun périphérique.
@@ -36,7 +34,15 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for VpState {
     fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
 }
 impl Dispatch<ZwlrVirtualPointerManagerV1, ()> for VpState {
-    fn event(_: &mut Self, _: &ZwlrVirtualPointerManagerV1, _: <ZwlrVirtualPointerManagerV1 as smithay_client_toolkit::reexports::client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
+    fn event(
+        _: &mut Self,
+        _: &ZwlrVirtualPointerManagerV1,
+        _: <ZwlrVirtualPointerManagerV1 as smithay_client_toolkit::reexports::client::Proxy>::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
 }
 impl Dispatch<ZwlrVirtualPointerV1, ()> for VpState {
     fn event(_: &mut Self, _: &ZwlrVirtualPointerV1, _: <ZwlrVirtualPointerV1 as smithay_client_toolkit::reexports::client::Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
@@ -83,6 +89,9 @@ impl Drop for Kill {
         let _ = self.0.wait();
     }
 }
+
+/// Modificateurs vus par egui : ((Maj, Ctrl) courants, (Maj, Ctrl) portés par le dernier clic).
+type SeenMods = ((bool, bool), (Option<bool>, Option<bool>));
 
 const RED: [u8; 3] = [200, 30, 30];
 
@@ -187,10 +196,11 @@ fn egui_renders_into_layer_surface() {
 
     let t0 = Instant::now();
     let geo = loop {
-        if let Ok(g) = backend.window_geometry(win) {
-            if (g.w, g.h) == (pw, ph) && frames.load(Ordering::SeqCst) > 0 {
-                break g;
-            }
+        if let Ok(g) = backend.window_geometry(win)
+            && (g.w, g.h) == (pw, ph)
+            && frames.load(Ordering::SeqCst) > 0
+        {
+            break g;
         }
         assert!(t0.elapsed() < Duration::from_secs(10), "pas de rendu à la bonne taille (frames = {})", frames.load(Ordering::SeqCst));
         std::thread::sleep(Duration::from_millis(50));
@@ -219,10 +229,10 @@ fn egui_renders_into_layer_surface() {
         let end = Instant::now() + Duration::from_secs(8);
         loop {
             let left = end.checked_duration_since(Instant::now()).expect("fenêtre foot jamais apparue");
-            if let Ok(BackendEvent::Snapshot(sn)) = erx.recv_timeout(left) {
-                if let Some(w) = sn.windows.iter().find(|w| w.wm_class.as_deref() == Some("smoke-test")) {
-                    break w.id;
-                }
+            if let Ok(BackendEvent::Snapshot(sn)) = erx.recv_timeout(left)
+                && let Some(w) = sn.windows.iter().find(|w| w.wm_class.as_deref() == Some("smoke-test"))
+            {
+                break w.id;
             }
         }
     };
@@ -267,7 +277,7 @@ fn egui_renders_into_layer_surface() {
     std::thread::sleep(Duration::from_millis(300));
     for (name, is_shift) in [("shift", true), ("ctrl", false)] {
         let mut keys = Kill(Command::new("wtype").args(["-M", name, "-s", "2500", "-m", name]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("wtype"));
-        let held = |km: &std::sync::Mutex<((bool, bool), (Option<bool>, Option<bool>))>| {
+        let held = |km: &std::sync::Mutex<SeenMods>| {
             let k = km.lock().unwrap();
             if is_shift { k.0.0 } else { k.0.1 }
         };
@@ -285,5 +295,36 @@ fn egui_renders_into_layer_surface() {
     }
     vp.move_to(geo.x + 120, geo.y - 100); // hors du dock
     wait("sortie du dock", &mut || seen.lock().unwrap().0.is_none());
+
+    // ── Région d'entrée : rectangles en pixels physiques LOCAUX à la surface, divisés par l'échelle ──────────
+    // Zone cliquable = moitié gauche, sous une bande de 12 px (y local > 0) : un `wl_region.add` mal repéré (origine
+    // soustraite) donnerait un `y` négatif et rendrait le dock incliquable ; mal mis à l'échelle, une zone décalée.
+    let half = pw / 2;
+    backend.set_input_region(win, Some(&[PxRect::new(0, 12, half, ph - 12)])).expect("région d'entrée");
+    let l = |v: f64| v / scale as f64;
+    println!("EXPECT_INPUT_REGION {} {} {} {}", 0, l(12.0).floor() as i32, l(half as f64).ceil() as i32, l(ph as f64).ceil() as i32 - l(12.0).floor() as i32);
+    std::thread::sleep(Duration::from_millis(200));
+    let (y_in, y_top) = (geo.y + ph as i32 - 8, geo.y + 4);
+    wait("survol dans la zone cliquable", &mut || {
+        vp.move_to(geo.x + half as i32 / 2, y_in);
+        std::thread::sleep(Duration::from_millis(60));
+        seen.lock().unwrap().0.is_some()
+    });
+    wait("moitié droite non cliquable (le clic passe au travers)", &mut || {
+        vp.move_to(geo.x + half as i32 + half as i32 / 2, y_in);
+        std::thread::sleep(Duration::from_millis(60));
+        seen.lock().unwrap().0.is_none()
+    });
+    wait("bande haute (y local < 12 px) non cliquable", &mut || {
+        vp.move_to(geo.x + 20, y_top);
+        std::thread::sleep(Duration::from_millis(60));
+        seen.lock().unwrap().0.is_none()
+    });
+    backend.set_input_region(win, None).expect("région d'entrée réinitialisée");
+    wait("moitié droite de nouveau cliquable après `None`", &mut || {
+        vp.move_to(geo.x + half as i32 + half as i32 / 2, y_in);
+        std::thread::sleep(Duration::from_millis(60));
+        seen.lock().unwrap().0.is_some()
+    });
     host.stop();
 }

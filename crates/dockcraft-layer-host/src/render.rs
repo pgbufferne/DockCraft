@@ -48,12 +48,12 @@ impl HasDisplayHandle for WlDisplay {
 /// Backends wgpu compilés, dans l'ordre d'essai. Vulkan d'abord : n'instancier que lui évite de charger libEGL + le
 /// pilote GL de Mesa (≈ 28 Mio de RSS mesurés) quand Vulkan fonctionne ; GLES n'est qu'un repli.
 fn backend_order() -> Vec<wgpu::Backends> {
-    let mut v = Vec::new();
-    #[cfg(feature = "vulkan")]
-    v.push(wgpu::Backends::VULKAN);
-    #[cfg(feature = "gles")]
-    v.push(wgpu::Backends::GL);
-    v
+    vec![
+        #[cfg(feature = "vulkan")]
+        wgpu::Backends::VULKAN,
+        #[cfg(feature = "gles")]
+        wgpu::Backends::GL,
+    ]
 }
 
 fn init_gpu(display: usize, surface: usize, size_px: [u32; 2]) -> Result<Gpu, HostError> {
@@ -191,14 +191,7 @@ fn button(b: HostButton) -> egui::PointerButton {
     }
 }
 
-pub(crate) fn run<F>(
-    display: usize,
-    surface: usize,
-    rx: Receiver<Msg>,
-    rx_host: Receiver<HostEvent>,
-    repaint_tx: Sender<Msg>,
-    mut ui: F,
-) -> Result<(), HostError>
+pub(crate) fn run<F>(display: usize, surface: usize, rx: Receiver<Msg>, rx_host: Receiver<HostEvent>, repaint_tx: Sender<Msg>, mut ui: F) -> Result<(), HostError>
 where
     F: FnMut(&egui::Context, &FrameInfo) + Send + 'static,
 {
@@ -261,12 +254,7 @@ where
                     events.push(egui::Event::PointerMoved(pointer));
                 }
                 HostEvent::PointerLeft => events.push(egui::Event::PointerGone),
-                HostEvent::Button { pressed, button: b } => events.push(egui::Event::PointerButton {
-                    pos: pointer,
-                    button: button(b),
-                    pressed,
-                    modifiers: modifiers(mods),
-                }),
+                HostEvent::Button { pressed, button: b } => events.push(egui::Event::PointerButton { pos: pointer, button: button(b), pressed, modifiers: modifiers(mods) }),
                 HostEvent::Scroll { dx, dy } => events.push(egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(dx, dy),
@@ -295,9 +283,7 @@ where
 
         // ── egui ──────────────────────────────────────────────────────────────────────────────
         ctx.set_pixels_per_point(scale);
-        let mut viewport = egui::ViewportInfo::default();
-        viewport.native_pixels_per_point = Some(scale);
-        viewport.focused = Some(true);
+        let viewport = egui::ViewportInfo { native_pixels_per_point: Some(scale), focused: Some(true), ..Default::default() };
         let raw = egui::RawInput {
             viewport_id: egui::ViewportId::ROOT,
             viewports: std::iter::once((egui::ViewportId::ROOT, viewport)).collect(),
@@ -309,10 +295,10 @@ where
         };
         let info = FrameInfo { size_points: size_pts, pixels_per_point: scale };
         let mut out = ctx.run_ui(raw, |root_ui| ui(root_ui, &info));
-        if let Some(v) = out.viewport_output.get(&egui::ViewportId::ROOT) {
-            if v.repaint_delay != Duration::MAX {
-                repaint_at = Some(Instant::now() + v.repaint_delay);
-            }
+        if let Some(v) = out.viewport_output.get(&egui::ViewportId::ROOT)
+            && v.repaint_delay != Duration::MAX
+        {
+            repaint_at = Some(Instant::now() + v.repaint_delay);
         }
         // Curseur : egui le recalcule à chaque frame d'après ce qui est survolé ; on ne signale que les changements
         // (le backend mémorise le dernier choix et le rejoue à chaque entrée du pointeur).

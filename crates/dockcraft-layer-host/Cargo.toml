@@ -14,6 +14,8 @@ gles = ["wgpu/gles"]
 
 [dependencies]
 dockcraft-platform = { workspace = true, features = ["wayland"] }
+# `xkbcommon` : saisie clavier de la fenêtre `xdg_toplevel` (compilation : libxkbcommon-dev).
+smithay-client-toolkit = { workspace = true, features = ["xkbcommon"] }
 egui.workspace = true
 egui-wgpu.workspace = true
 wgpu.workspace = true

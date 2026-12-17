@@ -85,9 +85,12 @@ impl LayerHost {
         let (tx, rx) = mpsc::channel::<Msg>();
         let (tx_host, rx_host) = mpsc::channel::<HostEvent>();
         let wake_tx = tx.clone();
-        host_events(tx_host, Arc::new(move || {
-            let _ = wake_tx.send(Msg::Wake);
-        }))?;
+        host_events(
+            tx_host,
+            Arc::new(move || {
+                let _ = wake_tx.send(Msg::Wake);
+            }),
+        )?;
 
         let repaint_tx = tx.clone();
         let thread = std::thread::Builder::new()

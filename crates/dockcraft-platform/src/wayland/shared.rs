@@ -6,16 +6,16 @@ use super::state::State;
 use crate::backend::{DesktopSnapshot, WakeFn};
 use crate::desktop_entry::{DesktopIndex, WindowHints};
 use smithay_client_toolkit::compositor::CompositorState;
+use smithay_client_toolkit::reexports::client::protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface};
+use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
 use smithay_client_toolkit::reexports::protocols::wp::{
     fractional_scale::v1::client::{wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::WpFractionalScaleV1},
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
-use smithay_client_toolkit::reexports::client::protocol::{wl_output::WlOutput, wl_seat::WlSeat, wl_surface::WlSurface};
-use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle};
+use smithay_client_toolkit::reexports::protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
 use smithay_client_toolkit::seat::pointer::{CursorIcon, ThemedPointer};
 use smithay_client_toolkit::shell::wlr_layer::{LayerShell, LayerSurface};
 use std::sync::{Arc, Mutex, MutexGuard};
-use smithay_client_toolkit::reexports::protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::ZwlrForeignToplevelHandleV1;
 
 /// Tout ce qui est `Send + Sync` et accessible depuis n'importe quel thread.
 pub struct Inner {
@@ -115,12 +115,24 @@ pub enum HostButton {
 pub enum HostEvent {
     /// Taille logique confirmée par le compositeur et facteur d'échelle, éventuellement fractionnaire
     /// (`wp_fractional_scale_v1`) ; taille du buffer = `round(taille × échelle)`.
-    Configure { size: (u32, u32), scale: f32 },
-    PointerMoved { x: f32, y: f32 },
+    Configure {
+        size: (u32, u32),
+        scale: f32,
+    },
+    PointerMoved {
+        x: f32,
+        y: f32,
+    },
     PointerLeft,
-    Button { pressed: bool, button: HostButton },
+    Button {
+        pressed: bool,
+        button: HostButton,
+    },
     /// Défilement en points logiques, convention winit/egui : `dy > 0` = molette vers le haut.
-    Scroll { dx: f32, dy: f32 },
+    Scroll {
+        dx: f32,
+        dy: f32,
+    },
     /// Modificateurs clavier : n'arrive que pendant que le dock a le focus clavier (voir [`HostKeyboard`]).
     Modifiers(HostModifiers),
     /// Le compositeur a fermé la surface (ex. écran débranché) : l'hôte doit s'arrêter ou se recréer.
@@ -208,11 +220,7 @@ impl Dock {
         self.configured.filter(|s| s.0 > 0 && s.1 > 0).unwrap_or(self.requested)
     }
     pub fn zone(&self) -> i32 {
-        if self.reserve {
-            layout::exclusive_zone(self.edge, self.margin, self.size())
-        } else {
-            0
-        }
+        if self.reserve { layout::exclusive_zone(self.edge, self.margin, self.size()) } else { 0 }
     }
 }
 
@@ -233,10 +241,7 @@ impl Shared {
     /// Sortie du dock : celle où le compositeur l'a placé, sinon la première connue.
     pub fn dock_output(&self) -> Option<&OutputRec> {
         let dock = self.dock.as_ref()?;
-        dock.output
-            .as_ref()
-            .and_then(|o| self.outputs.iter().find(|r| &r.wl == o))
-            .or_else(|| self.outputs.first())
+        dock.output.as_ref().and_then(|o| self.outputs.iter().find(|r| &r.wl == o)).or_else(|| self.outputs.first())
     }
 
     /// Rectangle logique absolu théorique du dock + échelle de sa sortie.
@@ -272,13 +277,7 @@ pub fn views(sh: &Shared) -> Vec<View> {
     sh.toplevels
         .iter()
         .filter(|t| t.ready && !t.current.has_parent && !is_own_window(&t.current.app_id))
-        .map(|t| View {
-            id: t.id,
-            title: t.current.title.clone(),
-            app_id: t.current.app_id.clone(),
-            minimized: t.current.minimized,
-            activated: t.current.activated,
-        })
+        .map(|t| View { id: t.id, title: t.current.title.clone(), app_id: t.current.app_id.clone(), minimized: t.current.minimized, activated: t.current.activated })
         .collect()
 }
 
@@ -292,10 +291,7 @@ pub fn resolve_app_id(index: &DesktopIndex, app_id: &str) -> Option<String> {
 }
 
 pub fn build_snapshot(views: &[View], index: &DesktopIndex) -> DesktopSnapshot {
-    let windows = views
-        .iter()
-        .map(|v| compat::window_info(v.id, &v.title, &v.app_id, v.minimized, resolve_app_id(index, &v.app_id)))
-        .collect();
+    let windows = views.iter().map(|v| compat::window_info(v.id, &v.title, &v.app_id, v.minimized, resolve_app_id(index, &v.app_id))).collect();
     compat::snapshot(windows, views.iter().find(|v| v.activated).map(|v| v.id))
 }
 

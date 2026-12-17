@@ -37,6 +37,23 @@ pub fn to_logical(r: Rect, scale: f32) -> Rect {
     Rect::new(f(r.x), f(r.y), f(r.w), f(r.h))
 }
 
+/// Rectangle d'entrée **local à la surface** (pixels physiques, origine = coin haut-gauche de la surface) → rectangle
+/// logique pour `wl_surface.set_input_region` / `wl_region.add`, qui est en coordonnées de surface logiques.
+///
+/// Aucune origine à soustraire : l'appelant fournit déjà des coordonnées locales. L'arrondi **couvre** le rectangle
+/// physique (`floor` de l'origine, `ceil` du bord opposé) pour ne jamais laisser de bande morte de 1 px sur une échelle
+/// fractionnaire. `None` si le rectangle est vide.
+pub fn input_rect(r: Rect, scale: f32) -> Option<Rect> {
+    if r.w <= 0 || r.h <= 0 {
+        return None;
+    }
+    let s = scale.max(1.0);
+    let lo = |v: i32| (v as f32 / s).floor() as i32;
+    let hi = |v: i32| (v as f32 / s).ceil() as i32;
+    let (x0, y0, x1, y1) = (lo(r.x), lo(r.y), hi(r.x + r.w), hi(r.y + r.h));
+    Some(Rect::new(x0, y0, x1 - x0, y1 - y0))
+}
+
 /// Rectangle logique → physique (taille de buffer = `round(logique × échelle)`).
 pub fn to_physical(r: Rect, scale: f32) -> Rect {
     let s = scale.max(1.0);
@@ -120,6 +137,44 @@ mod tests {
         let p = Rect::new(200, 100, 400, 180);
         assert_eq!(to_logical(p, 2.0), Rect::new(100, 50, 200, 90));
         assert_eq!(to_physical(to_logical(p, 2.0), 2.0), p);
+    }
+
+    #[test]
+    fn input_region_is_local_and_divided_by_the_scale() {
+        // Dock en bas d'écran (la surface est à y ≈ 1000 de l'écran) : en coordonnées LOCALES la zone cliquable reste
+        // dans [0, hauteur[ — jamais de `y` négatif comme avec l'ancienne soustraction de l'origine (`add(429, -603, …)`).
+        // Surface 600×90 px physiques à l'échelle 1.5 = 400×60 logiques ; rangée d'icônes à y = 15 px (> 0).
+        let local = Rect::new(45, 15, 510, 60);
+        assert_eq!(input_rect(local, 1.5), Some(Rect::new(30, 10, 340, 40)));
+        // Toute la surface.
+        assert_eq!(input_rect(Rect::new(0, 0, 600, 90), 1.5), Some(Rect::new(0, 0, 400, 60)));
+        // Échelle entière : même résultat qu'une division exacte.
+        assert_eq!(input_rect(Rect::new(20, 10, 100, 50), 2.0), Some(Rect::new(10, 5, 50, 25)));
+        assert_eq!(input_rect(Rect::new(20, 10, 100, 50), 1.0), Some(Rect::new(20, 10, 100, 50)));
+    }
+
+    #[test]
+    fn input_region_rounding_covers_the_physical_rect() {
+        let s = 1.5_f32;
+        // Bords non alignés : la région logique doit contenir le rectangle physique (aucune bande non cliquable).
+        let r = Rect::new(46, 14, 100, 61);
+        let l = input_rect(r, s).unwrap();
+        assert_eq!(l, Rect::new(30, 9, 68, 41));
+        assert!(l.x as f32 * s <= r.x as f32 && (l.x + l.w) as f32 * s >= (r.x + r.w) as f32);
+        assert!(l.y as f32 * s <= r.y as f32 && (l.y + l.h) as f32 * s >= (r.y + r.h) as f32);
+        // 1.25 : même garantie.
+        let l = input_rect(Rect::new(7, 3, 41, 29), 1.25).unwrap();
+        assert!(l.x as f32 * 1.25 <= 7.0 && (l.x + l.w) as f32 * 1.25 >= 48.0 && l.y as f32 * 1.25 <= 3.0 && (l.y + l.h) as f32 * 1.25 >= 32.0);
+    }
+
+    #[test]
+    fn input_region_edge_cases() {
+        assert_eq!(input_rect(Rect::new(0, 0, 0, 10), 1.5), None);
+        assert_eq!(input_rect(Rect::new(0, 0, 10, -1), 1.5), None);
+        // Coordonnées négatives conservées (arrondi vers −∞), jamais clampées silencieusement.
+        assert_eq!(input_rect(Rect::new(-3, -3, 9, 9), 1.5), Some(Rect::new(-2, -2, 6, 6)));
+        // Échelle < 1 traitée comme 1 (même garde que `to_logical`).
+        assert_eq!(input_rect(Rect::new(4, 4, 8, 8), 0.0), Some(Rect::new(4, 4, 8, 8)));
     }
 
     #[test]

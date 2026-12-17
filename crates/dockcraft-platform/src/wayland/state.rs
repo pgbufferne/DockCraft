@@ -6,31 +6,28 @@ use super::shared::{self, Dock, Fields, HostButton, HostEvent, HostModifiers, In
 use crate::backend::BackendEvent;
 use smithay_client_toolkit::compositor::CompositorHandler;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::reexports::calloop::LoopHandle;
+use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
+use smithay_client_toolkit::reexports::client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface};
+use smithay_client_toolkit::reexports::client::{Connection, Dispatch, Proxy, QueueHandle, event_created_child};
 use smithay_client_toolkit::reexports::protocols::wp::{
-    fractional_scale::v1::client::{wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1, wp_fractional_scale_v1::{self, WpFractionalScaleV1}},
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
-use smithay_client_toolkit::reexports::calloop::timer::{TimeoutAction, Timer};
-use smithay_client_toolkit::reexports::calloop::LoopHandle;
-use smithay_client_toolkit::reexports::client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface};
-use smithay_client_toolkit::reexports::client::{
-    event_created_child, Connection, Dispatch, Proxy, QueueHandle,
-};
+use smithay_client_toolkit::reexports::protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::{self as handle_proto, ZwlrForeignToplevelHandleV1};
+use smithay_client_toolkit::reexports::protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::{self as manager_proto, ZwlrForeignToplevelManagerV1};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
-use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler, ThemeSpec};
-use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::wlr_layer::{LayerShellHandler, LayerSurface, LayerSurfaceConfigure};
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use std::sync::Arc;
 use std::time::Duration;
-use smithay_client_toolkit::reexports::protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_handle_v1::{
-    self as handle_proto, ZwlrForeignToplevelHandleV1,
-};
-use smithay_client_toolkit::reexports::protocols_wlr::foreign_toplevel::v1::client::zwlr_foreign_toplevel_manager_v1::{
-    self as manager_proto, ZwlrForeignToplevelManagerV1,
-};
 
 /// Coalescence des rafales d'événements (cf. contrat `start_event_stream`).
 const COALESCE: Duration = Duration::from_millis(25);
@@ -61,19 +58,8 @@ impl State {
             let scale = info.scale_factor.max(1);
             let scale_f = scale as f32;
             let (lx, ly) = info.logical_position.unwrap_or(info.location);
-            let (lw, lh) = info.logical_size.unwrap_or_else(|| {
-                info.modes
-                    .iter()
-                    .find(|m| m.current)
-                    .map(|m| (m.dimensions.0 / scale, m.dimensions.1 / scale))
-                    .unwrap_or((0, 0))
-            });
-            recs.push(OutputRec {
-                name: info.name.clone().unwrap_or_else(|| format!("output-{}", wl.id().protocol_id())),
-                wl,
-                logical: Rect::new(lx, ly, lw, lh),
-                scale: scale_f,
-            });
+            let (lw, lh) = info.logical_size.unwrap_or_else(|| info.modes.iter().find(|m| m.current).map(|m| (m.dimensions.0 / scale, m.dimensions.1 / scale)).unwrap_or((0, 0)));
+            recs.push(OutputRec { name: info.name.clone().unwrap_or_else(|| format!("output-{}", wl.id().protocol_id())), wl, logical: Rect::new(lx, ly, lw, lh), scale: scale_f });
         }
         self.inner.lock().outputs = recs;
         self.screen_dirty = true;
@@ -126,10 +112,10 @@ impl State {
     /// Envoie un événement à l'hôte de rendu (s'il est abonné) et le réveille.
     fn emit_host(&self, ev: HostEvent) {
         let sink = self.inner.lock().host.clone();
-        if let Some(sink) = sink {
-            if sink.tx.send(ev).is_ok() {
-                (sink.wake)();
-            }
+        if let Some(sink) = sink
+            && sink.tx.send(ev).is_ok()
+        {
+            (sink.wake)();
         }
     }
 
@@ -363,24 +349,11 @@ pub struct Marker;
 // ── zwlr_foreign_toplevel_management_v1 ──────────────────────────────────────────────────────
 
 impl Dispatch<ZwlrForeignToplevelManagerV1, Marker> for State {
-    fn event(
-        state: &mut Self,
-        _: &ZwlrForeignToplevelManagerV1,
-        event: manager_proto::Event,
-        _: &Marker,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
+    fn event(state: &mut Self, _: &ZwlrForeignToplevelManagerV1, event: manager_proto::Event, _: &Marker, _: &Connection, _: &QueueHandle<Self>) {
         match event {
             manager_proto::Event::Toplevel { toplevel } => {
                 let id = toplevel.id().protocol_id() as u64;
-                state.inner.lock().toplevels.push(Toplevel {
-                    handle: toplevel,
-                    id,
-                    pending: Fields::default(),
-                    current: Fields::default(),
-                    ready: false,
-                });
+                state.inner.lock().toplevels.push(Toplevel { handle: toplevel, id, pending: Fields::default(), current: Fields::default(), ready: false });
             }
             manager_proto::Event::Finished => {
                 let mut sh = state.inner.lock();
@@ -399,22 +372,15 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, Marker> for State {
 }
 
 impl Dispatch<ZwlrForeignToplevelHandleV1, Marker> for State {
-    fn event(
-        state: &mut Self,
-        proxy: &ZwlrForeignToplevelHandleV1,
-        event: handle_proto::Event,
-        _: &Marker,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
+    fn event(state: &mut Self, proxy: &ZwlrForeignToplevelHandleV1, event: handle_proto::Event, _: &Marker, _: &Connection, _: &QueueHandle<Self>) {
         use handle_proto::Event as E;
         match event {
             E::Title { title } => state.with_toplevel(proxy, |t| t.pending.title = title),
             E::AppId { app_id } => state.with_toplevel(proxy, |t| t.pending.app_id = app_id),
             E::State { state: raw } => {
                 let (mut minimized, mut activated) = (false, false);
-                for chunk in raw.chunks_exact(4) {
-                    match u32::from_ne_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) {
+                for chunk in raw.as_chunks::<4>().0 {
+                    match u32::from_ne_bytes(*chunk) {
                         x if x == handle_proto::State::Minimized as u32 => minimized = true,
                         x if x == handle_proto::State::Activated as u32 => activated = true,
                         _ => {}

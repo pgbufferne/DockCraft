@@ -29,24 +29,16 @@ impl Drop for Kill {
 }
 
 fn foot(app_id: &str, title: &str) -> Kill {
-    Kill(
-        Command::new("foot")
-            .args([format!("--app-id={app_id}"), format!("--title={title}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("foot"),
-    )
+    Kill(Command::new("foot").args([format!("--app-id={app_id}"), format!("--title={title}")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().expect("foot"))
 }
 
 fn wait_for(rx: &mpsc::Receiver<BackendEvent>, what: &str, pred: impl Fn(&DesktopSnapshot) -> bool) -> DesktopSnapshot {
     let end = Instant::now() + Duration::from_secs(8);
     while let Some(left) = end.checked_duration_since(Instant::now()) {
-        if let Ok(BackendEvent::Snapshot(s)) = rx.recv_timeout(left) {
-            if pred(&s) {
-                return s;
-            }
+        if let Ok(BackendEvent::Snapshot(s)) = rx.recv_timeout(left)
+            && pred(&s)
+        {
+            return s;
         }
     }
     panic!("événement attendu non reçu : {what}");
@@ -89,7 +81,8 @@ fn dock_surface_and_toplevel_lifecycle() {
     };
     assert_eq!(geo.bottom(), mon.bottom(), "collé au bord bas");
     assert_eq!(geo.x, want.x, "centré");
-    backend.set_input_region(win, Some(&[PxRect::new(geo.x, geo.y, 300, 80)])).expect("région d'entrée");
+    // Coordonnées LOCALES à la surface du dock (pas absolues).
+    backend.set_input_region(win, Some(&[PxRect::new(0, 0, 300, 80)])).expect("région d'entrée");
     backend.set_input_region(win, None).expect("région d'entrée réinitialisée");
     assert!(backend.window_geometry(win + 1).is_err(), "identifiant inconnu rejeté");
 
