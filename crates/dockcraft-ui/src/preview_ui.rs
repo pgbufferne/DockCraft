@@ -82,6 +82,33 @@ impl WindowPreviewPopup {
         )
     }
 
+    /// Taille demandée à l'hôte, en points.
+    pub fn surface_size(&self) -> Vec2 {
+        self.size()
+    }
+
+    /// Variante pour une surface `xdg_popup` sans `grab` : l'aperçu suit le survol (icône du Dock ou popup lui-même) et
+    /// se ferme `240 ms` après la perte de celui-ci.
+    pub fn show_hosted(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, ppp: f32, size: Vec2, dock_icon_hovered: bool) -> PreviewOutcome {
+        if self.windows.is_empty() {
+            return PreviewOutcome::Close;
+        }
+        let popup_hovered = ctx.input(|i| i.pointer.hover_pos().is_some());
+        let mut ui = crate::surface::root_ui(ctx, size);
+        let outcome = self.draw(&mut ui, icons, dark, ppp);
+        if !matches!(outcome, PreviewOutcome::Keep) {
+            return outcome;
+        }
+        let now = Instant::now();
+        if dock_icon_hovered || popup_hovered {
+            self.last_hovered = now;
+        } else if now.duration_since(self.last_hovered) > Duration::from_millis(240) {
+            return PreviewOutcome::Close;
+        }
+        ctx.request_repaint_after(Duration::from_millis(40));
+        PreviewOutcome::Keep
+    }
+
     // Fonction de dessin appelée à chaque image : ses paramètres sont tous nécessaires et indépendants.
     #[allow(clippy::too_many_arguments)]
     pub fn show(&mut self, ctx: &egui::Context, backend: &dyn DesktopBackend, icons: &mut IconLoader, dark: bool, ppp: f32, dock_icon_hovered: bool, outside_click: bool) -> PreviewOutcome {

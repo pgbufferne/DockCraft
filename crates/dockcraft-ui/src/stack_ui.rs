@@ -32,6 +32,8 @@ pub struct StackPopup {
     title: String,
     display: StackDisplay,
     entries: Vec<StackEntry>,
+    /// Point d'ancrage reçu à la création (points, repère de l'écran virtuel).
+    anchor: Pos2,
     pos: Pos2,
     size: Vec2,
     opened: Instant,
@@ -45,7 +47,33 @@ impl StackPopup {
         let entries = read_entries(&folder);
         let size = popup_size(display, entries.len());
         let pos = popup_origin(anchor, size, dock_pos, monitor);
-        Self { folder, title, display, entries, pos, size, opened: Instant::now(), focus_requested: false, styled: false, lang }
+        Self { folder, title, display, entries, anchor, pos, size, opened: Instant::now(), focus_requested: false, styled: false, lang }
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn anchor(&self) -> Pos2 {
+        self.anchor
+    }
+
+    /// Taille demandée à l'hôte, en points.
+    pub fn surface_size(&self) -> Vec2 {
+        self.size
+    }
+
+    /// Variante pour une surface `xdg_popup` : le compositeur ferme le popup au clic extérieur (`grab`) ; seuls Échap et
+    /// le choix d'une entrée sont traités ici.
+    pub fn show_hosted(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, ppp: f32, size: Vec2) -> StackOutcome {
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            return StackOutcome::Close;
+        }
+        let mut ui = crate::surface::root_ui(ctx, size);
+        match self.draw(&mut ui, icons, dark, ppp) {
+            Some(path) => StackOutcome::OpenPath(path),
+            None => StackOutcome::Keep,
+        }
     }
 
     pub fn show(&mut self, ctx: &egui::Context, backend: &dyn DesktopBackend, icons: &mut IconLoader, dark: bool, ppp: f32, outside_click: bool) -> StackOutcome {

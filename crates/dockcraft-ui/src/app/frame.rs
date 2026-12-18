@@ -42,6 +42,7 @@ impl DockApp {
     pub(super) fn logic_step(&mut self, ctx: &egui::Context) {
         self.poll_geometry(ctx);
         self.drain_events(ctx);
+        self.drain_host_events();
         self.drain_config_events(ctx);
         while let Ok(folder) = self.folder_pick_rx.try_recv() {
             self.add_stack_folder(ctx, folder);
@@ -70,11 +71,14 @@ impl DockApp {
     }
 
     /// Dessin du Dock, puis fenêtres flottantes. Sous un hôte layer-shell, les fenêtres flottantes (menu, lanceur, pile,
-    /// aperçu) sont désactivées : elles seraient rognées par la surface du Dock ; leurs demandes sont abandonnées.
+    /// aperçu) ne peuvent pas vivre dans la surface du Dock (elles y seraient rognées) : elles deviennent des surfaces
+    /// secondaires de l'hôte (`sync_surfaces`) ; sans hôte capable de les ouvrir, leurs demandes sont abandonnées.
     pub(super) fn ui_step(&mut self, ui: &mut egui::Ui) {
         self.paint(ui);
         let ctx = ui.ctx().clone();
-        if self.is_hosted() {
+        if self.surfaces_enabled() {
+            self.sync_surfaces();
+        } else if self.is_hosted() {
             self.launcher = None;
             self.menu = None;
             self.stack_popup = None;

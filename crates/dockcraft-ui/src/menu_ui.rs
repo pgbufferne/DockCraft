@@ -10,6 +10,7 @@
 //! le contenu de chaque menu sans interface graphique.
 
 use std::{
+    collections::HashSet,
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -214,6 +215,10 @@ struct Panel {
 
 pub struct MenuSession {
     root: Vec<MenuItem>,
+    /// Point d'ancrage reçu à la création (bord extérieur du Dock, points, repère de l'écran virtuel).
+    anchor: Pos2,
+    /// Sous-menus dépliés (hôte layer-shell : un `xdg_popup` ne peut pas en porter d'autres, les sous-menus se déplient en place).
+    expanded: HashSet<Vec<usize>>,
     monitor: Rect,
     panels: Vec<Panel>,
     opened: Instant,
@@ -239,7 +244,67 @@ impl MenuSession {
         let size = panel_size(&root);
         let pos = root_origin(anchor, edge, size, monitor);
         let now = Instant::now();
-        Self { root, monitor, panels: vec![Panel { path: Vec::new(), pos, size, via_row: None }], opened: now, had_focus: false, last_focus: now }
+        Self { root, anchor, expanded: HashSet::new(), monitor, panels: vec![Panel { path: Vec::new(), pos, size, via_row: None }], opened: now, had_focus: false, last_focus: now }
+    }
+
+    /// Point d'ancrage du menu (points, repère de l'écran virtuel).
+    pub fn anchor(&self) -> Pos2 {
+        self.anchor
+    }
+
+    /// Taille du panneau racine, en points : celle de la surface demandée à l'hôte.
+    pub fn size(&self) -> Vec2 {
+        self.panels[0].size
+    }
+
+    /// Variante pour une surface `xdg_popup` : un seul panneau remplit la surface, les sous-menus se déplient en place
+    /// (clic sur la ligne). La fermeture (clic extérieur, perte du focus) est à la charge du compositeur (`grab`) ;
+    /// seuls Échap et le choix d'une commande ferment ici.
+    pub fn show_hosted(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, size: Vec2) -> MenuOutcome {
+        let mut outcome = MenuOutcome::default();
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            outcome.close = true;
+            return outcome;
+        }
+        let c = colors(dark);
+        let ppp = ctx.pixels_per_point();
+        let mut rows = Vec::new();
+        flatten(&self.root, &mut Vec::new(), &self.expanded, &mut rows);
+        let mut toggled: Option<Vec<usize>> = None;
+
+        let mut ui = crate::surface::root_ui(ctx, size);
+        ui.painter().rect(ui.max_rect(), CornerRadius::from(10.0), c.card, Stroke::new(1.0, c.line), StrokeKind::Inside);
+        egui::Frame::NONE.inner_margin(Margin::same(PAD as i8)).show(&mut ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                for (depth, path, item) in &rows {
+                    match item {
+                        MenuItem::Separator => draw_separator(ui, &c, false),
+                        MenuItem::DoubleSeparator => draw_separator(ui, &c, true),
+                        MenuItem::Command { label, command, mark, icon, enabled } => {
+                            let resp = indented(ui, *depth, |ui| draw_row(ui, &c, icons, ppp, label, *mark, icon.as_ref(), *enabled, false, false));
+                            if *enabled && resp.clicked() {
+                                outcome.command = Some(command.clone());
+                                outcome.close = true;
+                            }
+                        }
+                        MenuItem::Submenu { label, icon, enabled, .. } => {
+                            let open = self.expanded.contains(path);
+                            let resp = indented(ui, *depth, |ui| draw_row(ui, &c, icons, ppp, label, Mark::None, icon.as_ref(), *enabled, true, open));
+                            if *enabled && resp.clicked() {
+                                toggled = Some(path.clone());
+                            }
+                        }
+                    }
+                }
+            });
+        });
+        if let Some(path) = toggled
+            && !self.expanded.remove(&path)
+        {
+            self.expanded.insert(path);
+        }
+        outcome
     }
 
     /// À appeler à chaque image tant que le menu doit rester ouvert ; ne plus l'appeler le ferme.
@@ -351,6 +416,36 @@ impl MenuSession {
 }
 
 // ───────────────────────────── dessin d'un panneau ─────────────────────────────
+
+/// Une ligne du menu aplati : profondeur, chemin depuis la racine, entrée.
+type FlatRow<'a> = (usize, Vec<usize>, &'a MenuItem);
+
+/// Aplatit le menu en ne gardant que les sous-menus dépliés (`expanded` : chemins des lignes ouvertes).
+fn flatten<'a>(items: &'a [MenuItem], path: &mut Vec<usize>, expanded: &HashSet<Vec<usize>>, out: &mut Vec<FlatRow<'a>>) {
+    for (i, item) in items.iter().enumerate() {
+        path.push(i);
+        out.push((path.len() - 1, path.clone(), item));
+        if let MenuItem::Submenu { items: sub, enabled: true, .. } = item
+            && expanded.contains(path)
+        {
+            flatten(sub, path, expanded, out);
+        }
+        path.pop();
+    }
+}
+
+/// Décale une ligne vers la droite selon sa profondeur (sous-menus dépliés).
+fn indented<R>(ui: &mut Ui, depth: usize, add: impl FnOnce(&mut Ui) -> R) -> R {
+    if depth == 0 {
+        return add(ui);
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(14.0 * depth as f32);
+        add(ui)
+    })
+    .inner
+}
 
 struct PanelResult {
     hovered: Option<(usize, Rect)>,

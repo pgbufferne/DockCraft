@@ -4,18 +4,22 @@
 //! L'hôte appelle [`HostedDock::frame`] à chaque image, depuis son propre thread (`FnMut + Send + 'static`) ; le contexte
 //! egui n'existe qu'à ce moment-là, donc `DockApp` est créé **à la première image**.
 //!
-//! Limites de la première intégration : une seule surface, donc ni menu contextuel, ni lanceur, ni pile de dossier,
-//! ni aperçu des fenêtres (leurs demandes sont abandonnées dans `ui_step`) ; les préférences s'ouvrent dans un
-//! processus séparé (`dockcraft --prefs-window`).
+//! Surfaces secondaires : si l'hôte les prend en charge (`connect_surfaces`), le Dock leur envoie des
+//! [`SurfaceCommand`] (menu, pile, aperçu…) et reçoit des [`HostEvent`] ; leur contenu est dessiné par
+//! [`SurfaceRenderer`] dans le contexte egui de chaque surface. Sans cette liaison (ou pour un genre non pris en charge),
+//! les demandes sont abandonnées dans `ui_step` et les préférences s'ouvrent dans un processus séparé
+//! (`dockcraft --prefs-window`).
 
 use std::{
     path::PathBuf,
-    sync::{Arc, OnceLock, mpsc},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, mpsc},
 };
 
 use dockcraft_core::{Config, DockPosition};
 use dockcraft_platform::{BackendError, DesktopBackend};
 use egui::{Pos2, Rect, Vec2};
+
+use crate::icons::IconLoader;
 
 use super::{
     DockApp, RunArgs, UiError,
@@ -36,28 +40,112 @@ enum State {
     Failed,
 }
 
+/// État partagé entre l'image du Dock et le rendu des surfaces secondaires. L'hôte les exécute toutes sur son thread de
+/// rendu, l'une après l'autre : le verrou n'est jamais disputé.
+type Shared = Arc<Mutex<State>>;
+
+fn lock(state: &Shared) -> MutexGuard<'_, State> {
+    state.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Ce que `HostedDock::connect_surfaces` prépare, remis au Dock à sa création (première image).
+struct Link {
+    commands: mpsc::Sender<SurfaceCommand>,
+    events: mpsc::Receiver<HostEvent>,
+    support: HostSurfaceSupport,
+    ctx: Arc<OnceLock<egui::Context>>,
+}
+
 /// Le Dock vu par un hôte de rendu externe.
 pub struct HostedDock {
-    state: State,
+    state: Shared,
     /// Identifiant natif de la surface, publié par le thread principal après `LayerHost::spawn`.
     native: Arc<OnceLock<u64>>,
+    link: Option<Link>,
+}
+
+/// Côté hôte de la liaison avec les surfaces secondaires (cf. [`HostedDock::connect_surfaces`]).
+pub struct SurfaceLink {
+    /// Demandes du Dock (`SurfaceCommand`), à exécuter par l'hôte.
+    pub commands: mpsc::Receiver<SurfaceCommand>,
+    /// Retour de l'hôte vers le Dock.
+    pub events: HostEvents,
+    /// Dessine le contenu des surfaces ouvertes.
+    pub renderer: SurfaceRenderer,
+}
+
+/// Envoie des [`HostEvent`] au Dock et le réveille. Clonable, utilisable depuis n'importe quel thread.
+#[derive(Clone)]
+pub struct HostEvents {
+    tx: mpsc::Sender<HostEvent>,
+    ctx: Arc<OnceLock<egui::Context>>,
+}
+
+impl HostEvents {
+    pub fn send(&self, event: HostEvent) {
+        let _ = self.tx.send(event);
+        // Le contexte du Dock n'existe qu'à la première image ; avant, l'événement attend dans le canal.
+        if let Some(ctx) = self.ctx.get() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// Fabrique le callback de rendu d'une surface secondaire. Ne retient le Dock que faiblement : quand l'hôte détruit le
+/// Dock (arrêt du rendu), les émetteurs du Dock se ferment comme avant.
+#[derive(Clone)]
+pub struct SurfaceRenderer {
+    state: Weak<Mutex<State>>,
+}
+
+impl SurfaceRenderer {
+    /// Callback `(contexte egui de la surface, taille en points, échelle)` à donner à l'hôte pour une surface de ce genre.
+    /// Chaque surface a son contexte egui, donc ses propres textures : elle a aussi son `IconLoader`, créé à sa première image.
+    pub fn ui_fn(&self, kind: SurfaceKind) -> Box<dyn FnMut(&egui::Context, Vec2, f32) + Send + 'static> {
+        let state = self.state.clone();
+        let mut icons: Option<IconLoader> = None;
+        Box::new(move |ctx, size_points, _pixels_per_point| {
+            let Some(shared) = state.upgrade() else { return };
+            let mut guard = lock(&shared);
+            let State::Running(app) = &mut *guard else { return };
+            let icons = icons.get_or_insert_with(|| app.new_surface_icons(ctx));
+            app.surface_frame(kind, ctx, icons, size_points);
+        })
+    }
 }
 
 impl HostedDock {
     /// `native` : rempli par l'appelant avec `LayerHost::native_window_id()` ; `quit` : reçoit `()` quand le Dock doit
     /// s'arrêter (`dockcraft --quit`, menu « Quitter », échec au démarrage). Quand l'hôte s'arrête, `quit` est fermé.
     pub fn new(args: RunArgs, native: Arc<OnceLock<u64>>, quit: mpsc::Sender<()>) -> Self {
-        Self { state: State::Pending(Box::new((args, quit))), native }
+        Self { state: Arc::new(Mutex::new(State::Pending(Box::new((args, quit))))), native, link: None }
+    }
+
+    /// Branche les surfaces secondaires : à appeler **avant** la première image. `support` dit lesquelles l'hôte sait
+    /// ouvrir ; les demandes des autres sont abandonnées (menu, pile, aperçu, lanceur) ou traitées autrement (préférences).
+    pub fn connect_surfaces(&mut self, support: HostSurfaceSupport) -> SurfaceLink {
+        let (commands, commands_rx) = mpsc::channel();
+        let (events_tx, events) = mpsc::channel();
+        let ctx = Arc::new(OnceLock::new());
+        self.link = Some(Link { commands, events, support, ctx: Arc::clone(&ctx) });
+        SurfaceLink { commands: commands_rx, events: HostEvents { tx: events_tx, ctx }, renderer: SurfaceRenderer { state: Arc::downgrade(&self.state) } }
     }
 
     /// Une image. `size_points` et `pixels_per_point` viennent de `dockcraft_layer_host::FrameInfo`.
     pub fn frame(&mut self, ctx: &egui::Context, size_points: Vec2, pixels_per_point: f32) {
-        if let State::Pending(_) = self.state
-            && let State::Pending(init) = std::mem::replace(&mut self.state, State::Failed)
+        let mut guard = lock(&self.state);
+        if let State::Pending(_) = *guard
+            && let State::Pending(init) = std::mem::replace(&mut *guard, State::Failed)
         {
             let (args, quit) = *init;
             match DockApp::new(ctx.clone(), args, Some(quit.clone())) {
-                Ok(app) => self.state = State::Running(Box::new(app)),
+                Ok(mut app) => {
+                    if let Some(link) = self.link.take() {
+                        let _ = link.ctx.set(ctx.clone());
+                        app.attach_surfaces(link.commands, link.events, link.support);
+                    }
+                    *guard = State::Running(Box::new(app));
+                }
                 Err(e) => {
                     tracing::error!("démarrage du Dock: {e}");
                     let _ = quit.send(());
@@ -65,7 +153,7 @@ impl HostedDock {
                 }
             }
         }
-        let State::Running(app) = &mut self.state else { return };
+        let State::Running(app) = &mut *guard else { return };
 
         if (ctx.pixels_per_point() - pixels_per_point).abs() > f32::EPSILON {
             ctx.set_pixels_per_point(pixels_per_point);
@@ -286,8 +374,9 @@ pub enum HostEvent {
     FilesDropped(FileDrop),
 }
 
-/// Ce que l'hôte sait faire ; tout à `false` pour l'hôte actuel (surface unique, pas de glisser-déposer).
-/// Le Dock s'en sert pour choisir entre la surface native et l'abandon décrit en tête de ce module.
+/// Ce que l'hôte sait faire ; tout à `false` pour un hôte à surface unique. Le Dock s'en sert pour choisir entre la
+/// surface native et l'abandon décrit en tête de ce module. `file_drop` : le glisser-déposer arrive dans l'entrée egui de
+/// la surface du Dock (`raw.hovered_files` / `raw.dropped_files`), pas par [`HostEvent::FilesDropped`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HostSurfaceSupport {
     pub popups: bool,
