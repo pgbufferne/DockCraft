@@ -136,7 +136,7 @@ impl Src {
     fn draw(&mut self) {
         let (w, h) = self.size;
         let (buffer, canvas) = self.pool.create_buffer(w as i32, h as i32, w as i32 * 4, wl_shm::Format::Argb8888).expect("buffer");
-        for px in canvas.chunks_exact_mut(4) {
+        for px in canvas.as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[200, 200, 40, 255]); // jaune, opaque
         }
         let surface = self.window.wl_surface();

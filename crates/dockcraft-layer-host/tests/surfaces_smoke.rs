@@ -51,7 +51,7 @@ fn shot_where(what: &str, cond: impl Fn(&Shot) -> bool) -> Shot {
 }
 
 fn count_near(s: &Shot, c: [u8; 3]) -> usize {
-    s.2.chunks_exact(3).filter(|p| near([p[0], p[1], p[2]], c)).count()
+    s.2.as_chunks::<3>().0.iter().filter(|p| near([p[0], p[1], p[2]], c)).count()
 }
 
 /// Interface qui peint tout l'arrière-plan d'une couleur unie et compte ses frames.
