@@ -1,7 +1,8 @@
 //! Session Wayland : le Dock est dessiné par `dockcraft-layer-host` (egui + wgpu dans une surface `wlr-layer-shell`).
 //!
 //! `dockcraft-ui` ne connaît pas l'hôte : ce module relie `HostedDock` (image par image) et `LayerHost` (thread de rendu),
-//! et exécute les `SurfaceCommand` du Dock (menus, piles, aperçus) avec les surfaces secondaires de l'hôte.
+//! et exécute les `SurfaceCommand` du Dock avec les surfaces secondaires de l'hôte : popups (menu, pile, aperçu), overlay
+//! (lanceur) et fenêtre `xdg_toplevel` (préférences).
 
 use std::{
     collections::HashMap,
@@ -14,7 +15,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use dockcraft_layer_host::{CloseFn, HostOptions, LayerHost, PopupOptions, SurfaceHandle};
+use dockcraft_layer_host::{CloseFn, HostOptions, LayerHost, OverlayOptions, PopupOptions, SurfaceHandle, ToplevelOptions};
 use dockcraft_ui::{HostEvent, HostEvents, HostSurfaceSupport, HostedDock, RunArgs, SurfaceCommand, SurfaceKind, SurfaceLink, SurfaceRenderer, SurfaceRequest};
 
 /// Ce que le thread principal attend : l'arrêt du Dock ou une demande de surface.
@@ -74,10 +75,12 @@ impl Surfaces {
                 let size = (p.size.x.round().max(1.0) as u32, p.size.y.round().max(1.0) as u32);
                 host.open_popup(PopupOptions { anchor_rect, size, grab: p.grab, on_close: Some(on_close) }, move |ctx, frame| draw(ctx, frame.size_points, frame.pixels_per_point))
             }
-            SurfaceRequest::Launcher(_) | SurfaceRequest::Preferences(_) => {
-                tracing::warn!("surface {kind:?} pas encore prise en charge par l'hôte");
-                self.events.send(HostEvent::SurfaceClosed(kind));
-                return;
+            SurfaceRequest::Launcher(l) => {
+                host.open_overlay(OverlayOptions { output: l.output, on_close: Some(on_close) }, move |ctx, frame| draw(ctx, frame.size_points, frame.pixels_per_point))
+            }
+            SurfaceRequest::Preferences(w) => {
+                let size = (w.size.x.round().max(1.0) as u32, w.size.y.round().max(1.0) as u32);
+                host.open_toplevel(ToplevelOptions { title: w.title, app_id: w.app_id.to_owned(), size, on_close: Some(on_close) }, move |ctx, frame| draw(ctx, frame.size_points, frame.pixels_per_point))
             }
         };
         match opened {
@@ -101,7 +104,7 @@ pub fn run(args: RunArgs) -> Result<()> {
     let native = Arc::new(OnceLock::new());
     let (quit_tx, quit_rx) = mpsc::channel::<()>();
     let mut dock = HostedDock::new(args, Arc::clone(&native), quit_tx);
-    let SurfaceLink { commands, events, renderer } = dock.connect_surfaces(HostSurfaceSupport { popups: true, ..Default::default() });
+    let SurfaceLink { commands, events, renderer } = dock.connect_surfaces(HostSurfaceSupport { popups: true, overlay: true, windows: true, file_drop: true });
 
     let host =
         LayerHost::spawn(HostOptions { output, ..Default::default() }, move |ctx, frame| dock.frame(ctx, frame.size_points, frame.pixels_per_point)).context("création de la surface layer-shell")?;

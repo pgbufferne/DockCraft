@@ -16,9 +16,9 @@ use dockcraft_core::config::HoverPreviewMode;
 use dockcraft_platform::launch;
 use egui::{Pos2, Rect, Vec2, vec2};
 
-use crate::{icons::IconLoader, preview_ui::PreviewOutcome, stack_ui::StackOutcome};
+use crate::{icons::IconLoader, launcher::Outcome, preview_ui::PreviewOutcome, settings_ui::PrefsWindow, stack_ui::StackOutcome};
 
-use super::{DockApp, HostEvent, HostSurfaceSupport, PopupKind, PopupRequest, SurfaceCommand, SurfaceKind, SurfaceRequest};
+use super::{DockApp, HostEvent, HostSurfaceSupport, OverlayRequest, PopupKind, PopupRequest, SurfaceCommand, SurfaceKind, SurfaceRequest, WindowRequest};
 
 /// Demande souhaitée pour un genre de surface : `None` = fermée ; la signature identifie le contenu (une autre signature
 /// remplace la surface ouverte).
@@ -117,6 +117,12 @@ impl DockApp {
             self.stack_popup = None;
             self.preview_popup = None;
         }
+        if !support.overlay {
+            self.launcher = None;
+        }
+        if self.prefs.as_ref().is_some_and(PrefsWindow::closed) {
+            self.prefs = None;
+        }
         // Comme `show_preview` : un menu, une pile ou le réglage « aperçu désactivé » suppriment l'aperçu.
         if self.menu.is_some() || self.stack_popup.is_some() || self.cfg.dock.hover_window_preview == HoverPreviewMode::Off {
             self.preview_popup = None;
@@ -124,7 +130,7 @@ impl DockApp {
 
         let ppp = self.dock_ctx.pixels_per_point();
         let edge = self.cfg.dock.position;
-        let mut wanted: Vec<Wanted> = Vec::with_capacity(3);
+        let mut wanted: Vec<Wanted> = Vec::with_capacity(5);
 
         let menu = self.menu.as_ref().map(|m| {
             let anchor = self.dock_anchor(m.anchor(), ppp);
@@ -144,6 +150,14 @@ impl DockApp {
         });
         wanted.push((SurfaceKind::WindowPreview, preview.as_ref().map_or(0, |p| p.0), preview.map(|p| p.1)));
 
+        let launcher = self.launcher.as_ref().map(|_| SurfaceRequest::Launcher(OverlayRequest { output: None, keyboard_exclusive: true }));
+        wanted.push((SurfaceKind::Launcher, 0, launcher));
+
+        // Les préférences ne sont créées dans le Dock que si l'hôte ouvre des fenêtres (sinon : processus séparé).
+        let title = dockcraft_core::i18n::strings(self.cfg.dock.language).menu_prefs;
+        let prefs = self.prefs.as_ref().filter(|_| support.windows).map(|_| SurfaceRequest::Preferences(WindowRequest::preferences(title, None)));
+        wanted.push((SurfaceKind::Preferences, 0, prefs));
+
         for command in plan_surfaces(&mut self.open_surfaces, wanted) {
             let _ = tx.send(command);
         }
@@ -157,9 +171,41 @@ impl DockApp {
             SurfaceKind::ContextMenu => self.frame_menu(ctx, icons, dark, size),
             SurfaceKind::FolderStack => self.frame_stack(ctx, icons, dark, size),
             SurfaceKind::WindowPreview => self.frame_preview(ctx, icons, dark, size),
-            SurfaceKind::Launcher | SurfaceKind::Preferences => {}
+            SurfaceKind::Launcher => self.frame_launcher(ctx, icons, dark, size),
+            SurfaceKind::Preferences => self.frame_prefs(ctx, size),
         }
         self.sync_surfaces();
+    }
+
+    fn frame_launcher(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, size: Vec2) {
+        let Some(mut launcher) = self.launcher.take() else { return };
+        let lang = self.cfg.dock.language;
+        match launcher.show_overlay(ctx, icons, dark, lang, size) {
+            Outcome::Keep => self.launcher = Some(launcher),
+            Outcome::Close => self.launcher_closed_at = Some(Instant::now()),
+            Outcome::Launch(entry) => match launch::launch_entry(&entry, None, &[]) {
+                Ok(()) => {
+                    self.bounce.insert(entry.id.clone(), (Instant::now(), true));
+                    self.dock_ctx.request_repaint(); // le rebond s'anime dans le Dock
+                }
+                Err(e) => tracing::warn!("lancement de « {} »: {e}", entry.name),
+            },
+        }
+    }
+
+    /// Préférences dans une fenêtre `xdg_toplevel` : les changements sont appliqués au Dock tout de suite (ce que fait
+    /// `logic_step` sous eframe), sans attendre sa prochaine image.
+    fn frame_prefs(&mut self, ctx: &egui::Context, size: Vec2) {
+        let changed = {
+            let Some(prefs) = self.prefs.as_mut() else { return };
+            let mut ui = crate::surface::root_ui(ctx, size);
+            prefs.show_in_root(&mut ui);
+            prefs.take_changed()
+        };
+        if let Some(cfg) = changed {
+            let dock_ctx = self.dock_ctx.clone();
+            self.set_config(&dock_ctx, cfg, true);
+        }
     }
 
     fn frame_menu(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, size: Vec2) {

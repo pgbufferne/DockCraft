@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Instant};
 
 use dockcraft_core::{IconRef, Language, PxRect};
 use dockcraft_platform::{AppEntry, AppIndex, DesktopBackend};
-use egui::{Color32, CornerRadius, FontId, Key, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{Color32, CornerRadius, FontId, Key, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use crate::icons::IconLoader;
 
@@ -102,6 +102,28 @@ impl Launcher {
 
         if !launcher_hovered && backend.any_pointer_button_down() && self.opened.elapsed().as_millis() > 250 {
             outcome = Outcome::Close;
+        }
+        outcome
+    }
+
+    /// Variante pour l'overlay plein écran de l'hôte layer-shell (couche `overlay`, clavier exclusif) : voile sur toute la
+    /// surface, panneau centré. Se ferme sur Échap ou sur un clic en dehors du panneau.
+    pub fn show_overlay(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, lang: Language, size: Vec2) -> Outcome {
+        let ppp = ctx.pixels_per_point();
+        let mut ui = crate::surface::root_ui(ctx, size);
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, CornerRadius::ZERO, Color32::from_black_alpha(if dark { 110 } else { 70 }));
+        let panel = Rect::from_center_size(pos2(full.center().x, full.center().y - 40.0), vec2(WIDTH.min(full.width()), HEIGHT.min(full.height())));
+
+        let mut outcome = Outcome::Keep;
+        let clicked_outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !panel.contains(p)));
+        if ctx.input(|i| i.key_pressed(Key::Escape)) || (clicked_outside && self.opened.elapsed().as_millis() > 250) {
+            outcome = Outcome::Close;
+        }
+        let mut panel_ui = ui.new_child(egui::UiBuilder::new().max_rect(panel));
+        let drawn = self.draw(&mut panel_ui, icons, dark, ppp, lang);
+        if !matches!(drawn, Outcome::Keep) {
+            outcome = drawn;
         }
         outcome
     }
