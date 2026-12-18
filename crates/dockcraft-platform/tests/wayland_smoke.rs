@@ -100,9 +100,10 @@ fn dock_surface_and_toplevel_lifecycle() {
     assert!(w.title.contains("Bonjour"), "titre: {:?}", w.title);
     assert!(!w.minimized);
 
-    // Rectangle d'icône (px physiques absolus) → le test annonce ce que le compositeur doit recevoir en
-    // `set_rectangle` : coordonnées LOCALES à la surface du dock, en unités logiques (ici échelle 1).
-    let icon = PxRect::new(geo.x + 10, geo.y + 8, 64, 64);
+    // Rectangle d'icône en pixels physiques LOCAUX à la surface du dock (origine = son coin haut-gauche), comme pour
+    // `set_input_region` → le test annonce ce que le compositeur doit recevoir en `set_rectangle` : les mêmes
+    // coordonnées en unités logiques (ici échelle 1).
+    let icon = PxRect::new(10, 8, 64, 64);
     println!("EXPECT_SET_RECTANGLE 10 8 64 64");
     backend.set_window_icon_geometry(w.id, win, icon).expect("set_window_icon_geometry");
 

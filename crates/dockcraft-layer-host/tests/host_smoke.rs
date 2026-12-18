@@ -236,10 +236,10 @@ fn egui_renders_into_layer_surface() {
             }
         }
     };
-    // Rectangle d'icône en pixels PHYSIQUES absolus ; attendu : (offset / échelle) arrondi, local à la surface.
+    // Rectangle d'icône en pixels PHYSIQUES LOCAUX à la surface du dock ; attendu : (valeur / échelle) arrondi.
     let r = |v: f64| (v / scale as f64).round() as i32;
     println!("EXPECT_SET_RECTANGLE {} {} {} {}", r(30.0), r(12.0), r(90.0), r(60.0));
-    backend.set_window_icon_geometry(id, win, PxRect::new(geo.x + 30, geo.y + 12, 90, 60)).expect("set_window_icon_geometry");
+    backend.set_window_icon_geometry(id, win, PxRect::new(30, 12, 90, 60)).expect("set_window_icon_geometry");
     std::thread::sleep(Duration::from_millis(200));
 
     // ── Entrée : pointeur, clic, molette ────────────────────────────────────────────────────────
