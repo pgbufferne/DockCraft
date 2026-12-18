@@ -87,24 +87,6 @@ impl Launcher {
                 self.styled = true;
             }
 
-            let (bg, fg, dim, accent, border) = if dark {
-                (
-                    Color32::from_rgba_unmultiplied(30, 32, 40, 242),
-                    Color32::from_rgb(236, 238, 244),
-                    Color32::from_rgb(150, 156, 170),
-                    Color32::from_rgba_unmultiplied(120, 150, 255, 70),
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 40),
-                )
-            } else {
-                (
-                    Color32::from_rgba_unmultiplied(248, 249, 252, 242),
-                    Color32::from_rgb(30, 32, 38),
-                    Color32::from_rgb(110, 116, 130),
-                    Color32::from_rgba_unmultiplied(60, 100, 230, 60),
-                    Color32::from_rgba_unmultiplied(0, 0, 0, 40),
-                )
-            };
-
             // Fermeture : Échap, demande du WM, ou perte du focus après l'avoir eu.
             let focused = ctx.input(|i| i.viewport().focused);
             self.had_focus |= focused == Some(true);
@@ -112,107 +94,138 @@ impl Launcher {
                 outcome = Outcome::Close;
             }
 
-            // Navigation clavier.
-            let total = self.filtered().len();
-            let moved = ctx.input(|i| {
-                let mut d: i64 = 0;
-                if i.key_pressed(Key::ArrowRight) {
-                    d += 1
-                }
-                if i.key_pressed(Key::ArrowLeft) {
-                    d -= 1
-                }
-                if i.key_pressed(Key::ArrowDown) {
-                    d += COLUMNS as i64
-                }
-                if i.key_pressed(Key::ArrowUp) {
-                    d -= COLUMNS as i64
-                }
-                d
-            });
-            if moved != 0 && total > 0 {
-                self.selected = (self.selected as i64 + moved).clamp(0, total as i64 - 1) as usize;
-                self.scroll_to_selected = true;
+            let drawn = self.draw(ui, icons, dark, ppp, lang);
+            if !matches!(drawn, Outcome::Keep) {
+                outcome = drawn;
             }
-            let enter = ctx.input(|i| i.key_pressed(Key::Enter));
-
-            egui::Frame::NONE.fill(bg).corner_radius(CornerRadius::from(18.0)).stroke(Stroke::new(1.0, border)).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
-                ui.visuals_mut().override_text_color = Some(fg);
-                let search =
-                    ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(s.search_hint).font(FontId::proportional(19.0)).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
-                if self.focus_search || !search.has_focus() {
-                    search.request_focus();
-                    self.focus_search = false;
-                }
-                if search.changed() {
-                    self.selected = 0;
-                    self.scroll_to_selected = true;
-                }
-                ui.add_space(10.0);
-
-                let list = self.filtered();
-                if list.is_empty() {
-                    let available = ui.available_size();
-                    ui.allocate_ui_with_layout(available, egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
-                        ui.label(egui::RichText::new(s.no_apps).color(dim).size(16.0));
-                    });
-                    return;
-                }
-                self.selected = self.selected.min(list.len() - 1);
-
-                let rows = list.len().div_ceil(COLUMNS);
-                let cell_w = (ui.available_width() - 14.0) / COLUMNS as f32;
-                let px = (ICON * ppp).ceil() as u32;
-
-                let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
-                if std::mem::take(&mut self.scroll_to_selected) {
-                    let pitch = ROW_H + ui.spacing().item_spacing.y;
-                    area = area.vertical_scroll_offset(((self.selected / COLUMNS) as f32 * pitch - (HEIGHT - 150.0) / 2.0 + ROW_H / 2.0).max(0.0));
-                }
-                area.show_rows(ui, ROW_H, rows, |ui, range| {
-                    for row in range {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            for col in 0..COLUMNS {
-                                let i = row * COLUMNS + col;
-                                let Some(entry) = list.get(i) else { break };
-                                let (rect, resp) = ui.allocate_exact_size(vec2(cell_w, ROW_H), Sense::click());
-                                let selected = i == self.selected;
-                                if selected || resp.hovered() {
-                                    ui.painter().rect(rect.shrink(3.0), CornerRadius::from(12.0), if selected { accent } else { accent.gamma_multiply(0.5) }, Stroke::NONE, StrokeKind::Inside);
-                                }
-                                let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 14.0 + ICON / 2.0), vec2(ICON, ICON));
-                                let icon = IconRef::Named(entry.icon.clone().unwrap_or_else(|| "application-x-executable".into()));
-                                match icons.texture(&icon, px) {
-                                    Some(tex) => {
-                                        ui.painter().image(tex, icon_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                                    }
-                                    None => {
-                                        ui.painter().rect_filled(icon_rect.shrink(4.0), CornerRadius::from(12.0), dim.gamma_multiply(0.35));
-                                    }
-                                }
-                                let name: String = if entry.name.chars().count() > 26 { entry.name.chars().take(25).collect::<String>() + "…" } else { entry.name.clone() };
-                                let galley = ui.painter().layout(name, FontId::proportional(12.5), fg, cell_w - 12.0);
-                                ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 14.0 + ICON + 8.0), galley, fg);
-                                if resp.clicked() {
-                                    outcome = Outcome::Launch(Arc::clone(entry));
-                                }
-                                if resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
-                                    self.selected = i;
-                                }
-                            }
-                        });
-                    }
-                });
-                if enter && let Some(e) = list.get(self.selected) {
-                    outcome = Outcome::Launch(Arc::clone(e));
-                }
-            });
         });
 
         if !launcher_hovered && backend.any_pointer_button_down() && self.opened.elapsed().as_millis() > 250 {
             outcome = Outcome::Close;
         }
+        outcome
+    }
+
+    /// Contenu du lanceur (recherche, navigation clavier, grille), indépendant de la fenêtre qui l'accueille :
+    /// viewport egui sous X11 / Windows, surface secondaire sous l'hôte layer-shell.
+    fn draw(&mut self, ui: &mut egui::Ui, icons: &mut IconLoader, dark: bool, ppp: f32, lang: Language) -> Outcome {
+        let s = dockcraft_core::i18n::strings(lang);
+        let ctx = ui.ctx().clone();
+        let mut outcome = Outcome::Keep;
+
+        let (bg, fg, dim, accent, border) = if dark {
+            (
+                Color32::from_rgba_unmultiplied(30, 32, 40, 242),
+                Color32::from_rgb(236, 238, 244),
+                Color32::from_rgb(150, 156, 170),
+                Color32::from_rgba_unmultiplied(120, 150, 255, 70),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 40),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(248, 249, 252, 242),
+                Color32::from_rgb(30, 32, 38),
+                Color32::from_rgb(110, 116, 130),
+                Color32::from_rgba_unmultiplied(60, 100, 230, 60),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 40),
+            )
+        };
+
+        // Navigation clavier.
+        let total = self.filtered().len();
+        let moved = ctx.input(|i| {
+            let mut d: i64 = 0;
+            if i.key_pressed(Key::ArrowRight) {
+                d += 1
+            }
+            if i.key_pressed(Key::ArrowLeft) {
+                d -= 1
+            }
+            if i.key_pressed(Key::ArrowDown) {
+                d += COLUMNS as i64
+            }
+            if i.key_pressed(Key::ArrowUp) {
+                d -= COLUMNS as i64
+            }
+            d
+        });
+        if moved != 0 && total > 0 {
+            self.selected = (self.selected as i64 + moved).clamp(0, total as i64 - 1) as usize;
+            self.scroll_to_selected = true;
+        }
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+
+        egui::Frame::NONE.fill(bg).corner_radius(CornerRadius::from(18.0)).stroke(Stroke::new(1.0, border)).inner_margin(egui::Margin::same(18)).show(ui, |ui| {
+            ui.visuals_mut().override_text_color = Some(fg);
+            let search = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(s.search_hint).font(FontId::proportional(19.0)).desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
+            if self.focus_search || !search.has_focus() {
+                search.request_focus();
+                self.focus_search = false;
+            }
+            if search.changed() {
+                self.selected = 0;
+                self.scroll_to_selected = true;
+            }
+            ui.add_space(10.0);
+
+            let list = self.filtered();
+            if list.is_empty() {
+                let available = ui.available_size();
+                ui.allocate_ui_with_layout(available, egui::Layout::centered_and_justified(egui::Direction::TopDown), |ui| {
+                    ui.label(egui::RichText::new(s.no_apps).color(dim).size(16.0));
+                });
+                return;
+            }
+            self.selected = self.selected.min(list.len() - 1);
+
+            let rows = list.len().div_ceil(COLUMNS);
+            let cell_w = (ui.available_width() - 14.0) / COLUMNS as f32;
+            let px = (ICON * ppp).ceil() as u32;
+
+            let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+            if std::mem::take(&mut self.scroll_to_selected) {
+                let pitch = ROW_H + ui.spacing().item_spacing.y;
+                area = area.vertical_scroll_offset(((self.selected / COLUMNS) as f32 * pitch - (HEIGHT - 150.0) / 2.0 + ROW_H / 2.0).max(0.0));
+            }
+            area.show_rows(ui, ROW_H, rows, |ui, range| {
+                for row in range {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for col in 0..COLUMNS {
+                            let i = row * COLUMNS + col;
+                            let Some(entry) = list.get(i) else { break };
+                            let (rect, resp) = ui.allocate_exact_size(vec2(cell_w, ROW_H), Sense::click());
+                            let selected = i == self.selected;
+                            if selected || resp.hovered() {
+                                ui.painter().rect(rect.shrink(3.0), CornerRadius::from(12.0), if selected { accent } else { accent.gamma_multiply(0.5) }, Stroke::NONE, StrokeKind::Inside);
+                            }
+                            let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 14.0 + ICON / 2.0), vec2(ICON, ICON));
+                            let icon = IconRef::Named(entry.icon.clone().unwrap_or_else(|| "application-x-executable".into()));
+                            match icons.texture(&icon, px) {
+                                Some(tex) => {
+                                    ui.painter().image(tex, icon_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                                }
+                                None => {
+                                    ui.painter().rect_filled(icon_rect.shrink(4.0), CornerRadius::from(12.0), dim.gamma_multiply(0.35));
+                                }
+                            }
+                            let name: String = if entry.name.chars().count() > 26 { entry.name.chars().take(25).collect::<String>() + "…" } else { entry.name.clone() };
+                            let galley = ui.painter().layout(name, FontId::proportional(12.5), fg, cell_w - 12.0);
+                            ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 14.0 + ICON + 8.0), galley, fg);
+                            if resp.clicked() {
+                                outcome = Outcome::Launch(Arc::clone(entry));
+                            }
+                            if resp.hovered() && ui.input(|i| i.pointer.delta() != egui::Vec2::ZERO) {
+                                self.selected = i;
+                            }
+                        }
+                    });
+                }
+            });
+            if enter && let Some(e) = list.get(self.selected) {
+                outcome = Outcome::Launch(Arc::clone(e));
+            }
+        });
         outcome
     }
 }

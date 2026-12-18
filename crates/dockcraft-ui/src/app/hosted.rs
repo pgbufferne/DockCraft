@@ -15,7 +15,7 @@ use std::{
 
 use dockcraft_core::{Config, DockPosition};
 use dockcraft_platform::{BackendError, DesktopBackend};
-use egui::{Id, LayerId, Pos2, Rect, Ui, UiBuilder, Vec2};
+use egui::{Pos2, Rect, Vec2};
 
 use super::{
     DockApp, RunArgs, UiError,
@@ -78,9 +78,8 @@ impl HostedDock {
         }
         app.logic_step(ctx);
 
-        // L'hôte exécute déjà `run_ui` : sa racine est empruntée (`Context::root_ui` y paniquerait). On bâtit donc la nôtre,
-        // sur la couche de fond, à la taille de la surface.
-        let mut ui = Ui::new(ctx.clone(), Id::unique("dockcraft-hosted-root"), UiBuilder::new().layer_id(LayerId::background()).max_rect(Rect::from_min_size(Pos2::ZERO, size_points)));
+        // La racine de l'hôte est empruntée : on bâtit la nôtre, à la taille de la surface (cf. `surface::root_ui`).
+        let mut ui = crate::surface::root_ui(ctx, size_points);
         app.ui_step(&mut ui);
         app.sync_icon_geometry(ctx, pixels_per_point);
     }

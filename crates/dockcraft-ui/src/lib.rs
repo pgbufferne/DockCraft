@@ -14,6 +14,7 @@ mod preview_ui;
 mod render;
 mod settings_ui;
 mod stack_ui;
+mod surface;
 mod visibility;
 #[cfg(feature = "wgpu")]
 mod wgpu_light;
