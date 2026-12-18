@@ -390,6 +390,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn host_events_wait_in_the_channel_until_the_dock_exists() {
+        let (tx, rx) = mpsc::channel();
+        let events = HostEvents { tx, ctx: Arc::new(OnceLock::new()) };
+        events.send(HostEvent::SurfaceClosed(SurfaceKind::Launcher)); // pas encore de contexte egui : ni panique ni réveil
+        assert_eq!(rx.try_recv(), Ok(HostEvent::SurfaceClosed(SurfaceKind::Launcher)));
+    }
+
+    #[test]
+    fn host_events_wake_the_dock_once_it_exists() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let ctx = egui::Context::default();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        ctx.set_request_repaint_callback({
+            let wakes = Arc::clone(&wakes);
+            move |_| {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let cell = Arc::new(OnceLock::new());
+        assert!(cell.set(ctx).is_ok());
+        let (tx, rx) = mpsc::channel();
+        HostEvents { tx, ctx: cell }.send(HostEvent::SurfaceClosed(SurfaceKind::Preferences));
+        assert_eq!(wakes.load(Ordering::SeqCst), 1);
+        assert!(rx.try_recv().is_ok());
+    }
+
+    #[test]
     fn a_request_reports_the_kind_it_replaces() {
         let anchor = Rect::from_min_size(Pos2::new(10.0, 4.0), Vec2::splat(48.0));
         let popup = SurfaceRequest::Popup(PopupRequest::new(PopupKind::FolderStack, anchor, DockPosition::Bottom, Vec2::new(300.0, 200.0)));

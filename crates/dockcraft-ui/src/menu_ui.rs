@@ -618,6 +618,29 @@ mod tests {
     }
 
     #[test]
+    fn hosted_menu_unfolds_submenus_in_place() {
+        let root = vec![cmd("a"), MenuItem::submenu("S", vec![cmd("b"), MenuItem::submenu("T", vec![cmd("c")])]), cmd("d")];
+        let rows = |expanded: &HashSet<Vec<usize>>| {
+            let mut out = Vec::new();
+            flatten(&root, &mut Vec::new(), expanded, &mut out);
+            out.into_iter().map(|(depth, path, _)| (depth, path)).collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&HashSet::new()), vec![(0, vec![0]), (0, vec![1]), (0, vec![2])], "tout est replié");
+        assert_eq!(rows(&HashSet::from([vec![1]])), vec![(0, vec![0]), (0, vec![1]), (1, vec![1, 0]), (1, vec![1, 1]), (0, vec![2])]);
+        // « T » n'apparaît que si « S » est ouvert : un chemin déplié sans parent ouvert ne montre rien.
+        assert_eq!(rows(&HashSet::from([vec![1, 1]])).len(), 3);
+        assert_eq!(rows(&HashSet::from([vec![1], vec![1, 1]])).iter().map(|(depth, _)| *depth).max(), Some(2));
+    }
+
+    #[test]
+    fn hosted_menu_keeps_a_disabled_submenu_folded() {
+        let root = vec![MenuItem::submenu("S", vec![cmd("b")]).disabled()];
+        let mut out = Vec::new();
+        flatten(&root, &mut Vec::new(), &HashSet::from([vec![0]]), &mut out);
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
     fn items_are_found_by_path() {
         let root = vec![cmd("a"), MenuItem::submenu("S", vec![cmd("b"), MenuItem::submenu("T", vec![cmd("c")])])];
         assert_eq!(items_at(&root, &[]).len(), 2);

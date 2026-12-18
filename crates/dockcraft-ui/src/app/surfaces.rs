@@ -254,3 +254,61 @@ impl DockApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use dockcraft_core::DockPosition;
+    use egui::pos2;
+
+    use super::*;
+
+    fn popup(kind: PopupKind) -> SurfaceRequest {
+        SurfaceRequest::Popup(PopupRequest::new(kind, Rect::from_min_size(pos2(10.0, 4.0), vec2(1.0, 1.0)), DockPosition::Bottom, vec2(200.0, 100.0)))
+    }
+
+    fn stack(sig: u64) -> Wanted {
+        (SurfaceKind::FolderStack, sig, Some(popup(PopupKind::FolderStack)))
+    }
+
+    #[test]
+    fn a_wanted_surface_is_opened_once_and_then_left_alone() {
+        let mut open = HashMap::new();
+        let first = plan_surfaces(&mut open, vec![stack(1)]);
+        assert_eq!(first, vec![SurfaceCommand::Open(popup(PopupKind::FolderStack))]);
+        // Au repos (rien ne change d'une image à l'autre) : aucune commande, donc aucun réveil de l'hôte.
+        assert!(plan_surfaces(&mut open, vec![stack(1)]).is_empty());
+    }
+
+    #[test]
+    fn another_signature_replaces_the_open_surface() {
+        let mut open = HashMap::new();
+        plan_surfaces(&mut open, vec![stack(1)]);
+        assert_eq!(plan_surfaces(&mut open, vec![stack(2)]).len(), 1, "autre dossier : la pile est rouverte");
+        assert!(plan_surfaces(&mut open, vec![stack(2)]).is_empty());
+    }
+
+    #[test]
+    fn a_surface_that_is_no_longer_wanted_is_closed_once() {
+        let mut open = HashMap::new();
+        plan_surfaces(&mut open, vec![stack(1)]);
+        let none = || vec![(SurfaceKind::FolderStack, 0, None)];
+        assert_eq!(plan_surfaces(&mut open, none()), vec![SurfaceCommand::Close(SurfaceKind::FolderStack)]);
+        assert!(plan_surfaces(&mut open, none()).is_empty());
+    }
+
+    #[test]
+    fn kinds_are_independent() {
+        let mut open = HashMap::new();
+        let wanted = vec![(SurfaceKind::ContextMenu, 7, Some(popup(PopupKind::ContextMenu))), (SurfaceKind::Launcher, 0, None), stack(1)];
+        assert_eq!(plan_surfaces(&mut open, wanted).len(), 2, "le lanceur absent ne génère rien");
+        let wanted = vec![(SurfaceKind::ContextMenu, 7, None), stack(1)];
+        assert_eq!(plan_surfaces(&mut open, wanted), vec![SurfaceCommand::Close(SurfaceKind::ContextMenu)], "la pile reste ouverte");
+    }
+
+    #[test]
+    fn anchors_are_expressed_in_the_dock_surface() {
+        // Dock en bas d'un écran 1080 px à l'échelle 2 : surface en (100, 900) px = (50, 450) pt dans l'écran virtuel.
+        assert_eq!(to_dock_local(pos2(60.0, 460.0), Some((100, 900)), 2.0), pos2(10.0, 10.0));
+        assert_eq!(to_dock_local(pos2(60.0, 460.0), None, 2.0), pos2(60.0, 460.0), "placement inconnu : repère inchangé");
+    }
+}
