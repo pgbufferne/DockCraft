@@ -21,7 +21,7 @@ use compat::{EventSender, Result, err_connection, err_no_window, err_protocol, e
 use dockcraft_core::{DockPosition, PxRect, WindowId};
 use layout::Edge;
 pub use layout::buffer_size;
-pub use secondary::{PopupSpec, ToplevelSpec, close_surface, open_overlay, open_popup, open_toplevel, set_surface_cursor};
+pub use secondary::{PopupSpec, ToplevelSpec, close_surface, dock_rect, open_overlay, open_popup, open_toplevel, set_surface_cursor};
 use shared::{Dock, HostSink, Inner, Shared, Stream};
 pub use shared::{HostButton, HostCursor, HostEvent, HostKeyboard, HostModifiers};
 use smithay_client_toolkit::compositor::{CompositorState, Region};

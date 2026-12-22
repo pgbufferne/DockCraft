@@ -1,28 +1,52 @@
-//! Boucle de rendu multi-surfaces : un thread, un `Device` wgpu partagé, et par surface un contexte egui, une surface
-//! wgpu et un `Renderer`. Événements du backend → `egui::RawInput`, `egui::Context::run_ui`, wgpu.
+//! Hôte de rendu multi-surfaces : un thread, un `Device` wgpu, **une seule `egui::Context` et un seul `Renderer`** pour
+//! toutes les surfaces (le dock, ses popups, l'overlay du lanceur, la fenêtre de préférences).
+//!
+//! Les surfaces secondaires ne sont pas demandées à l'hôte : l'interface les ouvre comme sous X11 / Windows avec
+//! `Context::show_viewport_immediate`, et l'hôte joue le rôle d'`eframe` (cf. `set_immediate_viewport_renderer`) : il crée la
+//! surface Wayland qui convient au viewport ([`classify`]), exécute le callback de l'UI dans une passe egui imbriquée, puis
+//! dessine le résultat. Un viewport que l'UI cesse d'appeler est fermé ; un viewport fermé par le compositeur (clic hors
+//! d'un popup avec `grab`…) reçoit `ViewportEvent::Close` à son prochain appel, comme une fenêtre fermée par le gestionnaire
+//! de fenêtres.
+//!
+//! Une `Context` partagée est indispensable : les textures d'icônes d'une `IconLoader` n'existent que dans la `Context` qui
+//! les a chargées, et un `Renderer` ne connaît que les textures de la sienne.
 
 use std::{
+    cell::RefCell,
+    collections::HashSet,
     ffi::c_void,
     ptr::NonNull,
+    rc::Rc,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc::{Receiver, Sender},
+        Arc, OnceLock,
+        mpsc::{self, Receiver, Sender},
     },
     time::{Duration, Instant},
 };
 
-use dockcraft_platform::wayland::{CursorIcon, HostButton, HostCursor, HostEvent, HostModifiers, buffer_size, close_surface, set_surface_cursor};
+use dockcraft_platform::{
+    WakeFn,
+    wayland::{
+        CursorIcon, HostButton, HostCursor, HostEvent, HostModifiers, PopupSpec, ToplevelSpec, buffer_size, close_surface, dock_rect, open_overlay, open_popup, open_toplevel, set_surface_cursor,
+    },
+};
+use egui::{ViewportId, ViewportIdPair};
 use egui_wgpu::{
     Renderer, RendererOptions, ScreenDescriptor,
     wgpu::{self, CurrentSurfaceTexture},
 };
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 
-use crate::{CloseFn, FrameInfo, HostError, Msg, keys::Xkb};
+use crate::{FrameInfo, GpuApi, HostError, Msg, keys::Xkb};
 
 fn gpu<E: std::fmt::Display>(e: E) -> HostError {
     HostError::Gpu(e.to_string())
+}
+
+/// wgpu signale ses erreurs de validation par une panique (gestionnaire d'erreurs non capturées par défaut) : pour une
+/// surface secondaire, elle ne doit fermer que cette surface, pas faire tomber tout le thread de rendu (donc le Dock).
+fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, HostError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| gpu(format!("{what} : erreur wgpu (voir la panique journalisée ci-dessus)")))
 }
 
 /// Ce que partagent toutes les surfaces : instance, adaptateur, périphérique et file.
@@ -31,11 +55,13 @@ struct Gpu {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Capacités de présentation (formats, modes alpha…), interrogées à la 1re surface puis réutilisées : toutes les
+    /// surfaces partagent le même `wl_display`, et chaque interrogation coûte des allers-retours avec le compositeur.
+    caps: OnceLock<wgpu::SurfaceCapabilities>,
 }
 
-/// Part GPU propre à une surface. `surface` est déclarée en dernier : elle est détruite après le `Renderer`.
+/// Part GPU propre à une surface (le `Renderer` est partagé : cf. [`Rt`]).
 struct SurfGpu {
-    renderer: Renderer,
     config: wgpu::SurfaceConfiguration,
     surface: wgpu::Surface<'static>,
 }
@@ -57,15 +83,51 @@ impl HasDisplayHandle for WlDisplay {
     }
 }
 
-/// Backends wgpu compilés, dans l'ordre d'essai. Vulkan d'abord : n'instancier que lui évite de charger libEGL + le
-/// pilote GL de Mesa (≈ 28 Mio de RSS mesurés) quand Vulkan fonctionne ; GLES n'est qu'un repli.
-fn backend_order() -> Vec<wgpu::Backends> {
-    vec![
+/// Backends wgpu compilés, dans l'ordre d'essai. Par défaut Vulkan d'abord : n'instancier que lui évite de charger libEGL + le
+/// pilote GL de Mesa (≈ 28 Mio de RSS mesurés) quand Vulkan fonctionne ; GLES n'est qu'un repli. `api` change l'ordre
+/// (l'autre backend reste en repli).
+///
+/// `DOCKCRAFT_WGPU_BACKEND=vulkan|gl` (diagnostic) n'essaie que ce backend, sans repli.
+fn backend_order(api: GpuApi) -> Vec<wgpu::Backends> {
+    let all = vec![
         #[cfg(feature = "vulkan")]
         wgpu::Backends::VULKAN,
         #[cfg(feature = "gles")]
         wgpu::Backends::GL,
-    ]
+    ];
+    let forced = match std::env::var("DOCKCRAFT_WGPU_BACKEND").map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Ok("vulkan") => Some(wgpu::Backends::VULKAN),
+        Ok("gl" | "gles") => Some(wgpu::Backends::GL),
+        Ok(other) if !other.is_empty() => {
+            tracing::warn!("DOCKCRAFT_WGPU_BACKEND={other} inconnu (vulkan ou gl) : ordre par défaut");
+            None
+        }
+        _ => None,
+    };
+    order_backends(all, api, forced)
+}
+
+/// Cœur pur de [`backend_order`] : `forced` l'emporte et exclut tout repli ; sinon `api` passe en tête.
+fn order_backends(all: Vec<wgpu::Backends>, api: GpuApi, forced: Option<wgpu::Backends>) -> Vec<wgpu::Backends> {
+    if let Some(wanted) = forced {
+        if all.contains(&wanted) {
+            return vec![wanted];
+        }
+        tracing::warn!("backend {wanted:?} non compilé : ordre par défaut");
+    }
+    let preferred = match api {
+        GpuApi::Auto => None,
+        GpuApi::Vulkan => Some(wgpu::Backends::VULKAN),
+        GpuApi::Gl => Some(wgpu::Backends::GL),
+    };
+    let mut order = all;
+    if let Some(preferred) = preferred
+        && let Some(i) = order.iter().position(|b| *b == preferred)
+    {
+        let backend = order.remove(i);
+        order.insert(0, backend);
+    }
+    order
 }
 
 fn make_surface(instance: &wgpu::Instance, display: NonNull<c_void>, surface: NonNull<c_void>) -> Result<wgpu::Surface<'static>, HostError> {
@@ -81,12 +143,12 @@ fn make_surface(instance: &wgpu::Instance, display: NonNull<c_void>, surface: No
 }
 
 /// Crée l'instance, choisit l'adaptateur avec la 1re surface (Vulkan d'abord, GLES en repli) et ouvre le périphérique.
-fn init_gpu(display: usize, surface: usize) -> Result<(Gpu, wgpu::Surface<'static>), HostError> {
+fn init_gpu(display: usize, surface: usize, api: GpuApi) -> Result<(Gpu, wgpu::Surface<'static>), HostError> {
     let display = NonNull::new(display as *mut c_void).ok_or_else(|| gpu("wl_display nul"))?;
     let surface_ptr = NonNull::new(surface as *mut c_void).ok_or_else(|| gpu("wl_surface nul"))?;
     let mut last_err = gpu("aucun backend wgpu compilé (features `vulkan` / `gles`)");
 
-    for backends in backend_order() {
+    for backends in backend_order(api) {
         let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(WlDisplay(display)));
         desc.backends = backends;
         let instance = wgpu::Instance::new(desc);
@@ -117,16 +179,24 @@ fn init_gpu(display: usize, surface: usize) -> Result<(Gpu, wgpu::Surface<'stati
             ..Default::default()
         }))
         .map_err(gpu)?;
-        return Ok((Gpu { instance, adapter, device, queue }, surf));
+        return Ok((Gpu { instance, adapter, device, queue, caps: OnceLock::new() }, surf));
     }
     Err(last_err)
 }
 
-/// Configure une surface (format, alpha, présentation) et lui associe son `Renderer`.
-fn configure_surface(gpu_state: &Gpu, adapter_surface: wgpu::Surface<'static>, size_px: [u32; 2]) -> Result<SurfGpu, HostError> {
-    let caps = adapter_surface.get_capabilities(&gpu_state.adapter);
+/// Configure une surface (format, alpha, présentation). `want` : format du `Renderer` partagé, que toute surface doit
+/// reprendre (`None` pour la 1re surface, qui le fixe).
+fn configure_surface(gpu_state: &Gpu, adapter_surface: wgpu::Surface<'static>, size_px: [u32; 2], main: bool, want: Option<wgpu::TextureFormat>) -> Result<(SurfGpu, wgpu::TextureFormat), HostError> {
+    let caps_started = Instant::now();
+    let cached = gpu_state.caps.get().is_some();
+    let caps = gpu_state.caps.get_or_init(|| adapter_surface.get_capabilities(&gpu_state.adapter));
+    tracing::debug!("configure_surface : capacités {} en {:?}", if cached { "en cache" } else { "interrogées" }, caps_started.elapsed());
     // egui écrit dans un framebuffer linéaire (non sRGB) en alpha prémultiplié.
-    let format = caps.formats.iter().copied().find(|f| !f.is_srgb()).or(caps.formats.first().copied()).ok_or_else(|| gpu("aucun format de surface"))?;
+    let format = match want {
+        Some(f) if caps.formats.contains(&f) => f,
+        Some(f) => return Err(gpu(format!("la surface ne propose pas le format {f:?} du Renderer partagé"))),
+        None => caps.formats.iter().copied().find(|f| !f.is_srgb()).or(caps.formats.first().copied()).ok_or_else(|| gpu("aucun format de surface"))?,
+    };
     let alpha_mode = [wgpu::CompositeAlphaMode::PreMultiplied, wgpu::CompositeAlphaMode::PostMultiplied]
         .into_iter()
         .find(|m| caps.alpha_modes.contains(m))
@@ -141,13 +211,16 @@ fn configure_surface(gpu_state: &Gpu, adapter_surface: wgpu::Surface<'static>, s
         width: size_px[0].max(1),
         height: size_px[1].max(1),
         present_mode: wgpu::PresentMode::Fifo, // calé sur les frame callbacks : pas de redessin inutile
-        desired_maximum_frame_latency: 2,
+        // Un popup ou une fenêtre de réglages n'a pas besoin de la profondeur du dock : moins d'images de swapchain à
+        // allouer et à déclarer au compositeur (Mesa : un tampon dmabuf par image) à chaque ouverture.
+        desired_maximum_frame_latency: if main { 2 } else { 1 },
         alpha_mode,
         view_formats: vec![],
     };
+    let started = Instant::now();
     adapter_surface.configure(&gpu_state.device, &config);
-    let renderer = Renderer::new(&gpu_state.device, format, RendererOptions::default());
-    Ok(SurfGpu { renderer, config, surface: adapter_surface })
+    tracing::debug!("configure_surface : surface.configure {:?}", started.elapsed());
+    Ok((SurfGpu { config, surface: adapter_surface }, format))
 }
 
 /// `egui::CursorIcon` → curseur Wayland (noms CSS / `cursor-icon`, donc `wp_cursor_shape_v1` ou thème xcursor).
@@ -212,42 +285,95 @@ fn button(b: HostButton) -> egui::PointerButton {
 
 pub(crate) type UiFn = Box<dyn FnMut(&egui::Context, &FrameInfo) + Send>;
 
-/// Description d'une surface à gérer, créée côté appelant (les pointeurs natifs ne sont pas `Send` : ils voyagent en `usize`).
+/// Le dock : seule surface connue au départ, créée par l'appelant (les pointeurs natifs ne sont pas `Send` : ils voyagent en `usize`).
 pub(crate) struct Init {
     pub key: u64,
     pub display: usize,
     pub surface: usize,
     pub rx_host: Receiver<HostEvent>,
     pub ui: UiFn,
-    pub open: Arc<AtomicBool>,
-    pub on_close: Option<CloseFn>,
-    /// Surface principale (le dock) : sa fermeture arrête tout l'hôte.
-    pub main: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Dock,
+    Popup,
+    Overlay,
+    Toplevel,
+}
+
+/// Surface Wayland qui convient à un viewport egui.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// `xdg_popup` ; `grab` : un clic dehors le ferme.
+    Popup { grab: bool },
+    /// Layer-surface `overlay`, clavier exclusif (lanceur).
+    Overlay,
+    /// `xdg_toplevel` décoré (préférences).
+    Toplevel,
+}
+
+/// Choisit la surface d'un viewport d'après son `ViewportBuilder` — ce que l'UI déclare déjà pour X11 :
+/// * type de fenêtre menu / utilitaire / info-bulle → popup (sans `grab` pour une info-bulle ou l'aperçu `…-preview`, qui
+///   suit le survol et ne prend pas le focus) ;
+/// * fenêtre normale sans décoration → overlay (le lanceur) ;
+/// * le reste → fenêtre `xdg_toplevel`.
+pub(crate) fn classify(b: &egui::ViewportBuilder) -> Kind {
+    use egui::X11WindowType as T;
+    let app_id = b.app_id.as_deref().unwrap_or("");
+    match b.window_type {
+        Some(T::Tooltip) => Kind::Popup { grab: false },
+        Some(T::PopupMenu | T::DropdownMenu | T::Menu | T::Utility) => Kind::Popup { grab: !app_id.ends_with("-preview") },
+        _ if b.decorations == Some(false) => Kind::Overlay,
+        _ => Kind::Toplevel,
+    }
+}
+
+/// Rectangle d'ancrage `(x, y, 1, 1)` d'un popup, **dans le repère de son parent** (le protocole l'exige à l'intérieur de la
+/// géométrie du parent). `desired` : position voulue par l'UI (points, repère de l'écran) ; `parent_origin` / `parent_size` :
+/// coin haut-gauche et taille du parent dans ce même repère.
+/// * parent = dock : le compositeur ouvre le popup du côté opposé au bord, centré sur l'ancre → on ancre sur le centre voulu ;
+/// * parent = popup (cascade) : le popup s'ouvre à droite de son parent → on ancre sur son bord droit, à la hauteur voulue.
+pub(crate) fn popup_anchor(desired: egui::Pos2, size: egui::Vec2, parent_origin: egui::Pos2, parent_size: egui::Vec2, parent_is_dock: bool) -> (i32, i32, u32, u32) {
+    let rel = desired - parent_origin;
+    let point = if parent_is_dock { rel + size / 2.0 } else { rel };
+    let x = point.x.round().clamp(0.0, (parent_size.x - 1.0).max(0.0)) as i32;
+    let y = point.y.round().clamp(0.0, (parent_size.y - 1.0).max(0.0)) as i32;
+    (x, y, 1, 1)
 }
 
 struct Surf {
     key: u64,
+    viewport: ViewportId,
+    role: Role,
+    /// Ordre de création : un popup se détruit avant ceux qu'il porte (les plus récents d'abord).
+    seq: u64,
     display: usize,
     surface_ptr: usize,
     rx_host: Receiver<HostEvent>,
-    ui: UiFn,
-    open: Arc<AtomicBool>,
-    on_close: Option<CloseFn>,
-    main: bool,
-    ctx: egui::Context,
     gpu: Option<SurfGpu>,
+    /// Taille logique demandée à l'ouverture, utilisée tant que le compositeur n'en a pas confirmé une.
+    requested: egui::Vec2,
     size_pts: egui::Vec2, // taille logique confirmée
     scale: f32,
+    /// Popups : clé du parent (`None` = le dock) et position relative à lui, annoncée par le compositeur.
+    parent_key: Option<u64>,
+    placed: Option<(i32, i32)>,
     pointer: egui::Pos2,
     mods: egui::Modifiers,
+    kb_focused: bool,
     events: Vec<egui::Event>,
     hovered: Vec<egui::HoveredFile>,
     dropped: Vec<egui::DroppedFileHandle>,
     repaint_at: Option<Instant>,
     dirty: bool,
     last_cursor: Option<HostCursor>,
-    pending_free: Vec<egui::TextureId>,
     closed: bool,
+    /// Fermée par le compositeur : l'UI doit l'apprendre (`ViewportEvent::Close`) au lieu de la voir rouverte.
+    dismissed: bool,
+    /// Création de la surface et 1re image présentée (mesure du délai d'affichage, journal `debug`).
+    born: Instant,
+    presented: bool,
 }
 
 /// Répétition de la touche maintenue (le compositeur ne la génère pas : c'est au client de le faire).
@@ -260,48 +386,76 @@ struct Repeat {
 /// État commun à toutes les surfaces.
 struct Rt {
     gpu: Option<Gpu>,
+    /// API graphique préférée (cf. `GpuApi`), lue à la création du périphérique.
+    api: GpuApi,
+    /// `Renderer` unique, créé à la 1re surface avec son format.
+    renderer: Option<Renderer>,
+    format: Option<wgpu::TextureFormat>,
     xkb: Xkb,
     /// (débit Hz, délai ms) annoncés par le compositeur.
     repeat_cfg: (i32, i32),
     repeat: Option<Repeat>,
+    /// Textures à libérer après une image réellement présentée (elles survivent à une image sautée).
+    pending_free: Vec<egui::TextureId>,
 }
 
 impl Surf {
-    fn new(i: Init, tx_self: &Sender<Msg>) -> Self {
-        let ctx = egui::Context::default();
-        let (tx, key) = (tx_self.clone(), i.key);
-        ctx.set_request_repaint_callback(move |info| {
-            let _ = tx.send(Msg::Repaint(key, info.delay));
-        });
+    /// `native` : `wl_display` et `wl_surface` (pointeurs natifs en `usize`, car non `Send`).
+    fn new(key: u64, viewport: ViewportId, role: Role, seq: u64, native: (usize, usize), rx_host: Receiver<HostEvent>, requested: egui::Vec2) -> Self {
         Self {
-            key: i.key,
-            display: i.display,
-            surface_ptr: i.surface,
-            rx_host: i.rx_host,
-            ui: i.ui,
-            open: i.open,
-            on_close: i.on_close,
-            main: i.main,
-            ctx,
+            key,
+            viewport,
+            role,
+            seq,
+            display: native.0,
+            surface_ptr: native.1,
+            rx_host,
             gpu: None,
+            requested,
             size_pts: egui::Vec2::ZERO,
             scale: 1.0,
+            parent_key: None,
+            placed: None,
             pointer: egui::Pos2::ZERO,
             mods: egui::Modifiers::NONE,
+            kb_focused: false,
             events: Vec::new(),
             hovered: Vec::new(),
             dropped: Vec::new(),
-            repaint_at: Some(Instant::now()),
+            repaint_at: None,
             dirty: true,
             last_cursor: None,
-            pending_free: Vec::new(),
             closed: false,
+            dismissed: false,
+            born: Instant::now(),
+            presented: false,
         }
+    }
+
+    fn due(&self) -> bool {
+        self.repaint_at.is_some_and(|at| Instant::now() >= at)
     }
 
     fn request_repaint(&mut self, delay: Duration) {
         let at = Instant::now() + delay;
         self.repaint_at = Some(self.repaint_at.map_or(at, |cur| cur.min(at)));
+    }
+
+    /// Taille logique à donner à egui : celle du compositeur, sinon celle demandée.
+    fn screen_size(&self) -> egui::Vec2 {
+        if self.size_pts.x >= 1.0 && self.size_pts.y >= 1.0 { self.size_pts } else { self.requested }
+    }
+
+    fn viewport_info(&self, events: Vec<egui::ViewportEvent>) -> egui::ViewportInfo {
+        let size = self.screen_size();
+        egui::ViewportInfo {
+            events,
+            native_pixels_per_point: Some(self.scale),
+            inner_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            // Un dock et ses popups n'ont pas de focus clavier à eux ; le lanceur et les préférences, si.
+            focused: Some(matches!(self.role, Role::Dock | Role::Popup) || self.kb_focused),
+            ..Default::default()
+        }
     }
 
     /// Crée la surface wgpu à la 1re `configure` (attacher un buffer avant est une erreur de protocole), puis la redimensionne.
@@ -319,10 +473,11 @@ impl Surf {
                 g.config.width = bw.max(1);
                 g.config.height = bh.max(1);
                 if let Some(shared) = &rt.gpu {
-                    g.surface.configure(&shared.device, &g.config);
+                    guarded("reconfiguration de la surface", || g.surface.configure(&shared.device, &g.config))?;
                 }
             }
             None => {
+                let gpu_started = Instant::now();
                 let (display, surface) = (self.display, self.surface_ptr);
                 let surf = match rt.gpu.as_ref() {
                     Some(shared) => make_surface(
@@ -331,12 +486,23 @@ impl Surf {
                         NonNull::new(surface as *mut c_void).ok_or_else(|| gpu("wl_surface nul"))?,
                     )?,
                     None => {
-                        let (g, surf) = init_gpu(display, surface)?;
+                        let (g, surf) = init_gpu(display, surface, rt.api)?;
                         rt.gpu = Some(g);
                         surf
                     }
                 };
-                self.gpu = Some(configure_surface(rt.gpu.as_ref().expect("gpu initialisé"), surf, [bw, bh])?);
+                let shared = rt.gpu.as_ref().expect("gpu initialisé");
+                let main = self.role == Role::Dock;
+                let want = rt.format;
+                let (surf_gpu, format) = guarded("configuration de la surface", || configure_surface(shared, surf, [bw, bh], main, want))??;
+                if rt.renderer.is_none() {
+                    let renderer_started = Instant::now();
+                    rt.renderer = Some(Renderer::new(&shared.device, format, RendererOptions::default()));
+                    rt.format = Some(format);
+                    tracing::debug!("Renderer partagé créé en {:?}", renderer_started.elapsed());
+                }
+                self.gpu = Some(surf_gpu);
+                tracing::debug!("surface {}: 1re configure après {:?}, surface GPU créée en {:?}", self.key, self.born.elapsed(), gpu_started.elapsed());
             }
         }
         self.dirty = true;
@@ -348,6 +514,7 @@ impl Surf {
         while let Ok(ev) = self.rx_host.try_recv() {
             match ev {
                 HostEvent::Configure { size, scale } => self.configure(rt, size, scale)?,
+                HostEvent::Placed { x, y } => self.placed = Some((x, y)),
                 HostEvent::PointerMoved { x, y } => {
                     self.pointer = egui::pos2(x, y);
                     self.events.push(egui::Event::PointerMoved(self.pointer));
@@ -367,7 +534,11 @@ impl Surf {
                     self.events.push(egui::Event::ModifiersChanged(self.mods));
                 }
                 HostEvent::Modifiers(_) => {}
-                HostEvent::KeyboardKeymap { generation, text } => rt.xkb.set_keymap(generation, &text),
+                // Rejoué à chaque entrée du focus clavier : c'est notre « focus gagné ».
+                HostEvent::KeyboardKeymap { generation, text } => {
+                    rt.xkb.set_keymap(generation, &text);
+                    self.kb_focused = true;
+                }
                 HostEvent::KeyboardModifiers { depressed, latched, locked, group } => {
                     rt.xkb.update_mask(depressed, latched, locked, group);
                     let m = rt.xkb.modifiers();
@@ -387,6 +558,7 @@ impl Surf {
                     }
                 }
                 HostEvent::KeyboardLeft => {
+                    self.kb_focused = false;
                     if rt.repeat.as_ref().is_some_and(|r| r.key == self.key) {
                         rt.repeat = None;
                     }
@@ -409,86 +581,353 @@ impl Surf {
                     self.hovered.clear();
                     self.dropped = paths.into_iter().map(|p| Arc::new(NativeFile(p)) as egui::DroppedFileHandle).collect();
                 }
-                HostEvent::Closed => self.closed = true,
+                HostEvent::Closed => {
+                    self.closed = true;
+                    self.dismissed = true;
+                }
             }
             self.dirty = true;
         }
         Ok(())
     }
 
-    /// Dessine une frame si nécessaire.
-    fn render(&mut self, rt: &mut Rt, start: Instant) -> Result<(), HostError> {
-        let due = self.repaint_at.is_some_and(|at| Instant::now() >= at);
-        let (Some(g), Some(shared)) = (self.gpu.as_mut(), rt.gpu.as_ref()) else { return Ok(()) };
-        if !(self.dirty || due) || self.size_pts.x < 1.0 || self.size_pts.y < 1.0 {
-            return Ok(());
+    /// Libère la surface : GPU d'abord (la swapchain ne doit pas survivre à la `wl_surface`), puis objets Wayland.
+    fn finish(mut self) {
+        self.gpu = None;
+        if self.role != Role::Dock {
+            close_surface(self.key);
         }
-        self.dirty = false;
-        self.repaint_at = None;
+    }
+}
 
-        // ── egui ──────────────────────────────────────────────────────────────────────────────
-        self.ctx.set_pixels_per_point(self.scale);
-        let viewport = egui::ViewportInfo { native_pixels_per_point: Some(self.scale), focused: Some(true), ..Default::default() };
+// ── hôte ─────────────────────────────────────────────────────────────────────────────────────
+
+/// Tout l'état de l'hôte. Partagé (`Rc<RefCell<_>>`) avec le renderer de viewports immédiats, que l'UI appelle **pendant**
+/// la passe egui du dock : on ne garde donc jamais un emprunt pendant `Context::run_ui` (cf. `run_frame`).
+struct Host {
+    ctx: egui::Context,
+    rt: Rt,
+    surfs: Vec<Surf>,
+    /// Callback du dock, rendu à sa place après chaque passe (il est « prêté » à `run_ui`).
+    main_ui: Option<UiFn>,
+    start: Instant,
+    tx_self: Sender<Msg>,
+    seq: u64,
+    /// Viewports montrés pendant la passe du dock en cours : les autres surfaces secondaires sont fermées à sa fin.
+    shown: HashSet<ViewportId>,
+    /// Viewports fermés par le compositeur : leur prochain appel reçoit `ViewportEvent::Close` (et ne rouvre rien).
+    dismissed: HashSet<ViewportId>,
+    /// Le dock devait-il être redessiné avant la passe en cours ? (sinon la passe ne sert qu'à piloter ses viewports)
+    root_paint: bool,
+}
+
+impl Host {
+    fn new(first: Init, tx_self: Sender<Msg>, api: GpuApi) -> Self {
+        let ctx = egui::Context::default();
+        // Sans cela, `show_viewport_immediate` incruste le viewport dans la surface du dock (donc rogné).
+        ctx.set_embed_viewports(false);
+        let rt = Rt { gpu: None, api, renderer: None, format: None, xkb: Xkb::new(), repeat_cfg: (0, 0), repeat: None, pending_free: Vec::new() };
+        let mut main = Surf::new(first.key, ViewportId::ROOT, Role::Dock, 0, (first.display, first.surface), first.rx_host, egui::Vec2::ZERO);
+        main.repaint_at = Some(Instant::now());
+        Self { ctx, rt, surfs: vec![main], main_ui: Some(first.ui), start: Instant::now(), tx_self, seq: 0, shown: HashSet::new(), dismissed: HashSet::new(), root_paint: true }
+    }
+
+    fn main_index(&self) -> Option<usize> {
+        self.surfs.iter().position(|s| s.role == Role::Dock)
+    }
+
+    /// Prochaine échéance : redessin demandé par une surface prête ou répétition de touche.
+    fn next_deadline(&self) -> Option<Instant> {
+        self.surfs.iter().filter(|s| s.gpu.is_some() && !s.closed).filter_map(|s| s.repaint_at).chain(self.rt.repeat.as_ref().map(|r| r.next)).min()
+    }
+
+    /// Une passe du dock est-elle nécessaire ? Les viewports sont pilotés par l'UI du dock : un événement sur un popup
+    /// passe donc aussi par elle.
+    fn needs_frame(&self) -> bool {
+        self.surfs.iter().any(|s| s.gpu.is_some() && !s.closed && (s.dirty || s.due()))
+    }
+
+    fn request_repaint(&mut self, viewport: ViewportId, delay: Duration) {
+        if let Some(s) = self.surfs.iter_mut().find(|s| s.viewport == viewport) {
+            s.request_repaint(delay);
+        }
+    }
+
+    /// Répétition de touche : on injecte un appui « répété » dans la surface qui a le focus.
+    fn inject_key_repeat(&mut self) {
+        let Some(r) = self.rt.repeat.as_mut().filter(|r| Instant::now() >= r.next) else { return };
+        let interval = Duration::from_secs_f64(1.0 / self.rt.repeat_cfg.0.max(1) as f64);
+        r.next = Instant::now() + interval;
+        let (key, evdev) = (r.key, r.evdev);
+        if let Some(s) = self.surfs.iter_mut().find(|s| s.key == key) {
+            s.events.extend(self.rt.xkb.key_events(evdev, true, true));
+            s.dirty = true;
+        }
+    }
+
+    /// Vide les canaux du backend. Une erreur sur le dock arrête l'hôte ; sur une autre surface, elle la ferme.
+    fn drain_all(&mut self) -> Result<(), HostError> {
+        let mut learned = false;
+        for s in &mut self.surfs {
+            if let Err(e) = s.drain(&mut self.rt) {
+                if s.role == Role::Dock {
+                    return Err(e);
+                }
+                tracing::error!("surface {} fermée (erreur de rendu) : {e}", s.key);
+                s.closed = true;
+                s.dismissed = true;
+            }
+            if s.dismissed && s.role != Role::Dock {
+                s.dismissed = false;
+                self.dismissed.insert(s.viewport);
+                learned = true;
+            }
+        }
+        // L'UI apprend la fermeture à son prochain appel : il faut donc une passe du dock.
+        if learned && let Some(i) = self.main_index() {
+            self.surfs[i].dirty = true;
+        }
+        Ok(())
+    }
+
+    /// Détruit les surfaces fermées (par le compositeur, par l'UI ou sur erreur), les plus récentes d'abord. `true` si c'est le dock.
+    fn reap(&mut self) -> bool {
+        let (mut closed, alive): (Vec<_>, Vec<_>) = std::mem::take(&mut self.surfs).into_iter().partition(|s| s.closed);
+        self.surfs = alive;
+        let main_closed = closed.iter().any(|s| s.role == Role::Dock);
+        closed.sort_by_key(|s| std::cmp::Reverse(s.seq));
+        for s in closed {
+            s.finish();
+        }
+        main_closed
+    }
+
+    /// Arrêt : les surfaces secondaires d'abord (les plus récentes en premier), puis le dock, puis le GPU.
+    fn shutdown(&mut self) {
+        self.main_ui = None;
+        let mut surfs = std::mem::take(&mut self.surfs);
+        surfs.sort_by_key(|s| std::cmp::Reverse(s.seq));
+        for s in surfs {
+            s.finish();
+        }
+        self.rt.renderer = None;
+        self.rt.gpu = None;
+    }
+
+    fn viewport_infos(&self) -> egui::ViewportIdMap<egui::ViewportInfo> {
+        self.surfs.iter().map(|s| (s.viewport, s.viewport_info(Vec::new()))).collect()
+    }
+
+    /// Entrée de la passe du dock, ou `None` tant que sa surface n'est pas prête (pas d'image avant la 1re `configure`).
+    fn prepare_root(&mut self) -> Option<(egui::Context, egui::RawInput, UiFn, FrameInfo)> {
+        let idx = self.main_index()?;
+        let ready = {
+            let m = &self.surfs[idx];
+            m.gpu.is_some() && m.size_pts.x >= 1.0 && m.size_pts.y >= 1.0 && self.rt.renderer.is_some()
+        };
+        if !ready {
+            return None;
+        }
+        let ui = self.main_ui.take()?;
+        self.shown.clear();
+        let viewports = self.viewport_infos();
+        let time = self.start.elapsed().as_secs_f64();
+        let m = &mut self.surfs[idx];
+        self.root_paint = m.dirty || m.due();
+        m.dirty = false;
+        m.repaint_at = None;
         let raw = egui::RawInput {
-            viewport_id: egui::ViewportId::ROOT,
-            viewports: std::iter::once((egui::ViewportId::ROOT, viewport)).collect(),
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size_pts)),
-            time: Some(start.elapsed().as_secs_f64()),
-            events: std::mem::take(&mut self.events),
-            hovered_files: self.hovered.clone(),
-            dropped_files: std::mem::take(&mut self.dropped),
+            viewport_id: ViewportId::ROOT,
+            viewports,
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, m.size_pts)),
+            time: Some(time),
+            events: std::mem::take(&mut m.events),
+            hovered_files: m.hovered.clone(),
+            dropped_files: std::mem::take(&mut m.dropped),
             focused: true,
             ..Default::default()
         };
-        let info = FrameInfo { size_points: self.size_pts, pixels_per_point: self.scale };
-        let ui = &mut self.ui;
-        let mut out = self.ctx.run_ui(raw, |root_ui| ui(root_ui, &info));
-        if let Some(v) = out.viewport_output.get(&egui::ViewportId::ROOT)
-            && v.repaint_delay != Duration::MAX
-        {
-            self.repaint_at = Some(Instant::now() + v.repaint_delay);
-        }
-        // Curseur : egui le recalcule à chaque frame d'après ce qui est survolé ; on ne signale que les changements
-        // (le backend mémorise le dernier choix par surface et le rejoue à chaque entrée du pointeur).
-        let wanted = cursor(out.platform_output.cursor_icon);
-        if self.last_cursor != Some(wanted) {
-            set_surface_cursor(self.key, wanted);
-            self.last_cursor = Some(wanted);
-        }
-        let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-        // egui ≥ 0.37 : `TexturesDelta` panique au `Drop` (debug) si ses deltas n'ont pas été consommés → on les prend.
-        // Les libérations attendent une frame réellement présentée (elles survivent à une frame sautée).
-        for (id, deltas) in std::mem::take(&mut out.textures_delta.set) {
-            for delta in deltas {
-                g.renderer.update_texture(&shared.device, &shared.queue, id, &delta);
+        let info = FrameInfo { size_points: m.size_pts, pixels_per_point: m.scale };
+        Some((self.ctx.clone(), raw, ui, info))
+    }
+
+    /// Entrée de la passe d'un viewport immédiat ; crée sa surface au besoin. Renvoie aussi s'il faut le dessiner.
+    fn prepare_child(&mut self, id: ViewportId, builder: &egui::ViewportBuilder) -> (egui::RawInput, bool) {
+        self.shown.insert(id);
+        let time = self.start.elapsed().as_secs_f64();
+        let mut idx = self.surfs.iter().position(|s| s.viewport == id && !s.closed);
+        let mut close = false;
+        if idx.is_none() {
+            if self.dismissed.remove(&id) {
+                close = true;
+            } else {
+                match self.open_child(id, builder) {
+                    Ok(()) => idx = Some(self.surfs.len() - 1),
+                    Err(e) => {
+                        tracing::warn!("viewport {id:?} ({:?}): ouverture impossible : {e}", builder.app_id);
+                        close = true;
+                    }
+                }
             }
         }
-        self.pending_free.extend(std::mem::take(&mut out.textures_delta.free));
+        let Some(i) = idx.filter(|_| !close) else {
+            // Fermé par le compositeur (ou impossible à ouvrir) : l'UI reçoit la demande de fermeture, comme d'un WM.
+            let size = builder.inner_size.unwrap_or(egui::vec2(320.0, 240.0));
+            let info = egui::ViewportInfo { events: vec![egui::ViewportEvent::Close], native_pixels_per_point: Some(1.0), focused: Some(false), ..Default::default() };
+            let raw = egui::RawInput {
+                viewport_id: id,
+                viewports: std::iter::once((id, info)).collect(),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+                time: Some(time),
+                ..Default::default()
+            };
+            return (raw, false);
+        };
+        let viewports = self.viewport_infos();
+        let s = &mut self.surfs[i];
+        let paint = s.gpu.is_some() && (s.dirty || s.due() || !s.presented);
+        s.dirty = false;
+        s.repaint_at = None;
+        let raw = egui::RawInput {
+            viewport_id: id,
+            viewports,
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, s.screen_size())),
+            time: Some(time),
+            events: std::mem::take(&mut s.events),
+            hovered_files: s.hovered.clone(),
+            dropped_files: std::mem::take(&mut s.dropped),
+            focused: matches!(s.role, Role::Popup) || s.kb_focused,
+            ..Default::default()
+        };
+        (raw, paint)
+    }
 
-        // ── wgpu ──────────────────────────────────────────────────────────────────────────────
+    /// Géométrie absolue (points) d'un parent de popup : le dock (`None`) ou un autre popup (sa position annoncée par le compositeur).
+    fn parent_geometry(&self, key: Option<u64>) -> Option<(egui::Pos2, egui::Vec2)> {
+        match key {
+            None => dock_rect().map(|(x, y, w, h)| (egui::pos2(x as f32, y as f32), egui::vec2(w as f32, h as f32))).or_else(|| {
+                let m = &self.surfs[self.main_index()?];
+                Some((egui::Pos2::ZERO, m.screen_size()))
+            }),
+            Some(k) => {
+                let s = self.surfs.iter().find(|s| s.key == k)?;
+                let (px, py) = s.placed?;
+                let (origin, _) = self.parent_geometry(s.parent_key)?;
+                Some((origin + egui::vec2(px as f32, py as f32), s.screen_size()))
+            }
+        }
+    }
+
+    /// Ouvre la surface Wayland d'un nouveau viewport (cf. [`classify`]).
+    fn open_child(&mut self, id: ViewportId, b: &egui::ViewportBuilder) -> Result<(), HostError> {
+        let size = b.inner_size.unwrap_or(egui::vec2(320.0, 240.0));
+        let size_px = (size.x.round().max(1.0) as u32, size.y.round().max(1.0) as u32);
+        let (tx, rx) = mpsc::channel::<HostEvent>();
+        let wake: WakeFn = {
+            let tx_self = self.tx_self.clone();
+            Arc::new(move || {
+                let _ = tx_self.send(Msg::Wake);
+            })
+        };
+        let kind = classify(b);
+        let (handles, role, parent_key) = match kind {
+            Kind::Popup { grab } => {
+                // Un popup se pose sur le popup le plus récent encore ouvert (cascade des sous-menus), sinon sur le dock.
+                let parent_key = self.surfs.iter().filter(|s| s.role == Role::Popup && !s.closed).max_by_key(|s| s.seq).map(|s| s.key);
+                let (origin, parent_size) = self.parent_geometry(parent_key).ok_or_else(|| gpu("position du parent du popup encore inconnue"))?;
+                let desired = b.position.unwrap_or(origin);
+                let spec = PopupSpec { anchor_rect: popup_anchor(desired, size, origin, parent_size, parent_key.is_none()), size: size_px, grab, parent: parent_key };
+                (open_popup(spec, tx, wake)?, Role::Popup, parent_key)
+            }
+            Kind::Overlay => (open_overlay(None, b.inner_size.map(|_| size_px), tx, wake)?, Role::Overlay, None),
+            Kind::Toplevel => {
+                let spec = ToplevelSpec { title: b.title.clone().unwrap_or_else(|| "DockCraft".into()), app_id: b.app_id.clone().unwrap_or_else(|| "dockcraft".into()), size: size_px };
+                (open_toplevel(&spec, tx, wake)?, Role::Toplevel, None)
+            }
+        };
+        self.seq += 1;
+        let mut s = Surf::new(handles.native_window_id(), id, role, self.seq, (handles.display.as_ptr() as usize, handles.surface.as_ptr() as usize), rx, size);
+        s.parent_key = parent_key;
+        tracing::debug!("viewport {id:?} ({:?}) → {kind:?}, surface {}", b.app_id, s.key);
+        self.surfs.push(s);
+        Ok(())
+    }
+
+    /// Sortie d'une passe egui (dock ou viewport) : textures, commandes, curseur, puis dessin.
+    fn finish_pass(&mut self, id: ViewportId, mut out: egui::FullOutput, paint: bool) -> Result<(), HostError> {
+        // egui ≥ 0.37 : `TexturesDelta` panique au `Drop` (debug) si ses deltas n'ont pas été consommés → on les prend,
+        // même si rien n'est dessiné. Les libérations attendent une image réellement présentée.
+        let sets = std::mem::take(&mut out.textures_delta.set);
+        if let (Some(shared), Some(renderer)) = (self.rt.gpu.as_ref(), self.rt.renderer.as_mut()) {
+            for (tid, deltas) in sets {
+                for delta in deltas {
+                    renderer.update_texture(&shared.device, &shared.queue, tid, &delta);
+                }
+            }
+        }
+        self.rt.pending_free.extend(std::mem::take(&mut out.textures_delta.free));
+
+        for (vid, vo) in &out.viewport_output {
+            if vo.commands.iter().any(|c| matches!(c, egui::ViewportCommand::Close))
+                && let Some(s) = self.surfs.iter_mut().find(|s| s.viewport == *vid && s.role != Role::Dock)
+            {
+                s.closed = true;
+            }
+        }
+        let Some(idx) = self.surfs.iter().position(|s| s.viewport == id) else { return Ok(()) };
+        if let Some(v) = out.viewport_output.get(&id)
+            && v.repaint_delay != Duration::MAX
+        {
+            self.surfs[idx].request_repaint(v.repaint_delay);
+        }
+        // Curseur : egui le recalcule à chaque passe d'après ce qui est survolé ; on ne signale que les changements
+        // (le backend mémorise le dernier choix par surface et le rejoue à chaque entrée du pointeur).
+        let wanted = cursor(out.platform_output.cursor_icon);
+        if self.surfs[idx].last_cursor != Some(wanted) {
+            set_surface_cursor(self.surfs[idx].key, wanted);
+            self.surfs[idx].last_cursor = Some(wanted);
+        }
+        if paint {
+            let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+            self.paint(idx, &jobs, out.pixels_per_point)?;
+        }
+        Ok(())
+    }
+
+    /// Dessine et présente une image de la surface `idx` avec le `Renderer` partagé.
+    fn paint(&mut self, idx: usize, jobs: &[egui::ClippedPrimitive], ppp: f32) -> Result<(), HostError> {
+        let Rt { gpu: shared, renderer, pending_free, .. } = &mut self.rt;
+        let (Some(shared), Some(renderer)) = (shared.as_ref(), renderer.as_mut()) else { return Ok(()) };
+        let s = &mut self.surfs[idx];
+        let Some(g) = s.gpu.as_mut() else { return Ok(()) };
+        let frame_started = Instant::now();
+
         // wgpu 30 : get_current_texture retourne un enum CurrentSurfaceTexture, plus un Result.
+        let acquire_started = Instant::now();
         let frame = match g.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(f) => f,
             CurrentSurfaceTexture::Suboptimal(f) => {
                 // Utilisable mais ne correspond plus à la surface : reconfigure pour la suite.
-                g.surface.configure(&shared.device, &g.config);
+                guarded("reconfiguration de la surface", || g.surface.configure(&shared.device, &g.config))?;
                 f
             }
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
-                g.surface.configure(&shared.device, &g.config);
-                self.dirty = true;
+                guarded("reconfiguration de la surface", || g.surface.configure(&shared.device, &g.config))?;
+                s.dirty = true;
                 return Ok(());
             }
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => {
-                self.dirty = true;
+                tracing::debug!("surface {}: get_current_texture sans image après {:?} (timeout ou surface masquée)", s.key, acquire_started.elapsed());
+                s.dirty = true;
                 return Ok(());
             }
             CurrentSurfaceTexture::Validation => return Err(gpu("validation error sur get_current_texture")),
         };
+        let acquire = acquire_started.elapsed();
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let screen = ScreenDescriptor { size_in_pixels: [g.config.width, g.config.height], pixels_per_point: self.scale };
+        let screen = ScreenDescriptor { size_in_pixels: [g.config.width, g.config.height], pixels_per_point: ppp };
         let mut encoder = shared.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("dockcraft-host") });
-        let extra = g.renderer.update_buffers(&shared.device, &shared.queue, &mut encoder, &jobs, &screen);
+        let extra = renderer.update_buffers(&shared.device, &shared.queue, &mut encoder, jobs, &screen);
         {
             let mut pass = encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -502,26 +941,63 @@ impl Surf {
                     ..Default::default()
                 })
                 .forget_lifetime();
-            g.renderer.render(&mut pass, &jobs, &screen);
+            renderer.render(&mut pass, jobs, &screen);
         }
         shared.queue.submit(extra.into_iter().chain(std::iter::once(encoder.finish())));
+        let present_started = Instant::now();
         shared.queue.present(frame);
-        for id in self.pending_free.drain(..) {
-            g.renderer.free_texture(&id);
+        if frame_started.elapsed() > Duration::from_millis(100) {
+            tracing::debug!("surface {}: image lente {:?} (get_current_texture {acquire:?}, présentation {:?})", s.key, frame_started.elapsed(), present_started.elapsed());
+        }
+        if !std::mem::replace(&mut s.presented, true) {
+            tracing::debug!("surface {}: 1re image présentée {:?} après son ouverture", s.key, s.born.elapsed());
+        }
+        for id in pending_free.drain(..) {
+            renderer.free_texture(&id);
         }
         Ok(())
     }
 
-    /// Libère la surface : GPU d'abord (la swapchain ne doit pas survivre à la `wl_surface`), puis objets Wayland.
-    fn finish(mut self) {
-        self.gpu = None;
-        self.open.store(false, Ordering::SeqCst);
-        if !self.main {
-            close_surface(self.key);
+    /// Ferme les surfaces secondaires que l'UI n'a pas montrées pendant la passe du dock qui vient de finir.
+    fn close_unshown(&mut self) {
+        let shown = &self.shown;
+        for s in &mut self.surfs {
+            if s.role != Role::Dock && !s.closed && !shown.contains(&s.viewport) {
+                s.closed = true;
+            }
         }
-        if let Some(cb) = &self.on_close {
-            cb();
+    }
+}
+
+type HostRef = Rc<RefCell<Host>>;
+
+/// Une passe du dock. Aucun emprunt de `host` n'est tenu pendant `run_ui` : l'UI y appelle `show_viewport_immediate`, qui
+/// revient dans [`render_immediate_viewport`] et emprunte `host` à son tour.
+fn run_frame(host: &HostRef) -> Result<(), HostError> {
+    let Some((ctx, input, mut ui, info)) = host.borrow_mut().prepare_root() else { return Ok(()) };
+    let out = ctx.run_ui(input, |root_ui| ui(root_ui, &info));
+    let mut h = host.borrow_mut();
+    h.main_ui = Some(ui);
+    let paint = h.root_paint;
+    h.finish_pass(ViewportId::ROOT, out, paint)?;
+    h.close_unshown();
+    Ok(())
+}
+
+/// Renderer des viewports immédiats d'egui (le rôle de `eframe::native::render_immediate_viewport`).
+fn render_immediate_viewport(host: &HostRef, ctx: &egui::Context, viewport: egui::ImmediateViewport<'_>) {
+    let egui::ImmediateViewport { ids: ViewportIdPair { this, .. }, builder, mut viewport_ui_cb } = viewport;
+    let (input, paint) = host.borrow_mut().prepare_child(this, &builder);
+    // Le callback de l'UI doit toujours être appelé (egui le exige), même si la surface n'est pas prête ou est fermée.
+    let out = ctx.run_ui(input, |ui| viewport_ui_cb(ui));
+    let mut h = host.borrow_mut();
+    if let Err(e) = h.finish_pass(this, out, paint) {
+        tracing::error!("viewport {this:?} fermé (erreur de rendu) : {e}");
+        if let Some(s) = h.surfs.iter_mut().find(|s| s.viewport == this) {
+            s.closed = true;
+            s.dismissed = false;
         }
+        h.dismissed.insert(this);
     }
 }
 
@@ -542,77 +1018,136 @@ fn dockcraft_uri_mime() -> String {
     "text/uri-list".to_owned()
 }
 
-pub(crate) fn run(rx: Receiver<Msg>, tx_self: Sender<Msg>, first: Init) -> Result<(), HostError> {
-    let start = Instant::now();
-    let mut rt = Rt { gpu: None, xkb: Xkb::new(), repeat_cfg: (0, 0), repeat: None };
-    let mut surfs: Vec<Surf> = vec![Surf::new(first, &tx_self)];
+pub(crate) fn run(rx: Receiver<Msg>, tx_self: Sender<Msg>, first: Init, api: GpuApi) -> Result<(), HostError> {
+    let host: HostRef = Rc::new(RefCell::new(Host::new(first, tx_self.clone(), api)));
+    // egui demande un redessin d'un viewport donné ; on le transmet à la boucle (le callback doit être `Send + Sync`).
+    host.borrow().ctx.set_request_repaint_callback(move |info| {
+        let _ = tx_self.send(Msg::Repaint(info.viewport_id, info.delay));
+    });
+    // Valable pour ce thread : c'est lui qui exécute les passes egui, donc les `show_viewport_immediate` de l'UI.
+    egui::Context::set_immediate_viewport_renderer({
+        let host = Rc::clone(&host);
+        move |ctx, viewport| render_immediate_viewport(&host, ctx, viewport)
+    });
     let mut result = Ok(());
 
     'main: loop {
-        // Prochaine échéance : redessin demandé par une surface ou répétition de touche.
-        let next = surfs.iter().filter_map(|s| s.repaint_at).chain(rt.repeat.as_ref().map(|r| r.next)).min();
-        let msg = match next {
+        let next = host.borrow().next_deadline();
+        let mut msg = match next {
             Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())).ok(),
             None => match rx.recv() {
                 Ok(m) => Some(m),
                 Err(_) => break 'main,
             },
         };
-        match msg {
-            Some(Msg::Stop) => break 'main,
-            Some(Msg::Repaint(key, d)) => {
-                if let Some(s) = surfs.iter_mut().find(|s| s.key == key) {
-                    s.request_repaint(d);
-                }
+        // On vide toute la file avant de redessiner : le backend envoie un `Wake` par événement (le pointeur en produit des
+        // centaines par seconde) et egui un `Repaint` par image animée. Un message par tour de boucle, c'est une image
+        // complète par message : la file ne se vidait plus tant que la souris bougeait.
+        let mut handled = 0usize;
+        while let Some(m) = msg.take() {
+            handled += 1;
+            match m {
+                Msg::Stop => break 'main,
+                Msg::Repaint(viewport, delay) => host.borrow_mut().request_repaint(viewport, delay),
+                Msg::Wake => {}
             }
-            Some(Msg::Open(init)) => surfs.push(Surf::new(*init, &tx_self)),
-            Some(Msg::Close(key)) => {
-                if let Some(s) = surfs.iter_mut().find(|s| s.key == key) {
-                    s.closed = true;
-                }
-            }
-            Some(Msg::Wake) | None => {}
+            msg = rx.try_recv().ok();
+        }
+        if handled > 50 {
+            tracing::debug!("{handled} messages en attente traités avant l'image suivante");
         }
 
-        // Répétition de touche : on injecte un appui « répété » dans la surface qui a le focus.
-        if let Some(r) = rt.repeat.as_mut().filter(|r| Instant::now() >= r.next) {
-            let interval = Duration::from_secs_f64(1.0 / rt.repeat_cfg.0.max(1) as f64);
-            r.next = Instant::now() + interval;
-            let (key, evdev) = (r.key, r.evdev);
-            if let Some(s) = surfs.iter_mut().find(|s| s.key == key) {
-                s.events.extend(rt.xkb.key_events(evdev, true, true));
-                s.dirty = true;
+        {
+            let mut h = host.borrow_mut();
+            h.inject_key_repeat();
+            if let Err(e) = h.drain_all() {
+                result = Err(e);
+                break 'main;
             }
         }
-
-        for s in &mut surfs {
-            let step = s.drain(&mut rt).and_then(|()| if s.closed { Ok(()) } else { s.render(&mut rt, start) });
-            if let Err(e) = step {
-                if s.main {
-                    result = Err(e);
-                    break 'main;
-                }
-                tracing::error!("surface secondaire fermée (erreur de rendu) : {e}");
-                s.closed = true;
+        let needs_frame = host.borrow().needs_frame();
+        if needs_frame {
+            let started = Instant::now();
+            if let Err(e) = run_frame(&host) {
+                result = Err(e);
+                break 'main;
+            }
+            if started.elapsed() > Duration::from_millis(100) {
+                tracing::debug!("passe du dock (viewports compris) en {:?}", started.elapsed());
             }
         }
-
-        // Surfaces fermées (par le compositeur, par l'application ou sur erreur).
-        let (closed, alive): (Vec<_>, Vec<_>) = surfs.into_iter().partition(|s| s.closed);
-        surfs = alive;
-        let main_closed = closed.iter().any(|s| s.main);
-        for s in closed {
-            s.finish();
-        }
-        if main_closed {
+        if host.borrow_mut().reap() {
             break 'main;
         }
     }
 
-    // Arrêt : les surfaces secondaires d'abord, la principale ensuite.
-    surfs.sort_by_key(|s| s.main);
-    for s in surfs {
-        s.finish();
-    }
+    host.borrow_mut().shutdown();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BOTH: [wgpu::Backends; 2] = [wgpu::Backends::VULKAN, wgpu::Backends::GL];
+
+    #[test]
+    fn auto_keeps_vulkan_first() {
+        assert_eq!(order_backends(BOTH.to_vec(), GpuApi::Auto, None), BOTH.to_vec());
+        assert_eq!(order_backends(BOTH.to_vec(), GpuApi::Vulkan, None), BOTH.to_vec());
+    }
+
+    #[test]
+    fn gl_goes_first_with_vulkan_as_fallback() {
+        assert_eq!(order_backends(BOTH.to_vec(), GpuApi::Gl, None), vec![wgpu::Backends::GL, wgpu::Backends::VULKAN]);
+    }
+
+    #[test]
+    fn a_missing_backend_is_not_invented() {
+        assert_eq!(order_backends(vec![wgpu::Backends::VULKAN], GpuApi::Gl, None), vec![wgpu::Backends::VULKAN]);
+    }
+
+    #[test]
+    fn the_environment_forces_a_single_backend_without_fallback() {
+        assert_eq!(order_backends(BOTH.to_vec(), GpuApi::Vulkan, Some(wgpu::Backends::GL)), vec![wgpu::Backends::GL]);
+        // Backend forcé mais non compilé : on retombe sur l'ordre normal plutôt que de n'en essayer aucun.
+        assert_eq!(order_backends(vec![wgpu::Backends::VULKAN], GpuApi::Auto, Some(wgpu::Backends::GL)), vec![wgpu::Backends::VULKAN]);
+    }
+
+    fn builder(window_type: Option<egui::X11WindowType>, decorations: Option<bool>, app_id: &str) -> egui::ViewportBuilder {
+        let mut b = egui::ViewportBuilder::default().with_app_id(app_id);
+        b.window_type = window_type;
+        b.decorations = decorations;
+        b
+    }
+
+    #[test]
+    fn the_ui_viewports_map_to_the_matching_surface() {
+        use egui::X11WindowType as T;
+        // Ce que déclarent aujourd'hui menu_ui, stack_ui, preview_ui, launcher et settings_ui (cf. leurs `ViewportBuilder`).
+        assert_eq!(classify(&builder(Some(T::PopupMenu), Some(false), "dockcraft-menu")), Kind::Popup { grab: true });
+        assert_eq!(classify(&builder(Some(T::Utility), Some(false), "dockcraft-stack")), Kind::Popup { grab: true });
+        assert_eq!(classify(&builder(Some(T::PopupMenu), Some(false), "dockcraft-preview")), Kind::Popup { grab: false }, "l'aperçu suit le survol");
+        assert_eq!(classify(&builder(Some(T::Normal), Some(false), "dockcraft-launcher")), Kind::Overlay);
+        assert_eq!(classify(&builder(None, None, "dockcraft-prefs")), Kind::Toplevel);
+        assert_eq!(classify(&builder(Some(T::Tooltip), Some(false), "x")), Kind::Popup { grab: false });
+    }
+
+    #[test]
+    fn a_popup_on_the_dock_is_anchored_on_the_wanted_center() {
+        // Dock en bas : surface (0, 900) 1280×126 ; menu voulu à (644, 700), 240×123 → centre (764, 761.5) → hors du dock :
+        // l'ancre se cale sur le bord haut du dock (y = 0), centrée sur x ; le compositeur ouvre le popup au-dessus.
+        let a = popup_anchor(egui::pos2(644.0, 700.0), egui::vec2(240.0, 123.0), egui::pos2(0.0, 900.0), egui::vec2(1280.0, 126.0), true);
+        assert_eq!(a, (764, 0, 1, 1));
+    }
+
+    #[test]
+    fn a_cascade_popup_is_anchored_on_the_right_edge_of_its_parent() {
+        // Parent : menu en (100, 300), 240 de large ; sous-menu voulu à droite (340, 340) → bord droit du parent, y = 40.
+        let a = popup_anchor(egui::pos2(340.0, 340.0), egui::vec2(200.0, 100.0), egui::pos2(100.0, 300.0), egui::vec2(240.0, 200.0), false);
+        assert_eq!(a, (239, 40, 1, 1));
+        // Toujours à l'intérieur du parent, même si l'UI demande plus loin.
+        let a = popup_anchor(egui::pos2(900.0, 900.0), egui::vec2(10.0, 10.0), egui::pos2(100.0, 300.0), egui::vec2(240.0, 200.0), false);
+        assert_eq!(a, (239, 199, 1, 1));
+    }
 }

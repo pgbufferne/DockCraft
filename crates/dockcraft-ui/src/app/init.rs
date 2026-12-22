@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::{icons::IconLoader, visibility::Visibility};
 
-use super::{DockApp, HostSurfaceSupport, RunArgs, ipc::IpcHandler, metrics::Metrics};
+use super::{DockApp, RunArgs, ipc::IpcHandler, metrics::Metrics};
 
 impl DockApp {
     /// `ctx` : contexte egui du pilote (eframe ou hôte layer-shell) ; `quit_tx` : `Some` si le pilote est un hôte externe.
@@ -112,12 +112,6 @@ impl DockApp {
             quit_tx,
             icon_hints: Vec::new(),
             sent_icon_rects: HashMap::new(),
-            last_prefs_spawn: None,
-            dock_ctx: ctx,
-            surface_tx: None,
-            host_rx: None,
-            surface_support: HostSurfaceSupport::default(),
-            open_surfaces: HashMap::new(),
         })
     }
 }

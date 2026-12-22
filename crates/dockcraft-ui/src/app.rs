@@ -21,7 +21,6 @@
 //! | `menus`         | menus contextuels et exécution de leurs commandes                                |
 //! | `popups`        | pile de dossier, aperçu des fenêtres, lanceur                                    |
 //! | `prefs`         | fenêtre de préférences                                                           |
-//! | `surfaces`      | surfaces secondaires d'un hôte layer-shell : demandes, retours, contenu          |
 //! | `ipc`           | serveur IPC (JSON-RPC : CLI et MCP)                                              |
 //! | `metrics`       | métriques en points logiques, choix du moniteur, rectangle de la fenêtre         |
 
@@ -52,11 +51,9 @@ mod metrics;
 mod paint;
 mod popups;
 mod prefs;
-mod surfaces;
 
 pub use self::hosted::{
-    FileDrop, HostEvent, HostEvents, HostSurfaceSupport, HostedDock, OverlayRequest, PREFS_APP_ID, PopupKind, PopupRequest, SurfaceCommand, SurfaceKind, SurfaceLink, SurfaceRenderer, SurfaceRequest,
-    WindowRequest, hosted_output, place_hosted,
+    FileDrop, HostEvent, HostSurfaceSupport, HostedDock, OverlayRequest, PREFS_APP_ID, PopupKind, PopupRequest, SurfaceCommand, SurfaceKind, SurfaceRequest, WindowRequest, hosted_output, place_hosted,
 };
 pub(crate) use self::metrics::monitor_labels;
 use self::metrics::{Metrics, select_monitor, window_rect};
@@ -167,17 +164,6 @@ struct DockApp {
     icon_hints: Vec<(WindowId, egui::Rect)>,
     /// Dernier rectangle (px absolus) transmis à `set_window_icon_geometry` pour chaque fenêtre.
     sent_icon_rects: HashMap<WindowId, PxRect>,
-    last_prefs_spawn: Option<Instant>,
-
-    /// Contexte egui du Dock : chaque surface secondaire a le sien, mais ce que ses actions touchent (configuration,
-    /// disposition, rebonds) se redessine dans le Dock.
-    dock_ctx: egui::Context,
-    /// `Some` quand l'hôte ouvre des surfaces secondaires : demandes du Dock (cf. `surfaces`).
-    surface_tx: Option<mpsc::Sender<SurfaceCommand>>,
-    host_rx: Option<mpsc::Receiver<HostEvent>>,
-    surface_support: HostSurfaceSupport,
-    /// Surfaces ouvertes chez l'hôte, avec la signature de leur demande (une autre signature remplace la surface).
-    open_surfaces: HashMap<SurfaceKind, u64>,
 }
 
 const BOUNCE_SECONDS: f32 = 3.0;

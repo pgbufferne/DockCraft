@@ -23,8 +23,8 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
-/// Rectangle d'ancrage et taille d'un popup, en **pixels logiques locaux à la surface du dock**
-/// (= points egui du dock : l'origine est le coin haut-gauche de la barre).
+/// Rectangle d'ancrage et taille d'un popup, en **pixels logiques locaux à la surface de son parent** (le dock, ou le
+/// popup parent d'une cascade ; origine = coin haut-gauche de ce parent, qui contient forcément le rectangle).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PopupSpec {
     /// `(x, y, largeur, hauteur)` de l'élément qui ouvre le popup (ex. une icône).
@@ -34,6 +34,9 @@ pub struct PopupSpec {
     /// `true` : `xdg_popup.grab` — un clic hors du popup le ferme (`popup_done`). Exige un clic préalable sur le dock
     /// (numéro de série de l'événement). `false` : le popup reste jusqu'à `close_surface`.
     pub grab: bool,
+    /// Popup qui porte celui-ci (cascade des sous-menus) : doit être le plus récent encore ouvert. `None` : le dock.
+    /// Avec un parent, `anchor_rect` est exprimé dans le repère de ce popup (sa géométrie), pas du dock.
+    pub parent: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,14 +80,51 @@ fn register(g: &mut super::shared::Shared, inner: &Inner, surface: WlSurface, ro
     });
 }
 
-/// Ouvre un popup ancré à un rectangle de la barre. Placement : le popup s'ouvre du côté opposé au bord d'ancrage du
-/// dock (au-dessus d'une barre en bas, etc.), centré sur le rectangle, avec `constraint_adjustment` = glissement +
-/// retournement sur X et Y (il reste dans l'écran). Pas de focus clavier supposé sur le dock : avec `grab`, un clic
-/// extérieur ferme le popup.
+/// Ouvre un popup ancré à un rectangle de la barre (ou au sommet de la pile de popups en cascade).
 pub fn open_popup(spec: PopupSpec, tx: Sender<HostEvent>, wake: WakeFn) -> Result<WaylandHostHandles> {
     let inner = current()?;
     let xdg = inner.xdg_shell.as_ref().ok_or_else(|| err_unsupported("xdg-shell"))?;
     let mut g = inner.lock();
+
+    if spec.parent.is_none() {
+        // Détruire immédiatement toute popup déjà ouverte (ex. infobulle au survol)
+        // avant d'en créer une nouvelle rattachée au dock.
+        let mut old_popups = Vec::new();
+        let mut i = 0;
+        while i < g.secondary.len() {
+            if matches!(g.secondary[i].role, Role::Popup(_)) {
+                let old = g.secondary.remove(i);
+                g.cursors.remove(&old.key);
+                if g.pointer_on == Some(old.key) {
+                    g.pointer_on = None;
+                }
+                if g.kb_focus == Some(old.key) {
+                    g.kb_focus = None;
+                }
+                old_popups.push(old);
+            } else {
+                i += 1;
+            }
+        }
+        for old in old_popups {
+            let _ = old.sink.tx.send(HostEvent::Closed);
+            (old.sink.wake)();
+            old.destroy();
+        }
+    }
+
+    let topmost = g.secondary.iter().rev().find(|s| matches!(s.role, Role::Popup(_))).map(|s| s.key);
+    if spec.parent != topmost {
+        return Err(err_protocol("un popup se pose sur le popup le plus récent encore ouvert, ou sur le dock s'il n'y en a pas"));
+    }
+    let parent_xdg = match spec.parent {
+        Some(key) => match g.secondary.iter().find(|s| s.key == key).map(|s| &s.role) {
+            Some(Role::Popup(parent)) => Some(parent.xdg_surface().clone()),
+            _ => return Err(err_protocol("popup parent inconnu")),
+        },
+        None => None,
+    };
+
     let dock = g.dock.as_ref().ok_or_else(|| err_protocol("surface du dock absente : appeler host_handles d'abord"))?;
     let seat = g.seat.clone();
     let serial = g.last_press_serial;
@@ -96,19 +136,29 @@ pub fn open_popup(spec: PopupSpec, tx: Sender<HostEvent>, wake: WakeFn) -> Resul
     let (ax, ay, aw, ah) = spec.anchor_rect;
     positioner.set_size(spec.size.0.max(1) as i32, spec.size.1.max(1) as i32);
     positioner.set_anchor_rect(ax, ay, aw.max(1) as i32, ah.max(1) as i32);
-    let (anchor, gravity) = match dock.edge {
-        super::layout::Edge::Bottom => (PosAnchor::Top, Gravity::Top),
-        super::layout::Edge::Top => (PosAnchor::Bottom, Gravity::Bottom),
-        super::layout::Edge::Left => (PosAnchor::Right, Gravity::Right),
-        super::layout::Edge::Right => (PosAnchor::Left, Gravity::Left),
-    };
-    positioner.set_anchor(anchor);
-    positioner.set_gravity(gravity);
-    positioner.set_constraint_adjustment(ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY | ConstraintAdjustment::FlipX | ConstraintAdjustment::FlipY);
+    if spec.parent.is_some() {
+        // Cascade : le sous-menu s'ouvre à droite de son parent (ancre = bord droit du rectangle), et se retourne à gauche
+        // s'il sort de l'écran.
+        positioner.set_anchor(PosAnchor::TopRight);
+        positioner.set_gravity(Gravity::BottomRight);
+        positioner.set_constraint_adjustment(ConstraintAdjustment::SlideY | ConstraintAdjustment::FlipX);
+    } else {
+        let (anchor, gravity) = match dock.edge {
+            super::layout::Edge::Bottom => (PosAnchor::Top, Gravity::Top),
+            super::layout::Edge::Top => (PosAnchor::Bottom, Gravity::Bottom),
+            super::layout::Edge::Left => (PosAnchor::Right, Gravity::Right),
+            super::layout::Edge::Right => (PosAnchor::Left, Gravity::Left),
+        };
+        positioner.set_anchor(anchor);
+        positioner.set_gravity(gravity);
+        positioner.set_constraint_adjustment(ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY | ConstraintAdjustment::FlipX | ConstraintAdjustment::FlipY);
+    }
 
     let surface = inner.compositor.create_surface(&inner.qh);
-    let popup = Popup::from_surface(None, &positioner, &inner.qh, surface.clone(), xdg).map_err(err_protocol)?;
-    dock.layer.get_popup(popup.xdg_popup()); // parent = layer-surface du dock (avant le 1er commit)
+    let popup = Popup::from_surface(parent_xdg.as_ref(), &positioner, &inner.qh, surface.clone(), xdg).map_err(err_protocol)?;
+    if parent_xdg.is_none() {
+        dock.layer.get_popup(popup.xdg_popup()); // parent = layer-surface du dock (avant le 1er commit)
+    }
     if let (true, Some(seat)) = (spec.grab, seat.as_ref()) {
         popup.xdg_popup().grab(seat, serial);
     }
@@ -120,24 +170,34 @@ pub fn open_popup(spec: PopupSpec, tx: Sender<HostEvent>, wake: WakeFn) -> Resul
     Ok(h)
 }
 
-/// Ouvre l'overlay plein écran du lanceur : layer-surface `overlay`, ancrée aux 4 bords, `exclusive_zone = -1`
-/// (ignore les zones exclusives des barres) et clavier **exclusif** : les touches, `Échap` compris, arrivent à l'hôte
-/// (`HostEvent::Key`). Fermer = [`close_surface`] (la surface est détruite, le focus clavier est rendu).
-pub fn open_overlay(output: Option<&str>, tx: Sender<HostEvent>, wake: WakeFn) -> Result<WaylandHostHandles> {
+/// Ouvre l'overlay du lanceur : layer-surface `overlay`, `exclusive_zone = -1` (ignore les zones exclusives des barres) et
+/// clavier **exclusif** : les touches, `Échap` compris, arrivent à l'hôte (`HostEvent::Key`). Fermer = [`close_surface`]
+/// (la surface est détruite, le focus clavier est rendu).
+/// `size` : taille logique d'un panneau **centré** sur la sortie (sans ancre) ; `None` : plein écran, ancré aux 4 bords.
+pub fn open_overlay(output: Option<&str>, size: Option<(u32, u32)>, tx: Sender<HostEvent>, wake: WakeFn) -> Result<WaylandHostHandles> {
     let inner = current()?;
     let shell = inner.layer_shell.as_ref().ok_or_else(|| err_unsupported("wlr-layer-shell"))?;
     let mut g = inner.lock();
     let out = output.and_then(|n| g.outputs.iter().find(|o| o.name == n)).or_else(|| g.dock_output());
-    let (out_wl, size) = (out.map(|o| o.wl.clone()), out.map_or((1, 1), |o| (o.logical.w.max(1), o.logical.h.max(1))));
+    let (out_wl, requested) = (out.map(|o| o.wl.clone()), out.map_or((1, 1), |o| (o.logical.w.max(1), o.logical.h.max(1))));
+    let requested = size.map_or(requested, |(w, h)| (w.max(1) as i32, h.max(1) as i32));
     let surface = inner.compositor.create_surface(&inner.qh);
     let layer = shell.create_layer_surface(&inner.qh, surface.clone(), Layer::Overlay, Some("dockcraft-launcher"), out_wl.as_ref());
-    layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
-    layer.set_size(0, 0); // 0 = la taille de la sortie
+    match size {
+        Some((w, h)) => {
+            layer.set_anchor(Anchor::empty()); // sans ancre : centrée par le compositeur
+            layer.set_size(w.max(1), h.max(1));
+        }
+        None => {
+            layer.set_anchor(Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT);
+            layer.set_size(0, 0); // 0 = la taille de la sortie
+        }
+    }
     layer.set_exclusive_zone(-1);
     layer.set_keyboard_interactivity(keyboard_interactivity(HostKeyboard::Exclusive));
     layer.commit();
     let h = handles(&inner, &surface)?;
-    register(&mut g, &inner, surface, Role::Overlay(layer), tx, wake, size);
+    register(&mut g, &inner, surface, Role::Overlay(layer), tx, wake, requested);
     drop(g);
     let _ = inner.conn.flush();
     Ok(h)
@@ -196,4 +256,17 @@ pub fn set_surface_cursor(key: u64, cursor: HostCursor) {
     }
     drop(g);
     let _ = inner.conn.flush();
+}
+
+/// Rectangle **absolu** (logique, repère des sorties) de la surface du dock : l'hôte en déduit où poser les popups ancrés
+/// dessus. D'après la taille confirmée (sinon demandée) et la géométrie théorique d'une layer-surface ancrée sur un bord ;
+/// `None` tant que le dock ou sa sortie sont inconnus.
+pub fn dock_rect() -> Option<(i32, i32, u32, u32)> {
+    let inner = super::current_inner()?;
+    let g = inner.lock();
+    let dock = g.dock.as_ref()?;
+    let output = g.dock_output()?.logical;
+    let size = dock.configured.unwrap_or(dock.requested);
+    let r = super::layout::surface_rect(output, dock.edge, dock.margin, size);
+    Some((r.x, r.y, r.w.max(0) as u32, r.h.max(0) as u32))
 }

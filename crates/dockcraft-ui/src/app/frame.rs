@@ -21,12 +21,6 @@ impl DockApp {
         }
     }
 
-    /// Le Dock est-il piloté par un hôte externe (Wayland layer-shell) plutôt que par eframe ?
-    /// Dans ce cas, il n'y a qu'une seule surface : pas de viewports secondaires (menus, lanceur, piles, aperçus).
-    pub(super) fn is_hosted(&self) -> bool {
-        self.quit_tx.is_some()
-    }
-
     /// Ferme le Dock : fermeture du viewport sous eframe, message à l'hôte sinon.
     pub(super) fn request_quit(&self, ctx: &egui::Context) {
         match &self.quit_tx {
@@ -42,7 +36,6 @@ impl DockApp {
     pub(super) fn logic_step(&mut self, ctx: &egui::Context) {
         self.poll_geometry(ctx);
         self.drain_events(ctx);
-        self.drain_host_events();
         self.drain_config_events(ctx);
         while let Ok(folder) = self.folder_pick_rx.try_recv() {
             self.add_stack_folder(ctx, folder);
@@ -70,25 +63,14 @@ impl DockApp {
         }
     }
 
-    /// Dessin du Dock, puis fenêtres flottantes. Sous un hôte layer-shell, les fenêtres flottantes (menu, lanceur, pile,
-    /// aperçu) ne peuvent pas vivre dans la surface du Dock (elles y seraient rognées) : elles deviennent des surfaces
-    /// secondaires de l'hôte (`sync_surfaces`) ; sans hôte capable de les ouvrir, leurs demandes sont abandonnées.
+    /// Dessin du Dock, puis fenêtres flottantes (viewports immédiats : eframe sous X11 / Windows, l'hôte layer-shell sous Wayland).
     pub(super) fn ui_step(&mut self, ui: &mut egui::Ui) {
         self.paint(ui);
         let ctx = ui.ctx().clone();
-        if self.surfaces_enabled() {
-            self.sync_surfaces();
-        } else if self.is_hosted() {
-            self.launcher = None;
-            self.menu = None;
-            self.stack_popup = None;
-            self.preview_popup = None;
-        } else {
-            self.show_launcher(&ctx);
-            self.show_menu(&ctx);
-            self.show_stack(&ctx);
-            self.show_preview(&ctx);
-        }
+        self.show_launcher(&ctx);
+        self.show_menu(&ctx);
+        self.show_stack(&ctx);
+        self.show_preview(&ctx);
         self.show_prefs(&ctx);
     }
 

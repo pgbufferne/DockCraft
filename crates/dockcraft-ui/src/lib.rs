@@ -14,13 +14,12 @@ mod preview_ui;
 mod render;
 mod settings_ui;
 mod stack_ui;
-mod surface;
 mod visibility;
 #[cfg(feature = "wgpu")]
 mod wgpu_light;
 
 pub use app::{
-    FileDrop, HostEvent, HostEvents, HostSurfaceSupport, HostedDock, OverlayRequest, PREFS_APP_ID, PopupKind, PopupRequest, RunArgs, SurfaceCommand, SurfaceKind, SurfaceLink, SurfaceRenderer,
-    SurfaceRequest, UiError, WindowRequest, hosted_output, place_hosted, run,
+    FileDrop, HostEvent, HostSurfaceSupport, HostedDock, OverlayRequest, PREFS_APP_ID, PopupKind, PopupRequest, RunArgs, SurfaceCommand, SurfaceKind, SurfaceRequest, UiError, WindowRequest,
+    hosted_output, place_hosted, run,
 };
 pub use prefs_app::{PrefsArgs, run_prefs};

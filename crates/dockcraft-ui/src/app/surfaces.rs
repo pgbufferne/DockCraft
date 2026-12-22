@@ -159,6 +159,7 @@ impl DockApp {
         wanted.push((SurfaceKind::Preferences, 0, prefs));
 
         for command in plan_surfaces(&mut self.open_surfaces, wanted) {
+            tracing::debug!("Dock → hôte : {command:?}");
             let _ = tx.send(command);
         }
     }

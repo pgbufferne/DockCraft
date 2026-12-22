@@ -111,7 +111,7 @@ impl DockApp {
         }
     }
 
-    pub(super) fn run_menu_command(&mut self, ctx: &egui::Context, cmd: MenuCommand) {
+    fn run_menu_command(&mut self, ctx: &egui::Context, cmd: MenuCommand) {
         let warn = |what: &str, r: Result<(), String>| {
             if let Err(e) = r {
                 tracing::warn!("{what}: {e}");

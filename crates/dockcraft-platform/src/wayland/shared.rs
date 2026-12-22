@@ -191,6 +191,9 @@ pub enum HostEvent {
     },
     /// Le compositeur a fermé la surface (ex. écran débranché) : l'hôte doit s'arrêter ou se recréer.
     Closed,
+    /// Position d'un popup, relative à son parent (géométrie), annoncée par le compositeur (`xdg_popup.configure`) : sert à
+    /// poser un sous-menu sur son parent. Précède le `Configure` correspondant.
+    Placed { x: i32, y: i32 },
 }
 
 #[derive(Clone)]

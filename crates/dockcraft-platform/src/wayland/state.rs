@@ -439,6 +439,7 @@ impl PopupHandler for State {
             sec.configured = Some(if config.width > 0 && config.height > 0 { (config.width, config.height) } else { sec.requested });
             let (key, ev) = (sec.key, sync_secondary(sec));
             drop(sh);
+            self.emit_to(key, HostEvent::Placed { x: config.position.0, y: config.position.1 });
             if let Some(ev) = ev {
                 self.emit_to(key, ev);
             }
