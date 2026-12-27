@@ -8,6 +8,7 @@
 //!   `pid = None`, `demands_attention = false` ; `background_apps` toujours vide ;
 //! * pas de miniatures (`window_thumbnail` garde son défaut `Ok(None)`) ni de sonde du pointeur global.
 
+mod capture;
 mod compat;
 mod dnd;
 mod layout;
@@ -244,6 +245,7 @@ fn init(index: Arc<DesktopIndex>, loop_handle: LoopHandle<'static, State>) -> Re
         frac_manager: globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, Marker).ok(),
         viewporter: globals.bind::<WpViewporter, _, _>(&qh, 1..=1, Marker).ok(),
         index,
+        capture: capture::Captures::bind(&globals, &qh),
         shared: Mutex::new(Shared { has_toplevel_manager: manager.is_some(), alive: true, ..Default::default() }),
     });
     let mut state = State {
@@ -261,6 +263,7 @@ fn init(index: Arc<DesktopIndex>, loop_handle: LoopHandle<'static, State>) -> Re
         data_device: None,
         dnd: None,
         shm: Shm::bind(&globals, &qh).map_err(|e| err_protocol(format!("wl_shm: {e}")))?,
+        ext_list: smithay_client_toolkit::foreign_toplevel_list::ForeignToplevelList::new(&globals, &qh),
     };
     // sctk n'appelle `SeatHandler::new_seat` que pour les seats apparus APRÈS le démarrage : ceux déjà
     // présents sont liés dans `SeatState::new`. On retient donc le premier explicitement (requis par `activate`).
@@ -461,6 +464,12 @@ impl DesktopBackend for WaylandBackend {
         // foreign-toplevel ne transporte pas d'icône (pas d'équivalent de _NET_WM_ICON) : l'UI résout
         // l'icône par `WindowInfo.app_id` → `.desktop` → thème.
         Ok(None)
+    }
+
+    /// Capture de la fenêtre par `ext-image-copy-capture-v1` (cf. `capture`) ; `Ok(None)` si le compositeur ne l'annonce pas ou si la
+    /// fenêtre n'est pas capturable (réduite, refus, délai).
+    fn window_thumbnail(&self, id: WindowId, max_w: u32, max_h: u32) -> Result<Option<IconImage>> {
+        capture::thumbnail(&self.inner, id.0, max_w, max_h)
     }
 
     fn set_window_icon_geometry(&self, id: WindowId, dock_window: NativeWindowId, rect: PxRect) -> Result<()> {

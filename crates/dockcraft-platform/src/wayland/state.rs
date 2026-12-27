@@ -52,6 +52,8 @@ pub struct State {
     pub flush_armed: bool,
     pub screen_dirty: bool,
     pub shm: Shm,
+    /// `ext-foreign-toplevel-list-v1` (poignées pour la capture des miniatures).
+    pub ext_list: smithay_client_toolkit::foreign_toplevel_list::ForeignToplevelList,
     /// `wl_keyboard` brut (sctk ne gère le clavier qu'avec `xkbcommon`, feature désactivée) : modificateurs seulement.
     pub keyboard: Option<wl_keyboard::WlKeyboard>,
     pub mods: HostModifiers,

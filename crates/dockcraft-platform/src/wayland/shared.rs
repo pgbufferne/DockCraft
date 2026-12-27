@@ -30,6 +30,8 @@ pub struct Inner {
     pub frac_manager: Option<WpFractionalScaleManagerV1>,
     pub viewporter: Option<WpViewporter>,
     pub index: Arc<DesktopIndex>,
+    /// Gestionnaires de capture (miniatures) ; `None` si le compositeur ne les annonce pas.
+    pub capture: Option<super::capture::Captures>,
     pub shared: Mutex<Shared>,
 }
 
@@ -43,6 +45,9 @@ impl Inner {
 pub struct Shared {
     pub outputs: Vec<OutputRec>,
     pub toplevels: Vec<Toplevel>,
+    /// Fenêtres vues par `ext-foreign-toplevel-list-v1` (poignées de capture), rapprochées de `toplevels` par `capture::match_ext`.
+    pub ext_toplevels: Vec<super::capture::ExtToplevel>,
+    pub ext_next: u64,
     pub has_toplevel_manager: bool,
     pub seat: Option<WlSeat>,
     pub dock: Option<Dock>,
