@@ -31,6 +31,11 @@ impl DockApp {
         }
     }
 
+    /// Le Dock est-il piloté par un hôte externe (Wayland layer-shell) plutôt que par eframe ?
+    pub(super) fn is_hosted(&self) -> bool {
+        self.quit_tx.is_some()
+    }
+
     /// Logique hors dessin : événements du bureau, de config.toml et des préférences, icônes, géométrie
     /// (placement + struts), layout. La fenêtre native doit déjà être liée (`bind_native*`).
     pub(super) fn logic_step(&mut self, ctx: &egui::Context) {

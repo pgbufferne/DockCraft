@@ -304,9 +304,9 @@ pub fn thumbnail(inner: &Arc<Inner>, window: u64, max_w: u32, max_h: u32) -> Res
     }
 }
 
-/// Seul endroit qui construit un `IconImage` : à adapter si ses champs diffèrent (largeur, hauteur, RGBA prémultiplié).
+/// `wl_shm` est déjà en alpha prémultiplié, comme `IconImage::rgba_premultiplied` : aucune conversion de l'alpha.
 fn icon_image(width: u32, height: u32, rgba: Vec<u8>) -> IconImage {
-    IconImage { width, height, rgba }
+    IconImage { width, height, rgba_premultiplied: rgba }
 }
 
 fn to_icon(shot: &Shot, max_w: u32, max_h: u32) -> Option<IconImage> {

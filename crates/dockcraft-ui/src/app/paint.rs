@@ -185,8 +185,8 @@ impl DockApp {
 
         // 9. Aperçu au survol (Désactivé = étiquette macOS simple ; Liste / Miniatures = popup interactif).
         let inner = m.margin + eff_shelf;
-        // Sous un hôte layer-shell, pas de fenêtre d'aperçu : on garde l'étiquette classique.
-        let preview_mode = if self.is_hosted() { HoverPreviewMode::Off } else { self.cfg.dock.hover_window_preview };
+ 
+        let preview_mode = self.cfg.dock.hover_window_preview;
         if let (true, Some(hov), Some((text, rect))) = (self.menu.is_none() && self.stack_popup.is_none(), hovered.as_ref(), label) {
             if preview_mode != HoverPreviewMode::Off && !hovered_windows.is_empty() {
                 let items: Vec<PreviewWindowItem> = {
