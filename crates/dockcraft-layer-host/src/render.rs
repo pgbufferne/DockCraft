@@ -13,7 +13,7 @@
 
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::c_void,
     ptr::NonNull,
     rc::Rc,
@@ -329,14 +329,54 @@ pub(crate) fn classify(b: &egui::ViewportBuilder) -> Kind {
     }
 }
 
+/// Côté du dock où l'UI a posé un popup (le dock est du côté opposé).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Above,
+    Below,
+    Left,
+    Right,
+}
+
+/// Côté du dock où se trouve le popup voulu : l'axe où il s'en écarte le plus (distance entre centres, rapportée à la somme des
+/// demi-tailles : ≥ 1 = sans recouvrement sur cet axe). L'UI pose toujours ses popups vers l'intérieur de l'écran.
+fn popup_side(popup: egui::Rect, dock: egui::Rect) -> Side {
+    let d = popup.center() - dock.center();
+    let nx = d.x / ((dock.width() + popup.width()) / 2.0).max(1.0);
+    let ny = d.y / ((dock.height() + popup.height()) / 2.0).max(1.0);
+    match (ny.abs() >= nx.abs(), d.y < 0.0, d.x < 0.0) {
+        (true, true, _) => Side::Above,
+        (true, false, _) => Side::Below,
+        (false, _, true) => Side::Left,
+        (false, _, false) => Side::Right,
+    }
+}
+
 /// Rectangle d'ancrage `(x, y, 1, 1)` d'un popup, **dans le repère de son parent** (le protocole l'exige à l'intérieur de la
 /// géométrie du parent). `desired` : position voulue par l'UI (points, repère de l'écran) ; `parent_origin` / `parent_size` :
 /// coin haut-gauche et taille du parent dans ce même repère.
-/// * parent = dock : le compositeur ouvre le popup du côté opposé au bord, centré sur l'ancre → on ancre sur le centre voulu ;
+/// * parent = dock : le compositeur colle le popup à l'ancre, du côté opposé au bord du dock, centré dans l'autre sens. On ancre
+///   donc sur **l'arête du popup tournée vers le dock** (là où l'UI veut le poser : le bord extérieur du socle), pas sur le bord
+///   de la surface du dock, qui dépasse du socle de toute la zone de magnification et des étiquettes ;
 /// * parent = popup (cascade) : le popup s'ouvre à droite de son parent → on ancre sur son bord droit, à la hauteur voulue.
 pub(crate) fn popup_anchor(desired: egui::Pos2, size: egui::Vec2, parent_origin: egui::Pos2, parent_size: egui::Vec2, parent_is_dock: bool) -> (i32, i32, u32, u32) {
     let rel = desired - parent_origin;
-    let point = if parent_is_dock { rel + size / 2.0 } else { rel };
+    let point = if parent_is_dock {
+        let popup = egui::Rect::from_min_size(desired, size);
+        let dock = egui::Rect::from_min_size(parent_origin, parent_size);
+        match popup_side(popup, dock) {
+            // Dock en bas : bord bas du popup = ancre « haut » du rectangle.
+            Side::Above => egui::pos2(rel.x + size.x / 2.0, rel.y + size.y),
+            // Dock en haut : bord haut du popup = ancre « bas » du rectangle (1 px au-dessus de l'arête voulue).
+            Side::Below => egui::pos2(rel.x + size.x / 2.0, rel.y - 1.0),
+            // Dock à droite : bord droit du popup = ancre « gauche » du rectangle.
+            Side::Left => egui::pos2(rel.x + size.x, rel.y + size.y / 2.0),
+            // Dock à gauche : bord gauche du popup = ancre « droite » du rectangle (1 px à gauche de l'arête voulue).
+            Side::Right => egui::pos2(rel.x - 1.0, rel.y + size.y / 2.0),
+        }
+    } else {
+        egui::pos2(rel.x, rel.y)
+    };
     let x = point.x.round().clamp(0.0, (parent_size.x - 1.0).max(0.0)) as i32;
     let y = point.y.round().clamp(0.0, (parent_size.y - 1.0).max(0.0)) as i32;
     (x, y, 1, 1)
@@ -602,6 +642,13 @@ impl Surf {
 
 // ── hôte ─────────────────────────────────────────────────────────────────────────────────────
 
+/// Viewport différé (`show_viewport_deferred`, ex. les préférences) : egui ne l'exécute pas dans la passe du parent, il fournit
+/// son callback et c'est à l'hôte de l'appeler, indépendamment, tant que le parent continue de le montrer.
+struct Deferred {
+    builder: egui::ViewportBuilder,
+    callback: Arc<egui::DeferredViewportUiCallback>,
+}
+
 /// Tout l'état de l'hôte. Partagé (`Rc<RefCell<_>>`) avec le renderer de viewports immédiats, que l'UI appelle **pendant**
 /// la passe egui du dock : on ne garde donc jamais un emprunt pendant `Context::run_ui` (cf. `run_frame`).
 struct Host {
@@ -617,6 +664,8 @@ struct Host {
     shown: HashSet<ViewportId>,
     /// Viewports fermés par le compositeur : leur prochain appel reçoit `ViewportEvent::Close` (et ne rouvre rien).
     dismissed: HashSet<ViewportId>,
+    /// Viewports différés montrés par la dernière passe du dock.
+    deferred: HashMap<ViewportId, Deferred>,
     /// Le dock devait-il être redessiné avant la passe en cours ? (sinon la passe ne sert qu'à piloter ses viewports)
     root_paint: bool,
 }
@@ -629,7 +678,19 @@ impl Host {
         let rt = Rt { gpu: None, api, renderer: None, format: None, xkb: Xkb::new(), repeat_cfg: (0, 0), repeat: None, pending_free: Vec::new() };
         let mut main = Surf::new(first.key, ViewportId::ROOT, Role::Dock, 0, (first.display, first.surface), first.rx_host, egui::Vec2::ZERO);
         main.repaint_at = Some(Instant::now());
-        Self { ctx, rt, surfs: vec![main], main_ui: Some(first.ui), start: Instant::now(), tx_self, seq: 0, shown: HashSet::new(), dismissed: HashSet::new(), root_paint: true }
+        Self {
+            ctx,
+            rt,
+            surfs: vec![main],
+            main_ui: Some(first.ui),
+            start: Instant::now(),
+            tx_self,
+            seq: 0,
+            shown: HashSet::new(),
+            dismissed: HashSet::new(),
+            deferred: HashMap::new(),
+            root_paint: true,
+        }
     }
 
     fn main_index(&self) -> Option<usize> {
@@ -874,6 +935,19 @@ impl Host {
                 s.closed = true;
             }
         }
+        if id == ViewportId::ROOT {
+            // Les viewports différés montrés par cette passe (ceux que le parent cesse de montrer disparaissent ici, donc
+            // leur surface est fermée par `close_unshown`).
+            self.deferred.clear();
+            for (vid, vo) in &out.viewport_output {
+                if vo.class == egui::ViewportClass::Deferred
+                    && let Some(callback) = &vo.viewport_ui_cb
+                {
+                    self.deferred.insert(*vid, Deferred { builder: vo.builder.clone(), callback: Arc::clone(callback) });
+                    self.shown.insert(*vid);
+                }
+            }
+        }
         let Some(idx) = self.surfs.iter().position(|s| s.viewport == id) else { return Ok(()) };
         if let Some(v) = out.viewport_output.get(&id)
             && v.repaint_delay != Duration::MAX
@@ -958,6 +1032,14 @@ impl Host {
         Ok(())
     }
 
+    /// Un viewport différé a-t-il besoin d'une passe ? (surface à créer ou fermée par le compositeur, événement, redessin demandé)
+    fn deferred_wants_pass(&self, id: ViewportId) -> bool {
+        match self.surfs.iter().find(|s| s.viewport == id && !s.closed) {
+            None => true,
+            Some(s) => s.dirty || s.due() || !s.presented || !s.events.is_empty(),
+        }
+    }
+
     /// Ferme les surfaces secondaires que l'UI n'a pas montrées pendant la passe du dock qui vient de finir.
     fn close_unshown(&mut self) {
         let shown = &self.shown;
@@ -981,6 +1063,23 @@ fn run_frame(host: &HostRef) -> Result<(), HostError> {
     let paint = h.root_paint;
     h.finish_pass(ViewportId::ROOT, out, paint)?;
     h.close_unshown();
+    let deferred: Vec<(ViewportId, egui::ViewportBuilder, Arc<egui::DeferredViewportUiCallback>)> =
+        h.deferred.iter().filter(|(id, _)| h.deferred_wants_pass(**id)).map(|(id, d)| (*id, d.builder.clone(), Arc::clone(&d.callback))).collect();
+    drop(h);
+
+    // Viewports différés : chacun a sa propre passe, après celle du dock.
+    for (id, builder, callback) in deferred {
+        let (input, paint) = host.borrow_mut().prepare_child(id, &builder);
+        let out = ctx.run_ui(input, |ui| callback(ui));
+        let mut h = host.borrow_mut();
+        if let Err(e) = h.finish_pass(id, out, paint) {
+            tracing::error!("viewport {id:?} fermé (erreur de rendu) : {e}");
+            if let Some(s) = h.surfs.iter_mut().find(|s| s.viewport == id) {
+                s.closed = true;
+            }
+            h.dismissed.insert(id);
+        }
+    }
     Ok(())
 }
 
@@ -1134,11 +1233,34 @@ mod tests {
     }
 
     #[test]
-    fn a_popup_on_the_dock_is_anchored_on_the_wanted_center() {
-        // Dock en bas : surface (0, 900) 1280×126 ; menu voulu à (644, 700), 240×123 → centre (764, 761.5) → hors du dock :
-        // l'ancre se cale sur le bord haut du dock (y = 0), centrée sur x ; le compositeur ouvre le popup au-dessus.
-        let a = popup_anchor(egui::pos2(644.0, 700.0), egui::vec2(240.0, 123.0), egui::pos2(0.0, 900.0), egui::vec2(1280.0, 126.0), true);
-        assert_eq!(a, (764, 0, 1, 1));
+    fn a_popup_on_the_dock_is_anchored_on_its_edge_facing_the_dock() {
+        // Dock en bas : surface (0, 900) 1280×126, dont le socle ne couvre que le bas ; l'UI pose le menu (240×123) juste au-dessus
+        // du bord extérieur du socle, soit à y = 833 (bord bas à 956). L'ancre est ce bord bas (y = 56 dans la surface), pas le
+        // haut de la surface : sinon le menu flotterait de toute la zone de magnification au-dessus du socle.
+        let dock = (egui::pos2(0.0, 900.0), egui::vec2(1280.0, 126.0));
+        let a = popup_anchor(egui::pos2(644.0, 833.0), egui::vec2(240.0, 123.0), dock.0, dock.1, true);
+        assert_eq!(a, (764, 56, 1, 1));
+        // Dock en haut : le bord haut du popup (y = 170) est l'arête voulue → rectangle 1 px au-dessus.
+        let a = popup_anchor(egui::pos2(644.0, 170.0), egui::vec2(240.0, 123.0), egui::pos2(0.0, 0.0), egui::vec2(1280.0, 126.0), true);
+        assert_eq!(a, (764, 125, 1, 1), "clampé dans la surface : 169 > 125");
+        let a = popup_anchor(egui::pos2(644.0, 100.0), egui::vec2(240.0, 123.0), egui::pos2(0.0, 0.0), egui::vec2(1280.0, 126.0), true);
+        assert_eq!(a, (764, 99, 1, 1));
+        // Dock à gauche (surface 126×800 en (0, 0)) : bord gauche du popup (x = 70) ; à droite (surface en (1154, 0)) : bord droit.
+        let a = popup_anchor(egui::pos2(70.0, 300.0), egui::vec2(240.0, 123.0), egui::pos2(0.0, 0.0), egui::vec2(126.0, 800.0), true);
+        assert_eq!(a, (69, 362, 1, 1));
+        let a = popup_anchor(egui::pos2(900.0, 300.0), egui::vec2(240.0, 123.0), egui::pos2(1154.0, 0.0), egui::vec2(126.0, 800.0), true);
+        assert_eq!(a, (0, 362, 1, 1), "bord droit du popup à 1140 : hors de la surface, clampé à 0");
+    }
+
+    #[test]
+    fn the_popup_side_is_the_axis_it_is_furthest_from_the_dock() {
+        let dock = egui::Rect::from_min_size(egui::pos2(0.0, 900.0), egui::vec2(1280.0, 126.0));
+        let popup = |x, y| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(240.0, 123.0));
+        assert_eq!(popup_side(popup(644.0, 833.0), dock), Side::Above);
+        assert_eq!(popup_side(popup(644.0, 1000.0), dock), Side::Below);
+        let tall = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(126.0, 800.0));
+        assert_eq!(popup_side(popup(100.0, 300.0), tall), Side::Right);
+        assert_eq!(popup_side(popup(-300.0, 300.0), tall), Side::Left);
     }
 
     #[test]
