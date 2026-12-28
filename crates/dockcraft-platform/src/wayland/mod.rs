@@ -4,7 +4,9 @@
 //!
 //! Limites assumées (voir `docs/ABSTRACTION_LAYER.md`) :
 //! * compositeurs wlroots-like (sway, Hyprland, river, labwc…) ; GNOME/Mutter n'expose aucun des deux protocoles ;
-//! * pas de géométrie de fenêtre ni de PID ni de « demande d'attention » → `active_geometry = None`,
+//! * pas de géométrie de fenêtre ni de PID ni de « demande d'attention » → `active_geometry = None`, sauf si la fenêtre active
+//!   est maximisée ou en plein écran (alors la sortie entière : c'est le seul recouvrement que les protocoles standards permettent
+//!   d'affirmer),
 //!   `pid = None`, `demands_attention = false` ; `background_apps` toujours vide ;
 //! * pas de miniatures (`window_thumbnail` garde son défaut `Ok(None)`) ni de sonde du pointeur global.
 

@@ -601,17 +601,21 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, Marker> for State {
             E::Title { title } => state.with_toplevel(proxy, |t| t.pending.title = title),
             E::AppId { app_id } => state.with_toplevel(proxy, |t| t.pending.app_id = app_id),
             E::State { state: raw } => {
-                let (mut minimized, mut activated) = (false, false);
+                let (mut minimized, mut activated, mut maximized, mut fullscreen) = (false, false, false, false);
                 for chunk in raw.as_chunks::<4>().0 {
                     match u32::from_ne_bytes(*chunk) {
                         x if x == handle_proto::State::Minimized as u32 => minimized = true,
                         x if x == handle_proto::State::Activated as u32 => activated = true,
+                        x if x == handle_proto::State::Maximized as u32 => maximized = true,
+                        x if x == handle_proto::State::Fullscreen as u32 => fullscreen = true,
                         _ => {}
                     }
                 }
                 state.with_toplevel(proxy, |t| {
                     t.pending.minimized = minimized;
                     t.pending.activated = activated;
+                    t.pending.maximized = maximized;
+                    t.pending.fullscreen = fullscreen;
                 });
             }
             E::Parent { parent } => state.with_toplevel(proxy, |t| t.pending.has_parent = parent.is_some()),
@@ -627,7 +631,14 @@ impl Dispatch<ZwlrForeignToplevelHandleV1, Marker> for State {
                 proxy.destroy();
                 state.schedule_flush();
             }
-            _ => {} // output_enter / output_leave : sans objet pour le dock
+            // Sorties de la fenêtre : servent à savoir quel écran une fenêtre maximisée recouvre (masquage intelligent).
+            E::OutputEnter { output } => state.with_toplevel(proxy, |t| {
+                if !t.pending.outputs.contains(&output) {
+                    t.pending.outputs.push(output);
+                }
+            }),
+            E::OutputLeave { output } => state.with_toplevel(proxy, |t| t.pending.outputs.retain(|o| o != &output)),
+            _ => {}
         }
     }
 }

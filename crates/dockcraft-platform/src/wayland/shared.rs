@@ -229,6 +229,10 @@ pub struct Fields {
     pub minimized: bool,
     pub activated: bool,
     pub has_parent: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    /// Sorties où la fenêtre est affichée (`output_enter` / `output_leave`).
+    pub outputs: Vec<WlOutput>,
 }
 
 pub struct Toplevel {
@@ -248,6 +252,8 @@ pub struct View {
     pub app_id: String,
     pub minimized: bool,
     pub activated: bool,
+    /// Si la fenêtre est maximisée ou en plein écran : rectangle logique `(x, y, w, h)` de la sortie qu'elle recouvre.
+    pub cover: Option<(i32, i32, i32, i32)>,
 }
 
 /// Objet de rôle d'une surface secondaire. Le détruire (drop) détruit aussi sa `wl_surface`.
@@ -395,8 +401,25 @@ pub fn views(sh: &Shared) -> Vec<View> {
     sh.toplevels
         .iter()
         .filter(|t| t.ready && !t.current.has_parent && !is_own_window(&t.current.app_id))
-        .map(|t| View { id: t.id, title: t.current.title.clone(), app_id: t.current.app_id.clone(), minimized: t.current.minimized, activated: t.current.activated })
+        .map(|t| {
+            let cover = (t.current.maximized || t.current.fullscreen)
+                .then(|| choose_cover(&t.current.outputs, &sh.outputs.iter().map(|o| (o.wl.clone(), o.logical)).collect::<Vec<_>>(), sh.dock_output().map(|o| o.logical)))
+                .flatten()
+                .map(|r| (r.x, r.y, r.w, r.h));
+            View { id: t.id, title: t.current.title.clone(), app_id: t.current.app_id.clone(), minimized: t.current.minimized, activated: t.current.activated, cover }
+        })
         .collect()
+}
+
+/// Rectangle de la sortie qu'une fenêtre maximisée / plein écran recouvre. Wayland n'expose pas la géométrie des autres
+/// fenêtres : c'est le seul recouvrement qu'on puisse affirmer avec les protocoles standards. `window_outputs` : sorties où la
+/// fenêtre est affichée ; `known` : sorties connues et leur rectangle ; `dock` : rectangle de la sortie du dock, utilisé quand le
+/// compositeur n'annonce aucune sortie pour la fenêtre (cas d'un seul écran).
+pub fn choose_cover<K: PartialEq>(window_outputs: &[K], known: &[(K, Rect)], dock: Option<Rect>) -> Option<Rect> {
+    if window_outputs.is_empty() {
+        return dock;
+    }
+    window_outputs.iter().find_map(|o| known.iter().find(|(k, _)| k == o).map(|(_, r)| *r))
 }
 
 /// Rattache l'app_id Wayland à une entrée `.desktop` (même chaîne que `AppEntry.id`).
@@ -410,12 +433,25 @@ pub fn resolve_app_id(index: &DesktopIndex, app_id: &str) -> Option<String> {
 
 pub fn build_snapshot(views: &[View], index: &DesktopIndex) -> DesktopSnapshot {
     let windows = views.iter().map(|v| compat::window_info(v.id, &v.title, &v.app_id, v.minimized, resolve_app_id(index, &v.app_id))).collect();
-    compat::snapshot(windows, views.iter().find(|v| v.activated).map(|v| v.id))
+    let active = views.iter().find(|v| v.activated);
+    let cover = active.and_then(|v| v.cover).map(|(x, y, w, h)| compat::px_from_rect(Rect::new(x, y, w, h)));
+    compat::snapshot(windows, active.map(|v| v.id), cover)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_maximized_window_covers_the_output_it_is_on() {
+        let (left, right) = (Rect::new(0, 0, 1920, 1080), Rect::new(1920, 0, 2560, 1440));
+        let known = [(1, left), (2, right)];
+        assert_eq!(choose_cover(&[2], &known, Some(left)), Some(right), "sa sortie, pas celle du dock");
+        assert_eq!(choose_cover(&[1, 2], &known, Some(left)), Some(left), "plusieurs sorties : la première connue");
+        assert_eq!(choose_cover(&[9], &known, Some(left)), None, "sortie inconnue : on n'affirme rien");
+        assert_eq!(choose_cover::<i32>(&[], &known, Some(left)), Some(left), "aucune sortie annoncée : celle du dock");
+        assert_eq!(choose_cover::<i32>(&[], &known, None), None);
+    }
 
     #[test]
     fn own_windows_are_excluded() {

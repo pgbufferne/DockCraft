@@ -60,8 +60,9 @@ pub fn window_info(id: u64, title: &str, app_id: &str, minimized: bool, resolved
     WindowInfo { id: WindowId(id), title: title.to_owned(), wm_class: app.clone(), gtk_app_id: app, app_id: resolved, minimized, ..Default::default() }
 }
 
-/// Wayland n'expose pas la géométrie des fenêtres des autres clients (`active_geometry = None`)
-/// et aucune application d'arrière-plan n'est identifiable positivement (`background_apps` vide).
-pub fn snapshot(windows: Vec<WindowInfo>, active: Option<u64>) -> DesktopSnapshot {
-    DesktopSnapshot { windows, active: active.map(WindowId), ..Default::default() }
+/// Wayland n'expose pas la géométrie des fenêtres des autres clients : `active_geometry` n'est renseignée que si la fenêtre
+/// active est maximisée ou en plein écran (c'est alors la sortie entière, cf. `shared::choose_cover`), sinon `None`.
+/// Aucune application d'arrière-plan n'est identifiable positivement (`background_apps` vide).
+pub fn snapshot(windows: Vec<WindowInfo>, active: Option<u64>, active_geometry: Option<PxRect>) -> DesktopSnapshot {
+    DesktopSnapshot { windows, active: active.map(WindowId), active_geometry, ..Default::default() }
 }
