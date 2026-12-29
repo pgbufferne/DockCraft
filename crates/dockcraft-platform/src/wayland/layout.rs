@@ -91,12 +91,10 @@ pub fn margin_for(out: Rect, edge: Edge, target: Rect) -> i32 {
     m.max(0)
 }
 
-/// Zone exclusive = épaisseur du dock (perpendiculaire au bord) + marge.
-pub fn exclusive_zone(edge: Edge, margin: i32, (w, h): (i32, i32)) -> i32 {
-    match edge {
-        Edge::Top | Edge::Bottom => h + margin,
-        Edge::Left | Edge::Right => w + margin,
-    }
+/// `set_exclusive_zone` (logique) pour réserver `thickness` pixels **physiques** depuis le bord de la sortie. Le compositeur
+/// ajoute lui-même la marge de la surface à la zone exclusive : elle est retranchée ici.
+pub fn exclusive_zone(thickness: u32, scale: f32, margin: i32) -> i32 {
+    ((thickness as f32 / scale.max(1.0)).ceil() as i32 - margin).max(0)
 }
 
 #[cfg(test)]
@@ -127,9 +125,11 @@ mod tests {
     }
 
     #[test]
-    fn exclusive_zone_uses_thickness() {
-        assert_eq!(exclusive_zone(Edge::Bottom, 8, (800, 90)), 98);
-        assert_eq!(exclusive_zone(Edge::Left, 0, (90, 600)), 90);
+    fn exclusive_zone_follows_the_requested_thickness() {
+        assert_eq!(exclusive_zone(58, 1.0, 0), 58);
+        assert_eq!(exclusive_zone(58, 1.0, 8), 50);
+        assert_eq!(exclusive_zone(87, 1.5, 0), 58);
+        assert_eq!(exclusive_zone(4, 1.0, 8), 0);
     }
 
     #[test]

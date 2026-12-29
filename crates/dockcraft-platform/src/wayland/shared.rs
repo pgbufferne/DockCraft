@@ -316,8 +316,8 @@ pub struct Dock {
     pub placed: Option<dockcraft_core::PxRect>,
     /// Dernière taille confirmée par le compositeur (`None` tant que le 1er `configure` n'est pas arrivé).
     pub configured: Option<(i32, i32)>,
-    /// `reserve_space(Some(_))` actif : la zone exclusive suit la taille.
-    pub reserve: bool,
+    /// Épaisseur à réserver (physique, depuis le bord de la sortie) ; `None` : rien de réservé.
+    pub reserve: Option<u32>,
     pub output: Option<WlOutput>,
     /// Échelle effective du dock : fractionnaire si `wp_fractional_scale_v1` l'a annoncée, sinon entière.
     pub scale: f32,
@@ -338,7 +338,7 @@ impl Dock {
         self.configured.filter(|s| s.0 > 0 && s.1 > 0).unwrap_or(self.requested)
     }
     pub fn zone(&self) -> i32 {
-        if self.reserve { layout::exclusive_zone(self.edge, self.margin, self.size()) } else { 0 }
+        self.reserve.map_or(0, |t| layout::exclusive_zone(t, self.scale, self.margin))
     }
 }
 

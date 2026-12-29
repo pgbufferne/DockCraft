@@ -150,7 +150,7 @@ pub fn host_handles(output: Option<&str>) -> Result<WaylandHostHandles> {
             requested: (1, 1),
             placed: None,
             configured: None,
-            reserve: false,
+            reserve: None,
             output: out,
             scale: 1.0,
             fractional: false,
@@ -389,10 +389,14 @@ impl DesktopBackend for WaylandBackend {
     }
 
     fn reserve_space(&self, window: NativeWindowId, strut: Option<StrutReservation>) -> Result<()> {
+        let screen = self.screen_info()?;
         let mut g = self.inner.lock();
+        // `screen.monitors` suit l'ordre des sorties.
+        let index = g.dock.as_ref().and_then(|d| g.outputs.iter().position(|o| d.output.as_ref() == Some(&o.wl))).unwrap_or(0);
+        let monitor = screen.monitors.get(index).ok_or_else(|| err_protocol("aucune sortie wl_output"))?.rect;
         let dock = dock_mut(&mut g, window)?;
-        // Layer-shell n'a pas de strut par bord : zone exclusive = épaisseur réelle du dock (+ marge).
-        dock.reserve = strut.is_some();
+        // La surface est plus épaisse que le dock visible (magnification) : on réserve l'épaisseur demandée par l'UI.
+        dock.reserve = strut.map(|s| compat::strut_thickness(&s, dock.edge, monitor, screen.size));
         dock.layer.set_exclusive_zone(dock.zone());
         dock.layer.commit();
         drop(g);

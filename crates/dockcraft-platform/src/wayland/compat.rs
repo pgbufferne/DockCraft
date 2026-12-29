@@ -2,7 +2,7 @@
 //! entre la géométrie interne `i32` de `layout` et `PxRect`).
 
 use super::layout::{Edge, Rect};
-use crate::backend::{BackendError, Capabilities, DesktopSnapshot, MonitorInfo, ScreenInfo};
+use crate::backend::{BackendError, Capabilities, DesktopSnapshot, MonitorInfo, ScreenInfo, StrutReservation};
 use dockcraft_core::{DockPosition, PxRect, WindowId, WindowInfo};
 
 pub use crate::backend::Result;
@@ -41,6 +41,17 @@ pub fn edge_from(p: DockPosition) -> Edge {
 
 pub fn capabilities(struts: bool, input_region: bool, window_list: bool, minimize: bool, overlap: bool) -> Capabilities {
     Capabilities { struts, input_region, window_list, minimize, positioning: struts && overlap }
+}
+
+/// Inverse de `StrutReservation::for_edge` : épaisseur à réserver depuis le bord du *moniteur*.
+pub fn strut_thickness(s: &StrutReservation, edge: Edge, monitor: PxRect, screen: (u32, u32)) -> u32 {
+    let gap = |v: i32| v.max(0) as u32;
+    match edge {
+        Edge::Top => s.top.saturating_sub(gap(monitor.y)),
+        Edge::Bottom => s.bottom.saturating_sub(screen.1.saturating_sub(gap(monitor.bottom()))),
+        Edge::Left => s.left.saturating_sub(gap(monitor.x)),
+        Edge::Right => s.right.saturating_sub(screen.0.saturating_sub(gap(monitor.right()))),
+    }
 }
 
 /// Géométrie relue par `window_geometry`. Le protocole ne donne pas la position d'une layer-surface : une fois la taille
@@ -82,6 +93,15 @@ mod tests {
         assert!(capabilities(true, true, true, true, true).positioning);
         assert!(!capabilities(true, true, false, false, false).positioning);
         assert!(!capabilities(false, true, true, true, true).positioning);
+    }
+
+    #[test]
+    fn strut_thickness_reverses_for_edge() {
+        let (monitor, screen) = (PxRect::new(1920, 40, 1280, 800), (3200, 1080));
+        for edge in [DockPosition::Top, DockPosition::Bottom, DockPosition::Left, DockPosition::Right] {
+            let strut = StrutReservation::for_edge(edge, 58, monitor, screen);
+            assert_eq!(strut_thickness(&strut, edge_from(edge), monitor, screen), 58);
+        }
     }
 
     #[test]
