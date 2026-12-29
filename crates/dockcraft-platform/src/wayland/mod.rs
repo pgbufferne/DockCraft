@@ -312,6 +312,14 @@ impl DesktopBackend for WaylandBackend {
         compat::capabilities(self.inner.layer_shell.is_some(), true, g.has_toplevel_manager, g.has_toplevel_manager)
     }
 
+    fn knows_window_overlap(&self) -> bool {
+        self.inner.lock().has_toplevel_manager
+    }
+
+    fn can_capture_windows(&self) -> bool {
+        self.inner.capture.is_some()
+    }
+
     fn screen_info(&self) -> Result<ScreenInfo> {
         let g = self.inner.lock();
         if g.outputs.is_empty() {

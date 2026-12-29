@@ -179,6 +179,16 @@ pub trait DesktopBackend: Send + Sync {
     fn name(&self) -> &'static str;
     fn capabilities(&self) -> Capabilities;
 
+    /// Le backend sait dire quand la fenêtre active recouvre le Dock (`active_geometry`) : condition du masquage intelligent.
+    /// Sous Wayland sans protocole dédié, c'est partiel : « seulement si la fenêtre active est maximisée ou en plein écran ».
+    fn knows_window_overlap(&self) -> bool {
+        self.capabilities().positioning
+    }
+    /// `window_thumbnail` peut produire des images : condition de l'aperçu en miniatures.
+    fn can_capture_windows(&self) -> bool {
+        self.capabilities().positioning
+    }
+
     /// Moniteurs et taille de l'écran virtuel.
     fn screen_info(&self) -> Result<ScreenInfo>;
 
