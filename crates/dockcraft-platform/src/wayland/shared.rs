@@ -327,6 +327,9 @@ pub struct Dock {
     /// Garde l'objet vivant (sa destruction annulerait les `preferred_scale`).
     pub frac_obj: Option<WpFractionalScaleV1>,
     pub keyboard: HostKeyboard,
+    /// Bande exacte de la barre au repos (logique, relative à la surface) pour le masquage intelligent.
+    pub dodge_rect: Option<Rect>,
+
 }
 
 impl Dock {

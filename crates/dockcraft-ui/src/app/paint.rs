@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dockcraft_core::{DockItem, HideMode, config::HoverPreviewMode, magnify, magnify::MagnifyParams, model::Slot};
+use dockcraft_core::{DockItem, HideMode, config::HoverPreviewMode, magnify, magnify::MagnifyParams, model::Slot,DockPosition, PxRect};
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, vec2};
 
 use crate::{
@@ -85,6 +85,10 @@ impl DockApp {
 
         // 6. Socle « verre » (borné à l'écran en cas de défilement).
         let (vis_start, vis_end) = if max_scroll > 0.0 { (m.margin, base.main_len() - m.margin) } else { (strip_layout.start - eff_pad, strip_layout.end + eff_pad) };
+        if hide_mode == HideMode::IntelligentDodge && self.intensity <= 0.01 {
+            self.sync_wayland_dodge_band(ppp, &base, (vis_start, vis_end));
+        }
+
         let shelf = fr.rect((vis_start, vis_end), (m.margin, m.margin + eff_shelf));
         let painter = ui.painter();
         let radius = CornerRadius::from(self.cfg.dock.corner_radius * fit_scale.max(0.75));
@@ -248,4 +252,32 @@ impl DockApp {
         }
         self.schedule_wakes(&ctx, now);
     }
+
+    
+    /// Transmet au backend Wayland la bande exacte au repos (identique à `active_overlaps_dock`) pour `dockcraft_dock_v1`.
+     fn sync_wayland_dodge_band(&mut self, ppp: f32, base: &Frame, extent: (f32, f32)) {
+        if self.backend.name() != "wayland" {
+            return;
+        }
+
+        let win = self.native.unwrap_or(0);
+        let w = (base.win.width() * ppp).round() as i32;
+        let h = (base.win.height() * ppp).round() as i32;
+        let m = &self.metrics;
+        let t = ((m.margin + m.shelf) * ppp).ceil() as i32;
+        let (s0, s1) = ((extent.0 * ppp) as i32, (extent.1 * ppp) as i32);
+        let len = (s1 - s0).max(0) as u32;
+        let band = match self.cfg.dock.position {
+            DockPosition::Top => PxRect::new(s0, 0, len, t as u32),
+            DockPosition::Bottom => PxRect::new(s0, h - t, len, t as u32),
+            DockPosition::Left => PxRect::new(0, s0, t as u32, len),
+            DockPosition::Right => PxRect::new(w - t, s0, t as u32, len),
+        };
+        if self.last_dodge_band != Some(band) {
+            self.last_dodge_band = Some(band);
+            let _ = self.backend.set_dodge_rect(win, Some(band));
+        }
+    }
+
+
 }

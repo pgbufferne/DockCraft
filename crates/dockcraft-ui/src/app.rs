@@ -139,7 +139,7 @@ struct DockApp {
     need_place: bool,
     placed_ppp: f32,
     last_region: Option<Vec<PxRect>>,
-
+    pub(super) last_dodge_band: Option<dockcraft_core::PxRect>,
     visibility: Visibility,
     /// Géométrie de la fenêtre active (px absolus) et étendue de la bande non agrandie (points) : masquage intelligent.
     active_rect: Option<PxRect>,

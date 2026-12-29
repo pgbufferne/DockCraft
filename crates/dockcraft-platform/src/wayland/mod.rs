@@ -157,6 +157,7 @@ pub fn host_handles(output: Option<&str>) -> Result<WaylandHostHandles> {
             viewport,
             frac_obj,
             keyboard: HostKeyboard::None,
+            dodge_rect: None,
         });
     }
     let dock = g.dock.as_ref().expect("dock créé ci-dessus");
@@ -352,6 +353,20 @@ impl DesktopBackend for WaylandBackend {
         Ok(())
     }
 
+    fn set_dodge_rect(&self, _window: NativeWindowId, rect: Option<PxRect>) -> Result<()> {
+        let mut g = self.inner.lock();
+        let Some(dock) = g.dock.as_mut() else { return Ok(()) };
+        let logical = rect.and_then(|r| layout::input_rect(compat::rect_from_px(r), dock.scale));
+        if dock.dodge_rect != logical {
+            dock.dodge_rect = logical;
+            dodge::sync(&mut g, &self.inner);
+            drop(g);
+            self.flush();
+        }
+        Ok(())
+    }
+
+
     fn window_geometry(&self, window: NativeWindowId) -> Result<PxRect> {
         let g = self.inner.lock();
         let dock = g.dock.as_ref().filter(|d| d.key() == window).ok_or_else(|| err_no_window(window))?;
@@ -421,10 +436,12 @@ impl DesktopBackend for WaylandBackend {
             }
         }
         dock.surface.commit();
+        dodge::sync(&mut g, &self.inner);
         drop(g);
         self.flush();
         Ok(())
     }
+
 
     fn snapshot(&self) -> Result<DesktopSnapshot> {
         let g = self.inner.lock();

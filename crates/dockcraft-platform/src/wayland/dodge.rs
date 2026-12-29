@@ -40,8 +40,14 @@ pub fn sync(sh: &mut Shared, inner: &Inner) {
     let Some(manager) = &inner.dodge_manager else { return };
     let target = sh.dock.as_ref().filter(|d| d.configured.is_some()).zip(sh.dock_output()).map(|(d, o)| {
         let local = Rect::new(0, 0, o.logical.w, o.logical.h);
-        (o.wl.clone(), layout::surface_rect(local, d.edge, d.margin, d.size()))
+        let surface = layout::surface_rect(local, d.edge, d.margin, d.size());
+        let rect = match d.dodge_rect {
+            Some(band) => Rect::new(surface.x + band.x, surface.y + band.y, band.w, band.h),
+            None => surface,
+        };
+        (o.wl.clone(), rect)
     });
+
     if sh.zone.as_ref().is_some_and(|z| target.as_ref().is_none_or(|(o, _)| o != &z.output))
         && let Some(z) = sh.zone.take()
     {
@@ -54,7 +60,10 @@ pub fn sync(sh: &mut Shared, inner: &Inner) {
         zone.proxy.set_geometry(rect.x, rect.y, rect.w, rect.h, Mode::IntellihideActive);
         zone.sent = Some(rect);
     }
+
 }
+
+
 
 /// `active_geometry` à publier. La réponse du compositeur fait foi : recouvert → la sortie du dock entière (l'UI
 /// constate alors le chevauchement sans rien connaître du protocole), sinon `None`. Sans réponse : repli `standard`.

@@ -97,6 +97,7 @@ impl DockApp {
             need_place: true,
             placed_ppp: 0.0,
             last_region: None,
+            last_dodge_band: None,
             visibility: Visibility::default(),
             active_rect: None,
             strip_extent: (0.0, 0.0),
