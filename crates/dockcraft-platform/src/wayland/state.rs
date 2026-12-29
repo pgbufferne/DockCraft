@@ -2,6 +2,7 @@
 //! (sorties, seat, layer-shell, compositeur) et `Dispatch` de `zwlr_foreign_toplevel_management_v1`.
 
 use super::dnd;
+use super::dodge;
 use super::layout::Rect;
 use super::shared::{self, Fields, HostButton, HostEvent, HostModifiers, Inner, OutputRec, Role, Secondary, Toplevel};
 use crate::backend::BackendEvent;
@@ -110,6 +111,8 @@ impl State {
     /// Envoie `ScreenChanged` / `Snapshot` si nécessaire, puis réveille l'UI.
     fn flush_events(&mut self) {
         let mut sh = self.inner.lock();
+        dodge::sync(&mut sh, &self.inner);
+        let _ = self.inner.conn.flush();
         let Some(stream) = sh.stream.clone() else { return };
         let mut sent = false;
         let mut dead = false;
@@ -118,11 +121,10 @@ impl State {
             dead |= stream.tx.send(BackendEvent::ScreenChanged).is_err();
             sent = true;
         }
-        let views = shared::views(&sh);
-        if sh.last_sent.as_ref() != Some(&views) {
-            let snap = shared::build_snapshot(&views, &self.inner.index);
-            dead |= stream.tx.send(BackendEvent::Snapshot(snap)).is_err();
-            sh.last_sent = Some(views);
+        let snap = shared::snapshot_of(&sh, &self.inner.index);
+        if sh.last_sent.as_ref() != Some(&snap) {
+            dead |= stream.tx.send(BackendEvent::Snapshot(snap.clone())).is_err();
+            sh.last_sent = Some(snap);
             sent = true;
         }
         if dead {
@@ -256,6 +258,7 @@ impl CompositorHandler for State {
                 d.output = Some(output.clone());
             }
         }
+        self.schedule_flush(); // la zone déclarée suit la sortie du dock
         self.with_surface_scale(surface, |cur, fractional| match scale {
             Some(s) if !*fractional && s != *cur => {
                 *cur = s;
@@ -364,6 +367,7 @@ impl LayerShellHandler for State {
             if let Some(ev) = ev {
                 self.emit_host(ev);
             }
+            self.schedule_flush();
         } else if let Some(sec) = sh.secondary.iter_mut().find(|x| matches!(&x.role, Role::Overlay(l) if l.wl_surface() == layer.wl_surface())) {
             // Overlay ancré aux 4 bords : le compositeur donne la taille de la sortie.
             let size = if w > 0 && h > 0 { (w as i32, h as i32) } else { sec.requested };

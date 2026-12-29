@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="dockcraft_dock_v1">
+  <description summary="masquage intelligent exact du dock DockCraft">
+    Protocole privé de dockcraft-wm. Le dock déclare le rectangle qu'il occupe sur une sortie et
+    le compositeur lui signale quand une fenêtre le recouvre.
+  </description>
+
+  <interface name="zdockcraft_dock_manager_v1" version="1">
+    <description summary="fabrique de surfaces de dock"/>
+
+    <request name="destroy" type="destructor">
+      <description summary="détruit le gestionnaire">
+        Les objets zdockcraft_dock_surface_v1 déjà créés restent valides.
+      </description>
+    </request>
+
+    <request name="get_dock_surface">
+      <description summary="déclare un dock sur une sortie"/>
+      <arg name="id" type="new_id" interface="zdockcraft_dock_surface_v1"/>
+      <arg name="output" type="object" interface="wl_output"/>
+    </request>
+  </interface>
+
+  <interface name="zdockcraft_dock_surface_v1" version="1">
+    <description summary="zone d'un dock sur une sortie"/>
+
+    <enum name="error">
+      <entry name="invalid_mode" value="0" summary="mode inconnu"/>
+    </enum>
+
+    <enum name="mode">
+      <entry name="always_visible" value="0"/>
+      <entry name="intellihide_all" value="1"/>
+      <entry name="intellihide_active" value="2"/>
+    </enum>
+
+    <request name="set_geometry">
+      <description summary="zone et mode du dock">
+        Position et dimensions logiques, relatives au coin haut-gauche de la sortie. Le client
+        donne la zone du dock affiché, même pendant qu'il est masqué : sinon l'état oscille.
+        Une largeur ou une hauteur nulle ou négative ne recouvre rien.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="mode" type="uint" enum="mode"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="retire la zone du dock"/>
+    </request>
+
+    <event name="obscured">
+      <description summary="recouvrement de la zone">
+        1 si une fenêtre concernée intersecte le rectangle du dock, 0 sinon. Envoyé une première
+        fois après le premier set_geometry, puis seulement quand la valeur change.
+      </description>
+      <arg name="hidden" type="uint"/>
+    </event>
+  </interface>
+</protocol>

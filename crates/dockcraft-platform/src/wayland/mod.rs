@@ -13,6 +13,7 @@
 mod capture;
 mod compat;
 mod dnd;
+mod dodge;
 mod layout;
 mod secondary;
 mod shared;
@@ -248,6 +249,7 @@ fn init(index: Arc<DesktopIndex>, loop_handle: LoopHandle<'static, State>) -> Re
         viewporter: globals.bind::<WpViewporter, _, _>(&qh, 1..=1, Marker).ok(),
         index,
         capture: capture::Captures::bind(&globals, &qh),
+        dodge_manager: globals.bind::<dodge::ZdockcraftDockManagerV1, _, _>(&qh, 1..=1, Marker).ok(),
         shared: Mutex::new(Shared { has_toplevel_manager: manager.is_some(), alive: true, ..Default::default() }),
     });
     let mut state = State {
@@ -313,7 +315,7 @@ impl DesktopBackend for WaylandBackend {
     }
 
     fn knows_window_overlap(&self) -> bool {
-        self.inner.lock().has_toplevel_manager
+        self.inner.dodge_manager.is_some() || self.inner.lock().has_toplevel_manager
     }
 
     fn can_capture_windows(&self) -> bool {
@@ -350,6 +352,7 @@ impl DesktopBackend for WaylandBackend {
         set_margin(dock);
         dock.layer.set_exclusive_zone(dock.zone());
         dock.layer.commit();
+        dodge::sync(&mut g, &self.inner);
         drop(g);
         self.flush();
         Ok(())
@@ -384,6 +387,7 @@ impl DesktopBackend for WaylandBackend {
         set_margin(dock);
         dock.layer.set_exclusive_zone(dock.zone());
         dock.layer.commit();
+        dodge::sync(&mut g, &self.inner);
         drop(g);
         self.flush();
         Ok(())
@@ -425,16 +429,15 @@ impl DesktopBackend for WaylandBackend {
 
     fn snapshot(&self) -> Result<DesktopSnapshot> {
         let g = self.inner.lock();
-        Ok(shared::build_snapshot(&shared::views(&g), &self.inner.index))
+        Ok(shared::snapshot_of(&g, &self.inner.index))
     }
 
     fn start_event_stream(&self, tx: EventSender, wake: WakeFn) -> Result<()> {
         let mut g = self.inner.lock();
         // État initial immédiat ; ensuite le thread Wayland n'émet qu'en cas de changement (≈25 ms de coalescence).
-        let views = shared::views(&g);
-        let snap = shared::build_snapshot(&views, &self.inner.index);
-        tx.send(BackendEvent::Snapshot(snap)).map_err(|_| err_protocol("récepteur d'événements fermé"))?;
-        g.last_sent = Some(views);
+        let snap = shared::snapshot_of(&g, &self.inner.index);
+        tx.send(BackendEvent::Snapshot(snap.clone())).map_err(|_| err_protocol("récepteur d'événements fermé"))?;
+        g.last_sent = Some(snap);
         g.stream = Some(Stream { tx, wake: wake.clone() });
         drop(g);
         wake();

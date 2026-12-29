@@ -32,6 +32,8 @@ pub struct Inner {
     pub index: Arc<DesktopIndex>,
     /// Gestionnaires de capture (miniatures) ; `None` si le compositeur ne les annonce pas.
     pub capture: Option<super::capture::Captures>,
+    /// `dockcraft_dock_v1` ; `None` hors dockcraft-wm.
+    pub dodge_manager: Option<super::dodge::ZdockcraftDockManagerV1>,
     pub shared: Mutex<Shared>,
 }
 
@@ -70,7 +72,9 @@ pub struct Shared {
     pub repeat: Option<(i32, i32)>,
     /// Numéro de série du dernier appui de bouton : exigé par `xdg_popup.grab`.
     pub last_press_serial: u32,
-    pub last_sent: Option<Vec<View>>,
+    pub last_sent: Option<DesktopSnapshot>,
+    /// Rectangle du dock déclaré au compositeur (`dockcraft_dock_v1`) et sa réponse.
+    pub zone: Option<super::dodge::DockZone>,
     pub alive: bool,
 }
 
@@ -444,6 +448,14 @@ pub fn build_snapshot(views: &[View], index: &DesktopIndex) -> DesktopSnapshot {
     let active = views.iter().find(|v| v.activated);
     let cover = active.and_then(|v| v.cover).map(|(x, y, w, h)| compat::px_from_rect(Rect::new(x, y, w, h)));
     compat::snapshot(windows, active.map(|v| v.id), cover)
+}
+
+/// Instantané complet : liste des fenêtres, et recouvrement selon `dockcraft_dock_v1` quand le compositeur le fournit.
+pub fn snapshot_of(sh: &Shared, index: &DesktopIndex) -> DesktopSnapshot {
+    let mut snap = build_snapshot(&views(sh), index);
+    let output = sh.dock_output().map(|o| compat::px_from_rect(layout::to_physical(o.logical, sh.output_scale(o))));
+    snap.active_geometry = super::dodge::overlap_geometry(sh.zone.as_ref().and_then(|z| z.obscured), output, snap.active_geometry);
+    snap
 }
 
 #[cfg(test)]
