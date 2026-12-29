@@ -312,6 +312,8 @@ pub struct Dock {
     pub margin: i32,
     /// Taille demandée (logique).
     pub requested: (i32, i32),
+    /// Dernier rectangle reçu par `place_window` (physique, absolu).
+    pub placed: Option<dockcraft_core::PxRect>,
     /// Dernière taille confirmée par le compositeur (`None` tant que le 1er `configure` n'est pas arrivé).
     pub configured: Option<(i32, i32)>,
     /// `reserve_space(Some(_))` actif : la zone exclusive suit la taille.

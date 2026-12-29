@@ -168,9 +168,9 @@ pub struct Capabilities {
     pub input_region: bool,
     pub window_list: bool,
     pub minimize: bool,
-    /// Le Dock choisit la position de sa fenêtre et peut relire où elle a atterri (`place_window` + `window_geometry`).
-    /// `false` sous Wayland : une layer-surface est placée par le compositeur (ancre + marge), il n'y a rien à mesurer
-    /// ni à redemander ; l'UI saute alors la boucle de mesure.
+    /// Le Dock place sa fenêtre et peut relire sa géométrie (`place_window` + `window_geometry`). L'UI s'en sert aussi pour
+    /// proposer le masquage intelligent et l'aperçu en miniatures. Sous Wayland : `true` seulement si le compositeur permet
+    /// de savoir quand la fenêtre active recouvre le Dock (`dockcraft_dock_v1`, ou à défaut maximisée / plein écran).
     pub positioning: bool,
 }
 
@@ -178,16 +178,6 @@ pub struct Capabilities {
 pub trait DesktopBackend: Send + Sync {
     fn name(&self) -> &'static str;
     fn capabilities(&self) -> Capabilities;
-
-    /// Le backend sait dire quand la fenêtre active recouvre le Dock (`active_geometry`) : condition du masquage intelligent.
-    /// Sous Wayland sans protocole dédié, c'est partiel : « seulement si la fenêtre active est maximisée ou en plein écran ».
-    fn knows_window_overlap(&self) -> bool {
-        self.capabilities().positioning
-    }
-    /// `window_thumbnail` peut produire des images : condition de l'aperçu en miniatures.
-    fn can_capture_windows(&self) -> bool {
-        self.capabilities().positioning
-    }
 
     /// Moniteurs et taille de l'écran virtuel.
     fn screen_info(&self) -> Result<ScreenInfo>;

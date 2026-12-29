@@ -39,8 +39,14 @@ pub fn edge_from(p: DockPosition) -> Edge {
     }
 }
 
-pub fn capabilities(struts: bool, input_region: bool, window_list: bool, minimize: bool) -> Capabilities {
-    Capabilities { struts, input_region, window_list, minimize, positioning: false }
+pub fn capabilities(struts: bool, input_region: bool, window_list: bool, minimize: bool, overlap: bool) -> Capabilities {
+    Capabilities { struts, input_region, window_list, minimize, positioning: struts && overlap }
+}
+
+/// Géométrie relue par `window_geometry`. Le protocole ne donne pas la position d'une layer-surface : une fois la taille
+/// demandée confirmée, c'est le rectangle demandé (sinon l'UI le redemanderait pour un écart d'arrondi), à défaut la théorie.
+pub fn reported_geometry(placed: Option<PxRect>, confirmed: bool, theoretical: PxRect) -> PxRect {
+    placed.filter(|_| confirmed).unwrap_or(theoretical)
 }
 
 pub fn monitor(name: String, rect: Rect, primary: bool) -> MonitorInfo {
@@ -65,4 +71,24 @@ pub fn window_info(id: u64, title: &str, app_id: &str, minimized: bool, resolved
 /// Aucune application d'arrière-plan n'est identifiable positivement (`background_apps` vide).
 pub fn snapshot(windows: Vec<WindowInfo>, active: Option<u64>, active_geometry: Option<PxRect>) -> DesktopSnapshot {
     DesktopSnapshot { windows, active: active.map(WindowId), active_geometry, ..Default::default() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positioning_needs_layer_shell_and_overlap_detection() {
+        assert!(capabilities(true, true, true, true, true).positioning);
+        assert!(!capabilities(true, true, false, false, false).positioning);
+        assert!(!capabilities(false, true, true, true, true).positioning);
+    }
+
+    #[test]
+    fn placed_rect_is_reported_once_the_size_is_confirmed() {
+        let (asked, theory) = (PxRect::new(10, 20, 300, 80), PxRect::new(11, 20, 300, 80));
+        assert_eq!(reported_geometry(Some(asked), true, theory), asked);
+        assert_eq!(reported_geometry(Some(asked), false, theory), theory);
+        assert_eq!(reported_geometry(None, true, theory), theory);
+    }
 }

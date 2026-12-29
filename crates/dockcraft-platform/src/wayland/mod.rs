@@ -148,6 +148,7 @@ pub fn host_handles(output: Option<&str>) -> Result<WaylandHostHandles> {
             edge: Edge::Bottom,
             margin: 0,
             requested: (1, 1),
+            placed: None,
             configured: None,
             reserve: false,
             output: out,
@@ -311,15 +312,8 @@ impl DesktopBackend for WaylandBackend {
     fn capabilities(&self) -> Capabilities {
         let g = self.inner.lock();
         // struts = zone exclusive layer-shell ; la région d'entrée est toujours disponible (wl_surface).
-        compat::capabilities(self.inner.layer_shell.is_some(), true, g.has_toplevel_manager, g.has_toplevel_manager)
-    }
-
-    fn knows_window_overlap(&self) -> bool {
-        self.inner.dodge_manager.is_some() || self.inner.lock().has_toplevel_manager
-    }
-
-    fn can_capture_windows(&self) -> bool {
-        self.inner.capture.is_some()
+        let overlap = self.inner.dodge_manager.is_some() || g.has_toplevel_manager;
+        compat::capabilities(self.inner.layer_shell.is_some(), true, g.has_toplevel_manager, g.has_toplevel_manager, overlap)
     }
 
     fn screen_info(&self) -> Result<ScreenInfo> {
@@ -364,9 +358,9 @@ impl DesktopBackend for WaylandBackend {
         if dock.configured.is_none() {
             return Err(err_protocol("layer-surface pas encore configurée par le compositeur"));
         }
-        // Géométrie théorique (le protocole ne donne pas la position) ; l'UI la mesure puis réajuste.
         let (r, scale) = g.dock_rect().ok_or_else(|| err_protocol("sortie du dock inconnue"))?;
-        Ok(compat::px_from_rect(layout::to_physical(r, scale)))
+        let theoretical = compat::px_from_rect(layout::to_physical(r, scale));
+        Ok(compat::reported_geometry(dock.placed, dock.configured == Some(dock.requested), theoretical))
     }
 
     fn place_window(&self, window: NativeWindowId, rect: PxRect) -> Result<()> {
@@ -382,6 +376,7 @@ impl DesktopBackend for WaylandBackend {
         // seuls la taille et la distance au bord sont honorées ; x/y le long du bord le sont par centrage.
         let target = layout::to_logical(compat::rect_from_px(rect), scale);
         dock.requested = (target.w.max(1), target.h.max(1));
+        dock.placed = Some(rect);
         dock.margin = layout::margin_for(out_logical, dock.edge, target);
         dock.layer.set_size(dock.requested.0 as u32, dock.requested.1 as u32);
         set_margin(dock);
