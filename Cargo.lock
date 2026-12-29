@@ -759,6 +759,8 @@ dependencies = [
  "smithay-client-toolkit",
  "thiserror 2.0.21",
  "tracing",
+ "wayland-backend",
+ "wayland-scanner",
  "windows",
  "x11rb 0.14.0",
  "zbus",

@@ -15,13 +15,16 @@ unsafe_code = "deny"
 default = ["x11", "gnome"]
 gnome = ["dep:zbus", "dep:serde"]
 x11 = ["dep:x11rb"]
-wayland = ["dep:smithay-client-toolkit"]
+wayland = ["dep:smithay-client-toolkit", "dep:wayland-scanner", "dep:wayland-backend"]
+
 
 [dependencies]
 dockcraft-core.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 serde_json.workspace = true
+wayland-scanner = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", optional = true }
 
 
 # Décodage des icônes de thèmes (PNG / SVG) : propre à Linux ; Windows passe par les icônes du Shell.
