@@ -198,7 +198,10 @@ pub enum HostEvent {
     Closed,
     /// Position d'un popup, relative à son parent (géométrie), annoncée par le compositeur (`xdg_popup.configure`) : sert à
     /// poser un sous-menu sur son parent. Précède le `Configure` correspondant.
-    Placed { x: i32, y: i32 },
+    Placed {
+        x: i32,
+        y: i32,
+    },
 }
 
 #[derive(Clone)]
@@ -252,7 +255,7 @@ pub struct View {
     pub app_id: String,
     pub minimized: bool,
     pub activated: bool,
-    /// Si la fenêtre est maximisée ou en plein écran : rectangle logique `(x, y, w, h)` de la sortie qu'elle recouvre.
+    /// Si la fenêtre est maximisée ou en plein écran : rectangle physique `(x, y, w, h)` de la sortie qu'elle recouvre.
     pub cover: Option<(i32, i32, i32, i32)>,
 }
 
@@ -405,7 +408,12 @@ pub fn views(sh: &Shared) -> Vec<View> {
             let cover = (t.current.maximized || t.current.fullscreen)
                 .then(|| choose_cover(&t.current.outputs, &sh.outputs.iter().map(|o| (o.wl.clone(), o.logical)).collect::<Vec<_>>(), sh.dock_output().map(|o| o.logical)))
                 .flatten()
-                .map(|r| (r.x, r.y, r.w, r.h));
+                .map(|r| {
+                    // `active_geometry` est en pixels physiques, comme `screen_info` et `window_geometry`.
+                    let scale = sh.outputs.iter().find(|o| o.logical == r).map_or(1.0, |o| sh.output_scale(o));
+                    let p = layout::to_physical(r, scale);
+                    (p.x, p.y, p.w, p.h)
+                });
             View { id: t.id, title: t.current.title.clone(), app_id: t.current.app_id.clone(), minimized: t.current.minimized, activated: t.current.activated, cover }
         })
         .collect()
