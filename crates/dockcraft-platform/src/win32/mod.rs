@@ -312,6 +312,15 @@ impl DesktopBackend for WindowsBackend {
         Ok(())
     }
 
+    fn stacking_order(&self) -> Result<Vec<WindowId>> {
+        Ok(self.inner.stacking_order())
+    }
+
+    fn restore_stacking(&self, order: &[WindowId]) -> Result<()> {
+        toplevel::restore_stacking(order);
+        Ok(())
+    }
+
     fn close_window(&self, id: WindowId) -> Result<()> {
         let h = hwnd(id.0);
         // SAFETY : `h` est un HWND obtenu via EnumWindows.

@@ -734,7 +734,7 @@ impl ConfigStore {
                                 }
                             }
                         }
-                        pending.take().map(&write);
+                        pending.take().map(write);
                         for ack in acks {
                             let _ = ack.send(());
                         }

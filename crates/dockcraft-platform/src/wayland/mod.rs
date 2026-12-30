@@ -251,7 +251,7 @@ fn init(index: Arc<DesktopIndex>, loop_handle: LoopHandle<'static, State>) -> Re
         viewporter: globals.bind::<WpViewporter, _, _>(&qh, 1..=1, Marker).ok(),
         index,
         capture: capture::Captures::bind(&globals, &qh),
-        dodge_manager: globals.bind::<dodge::ZdockcraftDockManagerV1, _, _>(&qh, 1..=1, Marker).ok(),
+        dodge_manager: globals.bind::<dodge::ZdockcraftDockManagerV1, _, _>(&qh, 1..=2, Marker).ok(),
         shared: Mutex::new(Shared { has_toplevel_manager: manager.is_some(), alive: true, ..Default::default() }),
     });
     let mut state = State {
@@ -486,6 +486,22 @@ impl DesktopBackend for WaylandBackend {
         let handle = self.inner.lock().toplevel(id.0).ok_or_else(|| err_no_window(id.0))?.handle.clone();
         handle.close(); // fermeture « polie » : demande au client
         self.flush();
+        Ok(())
+    }
+
+    /// Les protocoles standards n'exposent pas la pile Z : seul `dockcraft_dock_v1` v2 la mémorise (cf. `dodge`).
+    fn stacking_order(&self) -> Result<Vec<WindowId>> {
+        let order = dodge::save_stacking(self.inner.dodge_manager.as_ref());
+        if !order.is_empty() {
+            self.flush();
+        }
+        Ok(order)
+    }
+
+    fn restore_stacking(&self, order: &[WindowId]) -> Result<()> {
+        if dodge::restore_stacking(self.inner.dodge_manager.as_ref(), order) {
+            self.flush();
+        }
         Ok(())
     }
 

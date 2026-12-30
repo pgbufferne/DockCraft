@@ -5,7 +5,7 @@
     le compositeur lui signale quand une fenêtre le recouvre.
   </description>
 
-  <interface name="zdockcraft_dock_manager_v1" version="1">
+  <interface name="zdockcraft_dock_manager_v1" version="2">
     <description summary="fabrique de surfaces de dock"/>
 
     <request name="destroy" type="destructor">
@@ -19,9 +19,24 @@
       <arg name="id" type="new_id" interface="zdockcraft_dock_surface_v1"/>
       <arg name="output" type="object" interface="wl_output"/>
     </request>
+
+    <request name="save_stacking" since="2">
+      <description summary="mémorise l'ordre d'empilement">
+        Mémorise l'ordre d'empilement courant des fenêtres, à la place de tout ordre mémorisé
+        auparavant. La mémoire est unique et partagée par tous les gestionnaires.
+      </description>
+    </request>
+
+    <request name="restore_stacking" since="2">
+      <description summary="rétablit l'ordre mémorisé">
+        Rétablit puis oublie l'ordre mémorisé par save_stacking, sans changer le focus ni l'état
+        réduit des fenêtres. Les fenêtres ouvertes entre-temps restent au sommet. Sans ordre
+        mémorisé, la requête est sans effet.
+      </description>
+    </request>
   </interface>
 
-  <interface name="zdockcraft_dock_surface_v1" version="1">
+  <interface name="zdockcraft_dock_surface_v1" version="2">
     <description summary="zone d'un dock sur une sortie"/>
 
     <enum name="error">

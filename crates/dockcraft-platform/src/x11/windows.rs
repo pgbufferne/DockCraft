@@ -4,7 +4,8 @@ use dockcraft_core::{WindowId, WindowInfo};
 use x11rb::{
     cookie::Cookie,
     errors::ReplyError,
-    protocol::xproto::{AtomEnum, ConnectionExt as _, GetPropertyReply, Window},
+    connection::Connection,
+    protocol::xproto::{AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, GetPropertyReply, StackMode, Window},
     rust_connection::RustConnection,
 };
 
@@ -46,6 +47,46 @@ impl Inner {
     pub(super) fn active_window(&self) -> Result<Option<Window>> {
         let c = self.get(self.root, self.atoms._NET_ACTIVE_WINDOW, AtomEnum::WINDOW, 1)?;
         Ok(reply(c)?.and_then(|r| words(&r).first().copied()).filter(|w| *w != 0))
+    }
+
+    fn atom(&self, name: &str) -> Result<u32> {
+        Ok(self.conn.intern_atom(false, name.as_bytes())?.reply()?.atom)
+    }
+
+    /// `_NET_CLIENT_LIST_STACKING` (bas → haut), avec le même filtre que `snapshot`, sans les fenêtres minimisées.
+    pub(super) fn stacking_order(&self) -> Result<Vec<WindowId>> {
+        let c = self.get(self.root, self.atom("_NET_CLIENT_LIST_STACKING")?, AtomEnum::WINDOW, 4096)?;
+        let stack = reply(c)?.map(|r| words(&r)).unwrap_or_default();
+        let mut order = Vec::with_capacity(stack.len());
+        for w in stack {
+            if let Some(info) = self.read_window(w)?
+                && !info.minimized
+            {
+                order.push(info.id);
+            }
+        }
+        Ok(order)
+    }
+
+    /// Remonte chaque fenêtre, de la plus basse à la plus haute. `_NET_RESTACK_WINDOW` (source « pager ») est
+    /// préféré : Muffin / Mutter ignorent un `ConfigureWindow` visant une application inactive et la marquent
+    /// « demande l'attention ». `ConfigureWindow` sert de repli pour les gestionnaires sans ce message.
+    pub(super) fn restore_stacking(&self, order: &[WindowId]) -> Result<()> {
+        let restack = self.atom("_NET_RESTACK_WINDOW")?;
+        let c = self.get(self.root, self.atom("_NET_SUPPORTED")?, AtomEnum::ATOM, 1024)?;
+        let ewmh = reply(c)?.is_some_and(|r| words(&r).contains(&restack));
+        for id in order {
+            let w = id.0 as u32;
+            // Une fenêtre disparue entre-temps n'est pas une erreur.
+            if ewmh {
+                let event = ClientMessageEvent::new(32, w, restack, [2, 0, u32::from(StackMode::ABOVE), 0, 0]);
+                self.conn.send_event(false, self.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?.ignore_error();
+            } else {
+                self.conn.configure_window(w, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE))?.ignore_error();
+            }
+        }
+        self.conn.flush()?;
+        Ok(())
     }
 
     /// Toutes les requêtes d'une fenêtre partent *avant* la première lecture de réponse (pipelining).

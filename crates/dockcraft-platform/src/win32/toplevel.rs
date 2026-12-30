@@ -17,7 +17,8 @@ use windows::{
         System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW},
         UI::WindowsAndMessaging::{
             EnumWindows, GA_ROOTOWNER, GW_OWNER, GWL_EXSTYLE, GetAncestor, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-            GetWindowThreadProcessId, IsIconic, IsWindowVisible, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+            GetWindowThreadProcessId, HWND_TOP, IsHungAppWindow, IsIconic, IsWindow, IsWindowVisible, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+            WS_EX_TOPMOST,
         },
     },
     core::{BOOL, PWSTR},
@@ -39,6 +40,31 @@ fn top_level_windows() -> Vec<HWND> {
     // SAFETY : le pointeur vers `all` reste valide pendant l'appel, qui est synchrone.
     let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut all as *mut Vec<HWND> as isize)) };
     all
+}
+
+/// Remet les fenêtres (ordre donné du bas vers le haut) sans changer le focus.
+///
+/// On part du haut : la première est remontée, puis chaque suivante est glissée **sous** la précédente. Descendre
+/// une fenêtre est toujours permis, alors que Windows peut refuser à un processus en arrière-plan d'en remonter une
+/// au-dessus de la fenêtre active. Les appels sont synchrones pour que l'activation qui suit arrive après ; les
+/// fenêtres figées sont ignorées pour ne pas bloquer l'UI, ainsi que les « toujours au-dessus », que l'aperçu ne
+/// déplace pas (glisser une fenêtre sous l'une d'elles la rendrait elle aussi « toujours au-dessus »).
+pub(super) fn restore_stacking(order: &[WindowId]) {
+    let mut above = HWND_TOP;
+    for id in order.iter().rev() {
+        let h = hwnd(id.0);
+        // SAFETY : appels Win32 sans pointeur ; un HWND périmé est écarté par `IsWindow`.
+        unsafe {
+            if !IsWindow(Some(h)).as_bool() || IsIconic(h).as_bool() || IsHungAppWindow(h).as_bool() || GetWindowLongPtrW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 {
+                continue;
+            }
+            match SetWindowPos(h, Some(above), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) {
+                Ok(()) => above = h,
+                // Fenêtre élevée (administrateur), par exemple.
+                Err(e) => tracing::debug!("réempilement refusé pour {:#x}: {e}", id.0),
+            }
+        }
+    }
 }
 
 fn is_cloaked(h: HWND) -> bool {
@@ -265,6 +291,13 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
 }
 
 impl Inner {
+    /// `EnumWindows` parcourt l'ordre Z du haut vers le bas : on le renverse.
+    pub(super) fn stacking_order(&self) -> Vec<WindowId> {
+        let mut order: Vec<WindowId> = top_level_windows().into_iter().filter_map(|h| read_window(h, &self.index)).filter(|w| !w.minimized).map(|w| w.id).collect();
+        order.reverse();
+        order
+    }
+
     pub(super) fn snapshot(&self) -> Result<DesktopSnapshot> {
         // On garde la liste brute : les fenêtres invisibles (systray) sont utiles pour détecter
         // les applications en arrière-plan, même si `read_window` les rejette.

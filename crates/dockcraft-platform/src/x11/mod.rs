@@ -113,6 +113,12 @@ impl DesktopBackend for X11Backend {
     fn close_window(&self, id: WindowId) -> Result<()> {
         self.inner.close(id.0 as u32)
     }
+    fn stacking_order(&self) -> Result<Vec<WindowId>> {
+        self.inner.stacking_order()
+    }
+    fn restore_stacking(&self, order: &[WindowId]) -> Result<()> {
+        self.inner.restore_stacking(order)
+    }
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>> {
         self.inner.window_icon(id.0 as u32, min_size)
     }

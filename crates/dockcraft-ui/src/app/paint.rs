@@ -236,6 +236,7 @@ impl DockApp {
         }
 
         if let Some((item, rect)) = clicked {
+            self.peek.commit(); // un clic sur le Dock est un choix : ne rien restaurer par-dessus
             self.handle_click(&ctx, item, rect, ppp, pos, inner);
         }
 

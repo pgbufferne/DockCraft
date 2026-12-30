@@ -1,12 +1,21 @@
 //! Aperçu interactif au survol d'une application : liste cliquable ou miniatures visuelles.
 
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use dockcraft_core::{DockPosition, IconRef, WindowId, config::HoverPreviewMode};
 use dockcraft_platform::DesktopBackend;
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 use crate::{icons::IconLoader, render::palette};
+
+/// Durée pendant laquelle une fenêtre en cours de fermeture reste masquée. Au-delà, si elle existe toujours
+/// (confirmation « enregistrer ? », refus de l'application), elle peut réapparaître dans la liste.
+const CLOSING_TTL: Duration = Duration::from_secs(2);
+/// Après un `✕`, le popup rétrécit et peut se dérober sous le pointeur : délai avant qu'il puisse se fermer.
+const AFTER_CLOSE_HOLD: Duration = Duration::from_millis(900);
 
 #[derive(Debug, Clone)]
 pub struct PreviewWindowItem {
@@ -20,6 +29,8 @@ pub struct PreviewWindowItem {
 pub enum PreviewOutcome {
     Keep,
     Close,
+    /// Fermé par un clic à l'extérieur.
+    Dismiss,
     Activate(WindowId),
     CloseWindow(WindowId),
 }
@@ -32,6 +43,11 @@ pub struct WindowPreviewPopup {
     pub anchor: Pos2,
     pub edge: DockPosition,
     pub monitor: Rect,
+    /// Carte ou ligne survolée pendant la dernière image.
+    pub hovered_window: Option<WindowId>,
+    /// Fenêtres dont la fermeture est demandée → instant de la demande.
+    closing_ids: HashMap<WindowId, Instant>,
+    hold_until: Instant,
     last_hovered: Instant,
     styled: bool,
 }
@@ -39,12 +55,28 @@ pub struct WindowPreviewPopup {
 impl WindowPreviewPopup {
     pub fn new(item_key: String, app_label: String, mode: HoverPreviewMode, windows: Vec<PreviewWindowItem>, anchor: Pos2, edge: DockPosition, monitor: Rect) -> Self {
         let now = Instant::now();
-        Self { item_key, app_label, mode, windows, anchor, edge, monitor, last_hovered: now, styled: false }
+        Self { item_key, app_label, mode, windows, anchor, edge, monitor, hovered_window: None, closing_ids: HashMap::new(), hold_until: now, last_hovered: now, styled: false }
     }
 
     pub fn update_target(&mut self, windows: Vec<PreviewWindowItem>, anchor: Pos2) {
         self.windows = windows;
+        self.closing_ids.retain(|_, since| since.elapsed() < CLOSING_TTL);
+        self.windows.retain(|w| !self.closing_ids.contains_key(&w.id));
         self.anchor = anchor;
+    }
+
+    /// Retire immédiatement une fenêtre dont la fermeture vient d'être demandée.
+    pub fn close_item(&mut self, id: WindowId) {
+        let now = Instant::now();
+        self.closing_ids.insert(id, now);
+        self.windows.retain(|w| w.id != id);
+        self.hovered_window = None;
+        self.hold_until = now + AFTER_CLOSE_HOLD;
+    }
+
+    /// Retire les fenêtres disparues pendant que le popup est ouvert.
+    pub fn retain_existing(&mut self, exists: impl Fn(WindowId) -> bool) {
+        self.windows.retain(|w| exists(w.id));
     }
 
     fn size(&self) -> Vec2 {
@@ -105,6 +137,8 @@ impl WindowPreviewPopup {
 
         let mut outcome = PreviewOutcome::Keep;
         let mut popup_hovered = false;
+        let mut hovered_window = None;
+        let mut escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
 
         ctx.show_viewport_immediate(ViewportId::from_hash_of("dockcraft-preview"), builder, |ui, _class| {
             let vctx = ui.ctx().clone();
@@ -112,17 +146,24 @@ impl WindowPreviewPopup {
                 self.styled = true;
             }
             popup_hovered = vctx.input(|i| i.pointer.hover_pos().is_some());
-            outcome = self.draw(ui, icons, dark, ppp);
+            escape |= vctx.input(|i| i.key_pressed(egui::Key::Escape));
+            (outcome, hovered_window) = self.draw(ui, icons, dark, ppp);
         });
+        self.hovered_window = hovered_window.filter(|_| popup_hovered);
 
         if matches!(outcome, PreviewOutcome::Activate(_) | PreviewOutcome::CloseWindow(_) | PreviewOutcome::Close) {
             return outcome;
+        }
+        if escape {
+            return PreviewOutcome::Close;
         }
 
         let now = Instant::now();
         if dock_icon_hovered || popup_hovered {
             self.last_hovered = now;
-        } else if outside_click || now.duration_since(self.last_hovered) > Duration::from_millis(240) {
+        } else if outside_click {
+            return PreviewOutcome::Dismiss;
+        } else if now >= self.hold_until && now.duration_since(self.last_hovered) > Duration::from_millis(240) {
             return PreviewOutcome::Close;
         }
 
@@ -130,7 +171,7 @@ impl WindowPreviewPopup {
         PreviewOutcome::Keep
     }
 
-    fn draw(&self, ui: &mut egui::Ui, icons: &mut IconLoader, dark: bool, ppp: f32) -> PreviewOutcome {
+    fn draw(&self, ui: &mut egui::Ui, icons: &mut IconLoader, dark: bool, ppp: f32) -> (PreviewOutcome, Option<WindowId>) {
         let pal = palette(dark, 0.94);
         let stroke_w = 1.0 / ppp.max(1.0);
         let rect = ui.max_rect();
@@ -142,6 +183,7 @@ impl WindowPreviewPopup {
         painter.text(pos2(rect.left() + 12.0, rect.top() + 14.0), Align2::LEFT_CENTER, &self.app_label, FontId::proportional(13.0), pal.label_fg);
 
         let mut out = PreviewOutcome::Keep;
+        let mut hovered = None;
         let shown: Vec<&PreviewWindowItem> = self.windows.iter().take(5).collect();
 
         match self.mode {
@@ -157,6 +199,7 @@ impl WindowPreviewPopup {
                     let close_resp = ui.interact(close_rect, ui.scope_id().with(("prev-close", w.id.0)), Sense::click());
 
                     if resp.hovered() || close_resp.hovered() {
+                        hovered = Some(w.id);
                         painter.rect_filled(row, CornerRadius::from(6.0), pal.label_fg.gamma_multiply(0.12));
                     }
                     let bullet = if w.active {
@@ -202,6 +245,9 @@ impl WindowPreviewPopup {
                     let card_resp = ui.interact(card, ui.scope_id().with(("thumb-card", w.id.0)), Sense::click());
                     let close_resp = ui.interact(close_rect, ui.scope_id().with(("thumb-close", w.id.0)), Sense::click());
 
+                    if card_resp.hovered() || close_resp.hovered() {
+                        hovered = Some(w.id);
+                    }
                     let bg = if card_resp.hovered() || close_resp.hovered() { pal.label_fg.gamma_multiply(0.14) } else { pal.label_fg.gamma_multiply(0.06) };
                     let border = if w.active { pal.dot_active } else { pal.shelf_border };
                     painter.rect(card, CornerRadius::from(8.0), bg, Stroke::new(stroke_w, border), StrokeKind::Inside);
@@ -229,7 +275,7 @@ impl WindowPreviewPopup {
                 }
             }
         }
-        out
+        (out, hovered)
     }
 }
 fn truncate(s: &str, max_chars: usize) -> String {

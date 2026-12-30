@@ -42,6 +42,11 @@ pub trait DesktopBackend: Send + Sync {
     fn activate_window(&self, id: WindowId) -> Result<()>;        // also restores a minimized window
     fn minimize_window(&self, id: WindowId) -> Result<()>;
     fn close_window(&self, id: WindowId) -> Result<()>;           // polite close (X11: _NET_CLOSE_WINDOW)
+
+    /// Visible normal windows, bottom to top, without the dock. Provided method: empty when the platform does not expose stacking.
+    fn stacking_order(&self) -> Result<Vec<WindowId>>;
+    /// Puts the still-existing windows back in that order (bottom to top) without moving focus. Provided method: no-op.
+    fn restore_stacking(&self, order: &[WindowId]) -> Result<()>;
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>>;
 
     /// Hint: absolute physical-pixel rectangle of the dock icon that stands for window `id`, as drawn on the `dock_window` surface.
@@ -92,6 +97,17 @@ pub trait DesktopBackend: Send + Sync {
 - `any_pointer_button_down` must be **non-blocking** and side-effect free; the UI calls it at frame rate while a magnification animation is in flight. On Wayland (stub) it returns `false`.
 - `window_thumbnail` is best-effort: it returns `Ok(None)` rather than an error when the window disappeared between the snapshot and the call. The UI caches the last good thumbnail and shows a placeholder if the call fails twice in a row.
 - Methods are cheap and may be called from any thread (`Send + Sync`); the UI calls them from its main thread and from the icon/thumbnail worker (`window_icon`, `window_thumbnail`).
+
+### Stacking order (used by the live preview)
+
+The UI records `stacking_order()` before the first preview activation and calls `restore_stacking` when the preview moves on, is cancelled or ends with a click, **before** activating the final window. Restoring is best effort: windows that are gone are skipped, and windows opened meanwhile are not part of the list.
+
+| Platform | `stacking_order` | `restore_stacking` |
+|----------|------------------|--------------------|
+| X11 | `_NET_CLIENT_LIST_STACKING`, filtered like `snapshot()`, minimized windows removed. | Raises each window from bottom to top with `_NET_RESTACK_WINDOW` (source = pager) when listed in `_NET_SUPPORTED`, else `ConfigureWindow(stack_mode = Above)`. Muffin / Mutter ignore the latter for inactive applications. |
+| Windows | `EnumWindows` (top to bottom) filtered like `snapshot()`, minimized windows removed, then reversed. | `SetWindowPos` from the top down, each window placed below the previous one (`SWP_NOMOVE \| SWP_NOSIZE \| SWP_NOACTIVATE`). Hung and always-on-top windows are skipped; elevated windows may refuse. Calls are synchronous so that the following activation is ordered after them. |
+| Wayland (`dockcraft-wm`) | Private protocol `dockcraft_dock_v1` v2: sends `save_stacking`, the compositor keeps the Z order. Returns the sentinel `[WindowId(u64::MAX)]`, not a window list. | Sends `restore_stacking` if `order` contains the sentinel. The compositor keeps the saved order until the next save, leaves focus and minimized state alone, and keeps newer windows on top. |
+| Wayland (generic compositors, or protocol v1) | Empty (standard protocols do not expose stacking). | No-op. The preview falls back to re-activating the original window. |
 
 ### Linux / GNOME (Mutter)
 

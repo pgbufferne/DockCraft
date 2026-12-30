@@ -20,6 +20,7 @@
 //! | `actions`       | clic sur une icône, lancement des applications                                   |
 //! | `menus`         | menus contextuels et exécution de leurs commandes                                |
 //! | `popups`        | pile de dossier, aperçu des fenêtres, lanceur                                    |
+//! | `peek`          | aperçu en direct : anti-rebond, fenêtre à restaurer                              |
 //! | `prefs`         | fenêtre de préférences                                                           |
 //! | `ipc`           | serveur IPC (JSON-RPC : CLI et MCP)                                              |
 //! | `metrics`       | métriques en points logiques, choix du moniteur, rectangle de la fenêtre         |
@@ -49,6 +50,7 @@ mod ipc;
 mod menus;
 mod metrics;
 mod paint;
+mod peek;
 mod popups;
 mod prefs;
 
@@ -116,6 +118,8 @@ struct DockApp {
     menu: Option<MenuSession>,
     stack_popup: Option<StackPopup>,
     preview_popup: Option<WindowPreviewPopup>,
+    /// Aperçu en direct au survol du popup (fenêtre à restaurer).
+    peek: peek::Peek,
     ignore_next_stack_click: bool,
 
     /// Levé par le thread qui vide la corbeille : l'icône (pleine/vide) doit être réévaluée.

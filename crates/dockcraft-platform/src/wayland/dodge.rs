@@ -1,11 +1,13 @@
 //! Client du protocole privé `dockcraft_dock_v1` (dockcraft-wm) : le dock déclare son rectangle, le compositeur répond
 //! « recouvert » ou non. Global absent : rien n'est créé et le comportement standard reste en place.
+//! Depuis la version 2, le compositeur mémorise et rétablit aussi la pile Z pour l'aperçu.
 
 use super::layout::{self, Rect};
 use super::shared::{Inner, Shared};
 use super::state::{Marker, State};
+use dockcraft_core::WindowId;
 use smithay_client_toolkit::reexports::client::protocol::wl_output::WlOutput;
-use smithay_client_toolkit::reexports::client::{Connection, Dispatch, QueueHandle};
+use smithay_client_toolkit::reexports::client::{Connection, Dispatch, Proxy, QueueHandle};
 
 #[allow(non_upper_case_globals, non_camel_case_types, unused_imports, clippy::all)]
 pub mod protocol {
@@ -23,6 +25,23 @@ pub mod protocol {
 
 pub use protocol::zdockcraft_dock_manager_v1::ZdockcraftDockManagerV1;
 use protocol::zdockcraft_dock_surface_v1::{self as surface_proto, Mode, ZdockcraftDockSurfaceV1};
+
+/// Sentinelle de `stacking_order` : la pile Z est mémorisée côté compositeur, pas dans la liste.
+const COMPOSITOR_STACK: WindowId = WindowId(u64::MAX);
+
+/// Demande au compositeur de mémoriser la pile Z. Liste vide s'il ne sait pas le faire (global absent ou version 1).
+pub fn save_stacking(manager: Option<&ZdockcraftDockManagerV1>) -> Vec<WindowId> {
+    let Some(manager) = manager.filter(|m| m.version() >= 2) else { return Vec::new() };
+    manager.save_stacking();
+    vec![COMPOSITOR_STACK]
+}
+
+/// Demande le rétablissement de la pile mémorisée, si `order` vient de [`save_stacking`]. `true` : requête émise.
+pub fn restore_stacking(manager: Option<&ZdockcraftDockManagerV1>, order: &[WindowId]) -> bool {
+    let Some(manager) = manager.filter(|m| m.version() >= 2 && order.contains(&COMPOSITOR_STACK)) else { return false };
+    manager.restore_stacking();
+    true
+}
 
 /// Déclaration du dock auprès du compositeur.
 pub struct DockZone {
@@ -91,7 +110,14 @@ impl Dispatch<ZdockcraftDockSurfaceV1, Marker> for State {
 
 #[cfg(test)]
 mod tests {
-    use super::overlap_geometry;
+    use super::{overlap_geometry, restore_stacking, save_stacking};
+    use dockcraft_core::WindowId;
+
+    #[test]
+    fn without_the_global_stacking_stays_empty_and_restore_does_nothing() {
+        assert!(save_stacking(None).is_empty());
+        assert!(!restore_stacking(None, &[WindowId(u64::MAX)]));
+    }
 
     #[test]
     fn the_compositor_answer_wins_over_the_standard_fallback() {

@@ -216,6 +216,16 @@ pub trait DesktopBackend: Send + Sync {
     fn activate_window(&self, id: WindowId) -> Result<()>;
     fn minimize_window(&self, id: WindowId) -> Result<()>;
     fn close_window(&self, id: WindowId) -> Result<()>;
+    /// Fenêtres normales visibles (ni minimisées, ni le Dock), de la plus basse à la plus haute.
+    /// Vide si la plateforme n'expose pas l'empilement (Wayland).
+    fn stacking_order(&self) -> Result<Vec<WindowId>> {
+        Ok(Vec::new())
+    }
+    /// Remet les fenêtres encore existantes dans l'ordre donné (du bas vers le haut), sans voler le focus.
+    /// Au mieux : une fenêtre disparue ou qui refuse d'être déplacée est ignorée.
+    fn restore_stacking(&self, _order: &[WindowId]) -> Result<()> {
+        Ok(())
+    }
     /// Icône embarquée par la fenêtre (repli quand le thème n'en fournit pas).
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>>;
     /// Capture une miniature visuelle (RGBA prémultiplié) d'une fenêtre ouverte.
