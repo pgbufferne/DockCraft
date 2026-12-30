@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use dockcraft_core::{DockPosition, IconRef, Language, config::StackDisplay};
+use dockcraft_core::{DockPosition, IconRef, config::StackDisplay};
 use dockcraft_platform::DesktopBackend;
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
@@ -37,11 +37,11 @@ pub struct StackPopup {
     opened: Instant,
     focus_requested: bool,
     styled: bool,
-    lang: Language,
+    lang: Option<String>,
 }
 
 impl StackPopup {
-    pub fn new(folder: PathBuf, title: String, display: StackDisplay, anchor: Pos2, dock_pos: DockPosition, monitor: Rect, lang: Language) -> Self {
+    pub fn new(folder: PathBuf, title: String, display: StackDisplay, anchor: Pos2, dock_pos: DockPosition, monitor: Rect, lang: Option<String>) -> Self {
         let entries = read_entries(&folder);
         let size = popup_size(display, entries.len());
         let pos = popup_origin(anchor, size, dock_pos, monitor);
@@ -127,7 +127,7 @@ impl StackPopup {
         let tex_px = (40.0 * ppp).ceil() as u32;
 
         egui::Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
-            let s = dockcraft_core::i18n::strings(self.lang);
+            let s = dockcraft_core::i18n::strings(&self.lang);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(&self.title).strong().size(13.5).color(fg));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

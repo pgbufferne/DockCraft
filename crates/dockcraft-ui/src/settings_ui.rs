@@ -12,8 +12,9 @@ use std::{
 };
 
 use dockcraft_core::{
-    Config, DockPosition, HideMode, Language, ThemeMode,
+    Config, DockPosition, HideMode, ThemeMode,
     config::{ICON_SIZE_RANGE, MAGNIFICATION_RANGE, MAX_RECENT_APPS, OPACITY_RANGE, REVEAL_DELAY_RANGE, RenderBackend},
+    i18n::{self, LocaleMeta},
     ipc::Command,
 };
 use dockcraft_platform::{autostart, ipc_transport, launch};
@@ -72,7 +73,7 @@ pub enum Tab {
 
 impl Tab {
     const ALL: [Self; 4] = [Self::Appearance, Self::Position, Self::Windows, Self::Advanced];
-    fn label(self, lang: Language) -> &'static str {
+    fn label(self, lang: &Option<String>) -> &'static str {
         let s = dockcraft_core::i18n::strings(lang);
         match self {
             Self::Appearance => s.tab_appearance,
@@ -154,8 +155,7 @@ impl PrefsWindow {
     pub fn show(&self, ctx: &egui::Context) {
         let center = self.lock().env.center;
         let cfg = self.lock().cfg.clone();
-        let lang = cfg.dock.language;
-        let s = dockcraft_core::i18n::strings(lang);
+        let s = dockcraft_core::i18n::strings(&cfg.dock.language);
         let builder = ViewportBuilder::default()
             .with_title(s.menu_prefs)
             .with_app_id(crate::app::PREFS_APP_ID)
@@ -212,8 +212,7 @@ fn draw_prefs(ui: &mut Ui, shared: &Mutex<PrefsShared>, parent: &egui::Context) 
 
     egui::Frame::NONE.fill(c.bg).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
-        let lang = cfg.dock.language;
-        tab_bar(ui, &c, tab, lang);
+        tab_bar(ui, &c, tab, &cfg.dock.language);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().rect_filled(rect, 0.0, c.line);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -238,7 +237,7 @@ fn draw_prefs(ui: &mut Ui, shared: &Mutex<PrefsShared>, parent: &egui::Context) 
 
 // ───────────────────────────── briques de mise en page ─────────────────────────────
 
-fn tab_bar(ui: &mut Ui, c: &Colors, current: &mut Tab, lang: Language) {
+fn tab_bar(ui: &mut Ui, c: &Colors, current: &mut Tab, lang: &Option<String>) {
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         let (w, h) = (104.0, 66.0);
@@ -425,7 +424,7 @@ fn slider_f32(ui: &mut Ui, value: &mut f32, range: std::ops::RangeInclusive<f32>
 
 fn tab_appearance(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
     let d = &mut cfg.dock;
-    let s = dockcraft_core::i18n::strings(d.language);
+    let s = dockcraft_core::i18n::strings(&d.language);
     section_title(ui, c, s.section_icons);
     card(ui, c, |ui| {
         row(ui, c, s.label_icon_size, Some(s.hint_icon_size), |ui| slider_f32(ui, &mut d.icon_size, ICON_SIZE_RANGE, |v| format!("{v:.0} px")));
@@ -443,14 +442,7 @@ fn tab_appearance(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
             segmented(ui, c, &mut d.theme, &[(ThemeMode::Auto, s.theme_auto), (ThemeMode::Light, s.theme_light), (ThemeMode::Dark, s.theme_dark)]);
         });
         divider(ui, c);
-        row(ui, c, s.label_language, None, |ui| {
-            let current_lang = d.language;
-            egui::ComboBox::from_id_salt("lang").selected_text(current_lang.label(current_lang)).width(200.0).show_ui(ui, |ui| {
-                for l in Language::ALL {
-                    ui.selectable_value(&mut d.language, l, l.label(current_lang));
-                }
-            });
-        });
+        row(ui, c, s.label_language, None, |ui| language_picker(ui, s.lang_auto, &mut d.language));
     });
     section_title(ui, c, s.section_indicators);
     card(ui, c, |ui| {
@@ -460,17 +452,35 @@ fn tab_appearance(ui: &mut Ui, c: &Colors, cfg: &mut Config) {
     });
 }
 
+/// Menu déroulant : « Automatique (langue détectée) », puis toutes les langues installées.
+fn language_picker(ui: &mut Ui, auto: &str, language: &mut Option<String>) {
+    let locales = i18n::available_locales();
+    let automatic = format!("{auto} ({})", i18n::detected_locale().name);
+    let entry = |l: &LocaleMeta| format!("{} ({})", l.name, l.code);
+    let selected = match language.as_deref() {
+        None => automatic.clone(),
+        // Code sans fichier installé : on le montre tel quel (les textes sont en anglais) sans modifier la configuration.
+        Some(code) => locales.iter().find(|l| l.code == code).map_or_else(|| format!("{code} (?)"), entry),
+    };
+    egui::ComboBox::from_id_salt("lang").selected_text(selected).width(200.0).show_ui(ui, |ui| {
+        ui.selectable_value(language, None, automatic);
+        for l in &locales {
+            ui.selectable_value(language, Some(l.code.clone()), entry(l));
+        }
+    });
+}
+
 fn tab_position(ui: &mut Ui, c: &Colors, cfg: &mut Config, monitors: &[String], positioning: bool) {
     let d = &mut cfg.dock;
-    let s = dockcraft_core::i18n::strings(d.language);
+    let s = dockcraft_core::i18n::strings(&d.language);
     section_title(ui, c, s.section_edge);
     card(ui, c, |ui| {
-        ui.vertical_centered(|ui| edge_picker(ui, c, &mut d.position, d.language));
+        ui.vertical_centered(|ui| edge_picker(ui, c, &mut d.position, &d.language));
     });
     section_title(ui, c, s.section_monitor);
     card(ui, c, |ui| {
         row(ui, c, s.label_monitor, Some(s.hint_monitor), |ui| {
-            let current = monitors.get(d.monitor_index).cloned().unwrap_or_else(|| format!("Écran {} (absent)", d.monitor_index));
+            let current = monitors.get(d.monitor_index).cloned().unwrap_or_else(|| (s.monitor_absent)(d.monitor_index));
             egui::ComboBox::from_id_salt("monitor").selected_text(current).width(240.0).show_ui(ui, |ui| {
                 for (i, label) in monitors.iter().enumerate() {
                     ui.selectable_value(&mut d.monitor_index, i, label);
@@ -483,15 +493,15 @@ fn tab_position(ui: &mut Ui, c: &Colors, cfg: &mut Config, monitors: &[String], 
         row(ui, c, s.label_hide_mode, None, |ui| {
             // Affiche la valeur effective ; config.toml n'est modifié que sur un clic.
             let mut shown = d.hide_mode.effective(positioning);
-            let blocked = (!positioning).then_some((HideMode::IntelligentDodge, "Indisponible sous Wayland : la position des fenêtres est inconnue."));
+            let blocked = (!positioning).then_some((HideMode::IntelligentDodge, s.wayland_no_dodge));
             if segmented_gated(ui, c, &mut shown, &[(HideMode::AlwaysVisible, s.hide_always), (HideMode::AutoHide, s.hide_auto), (HideMode::IntelligentDodge, s.hide_intelligent)], blocked) {
                 d.hide_mode = shown;
             }
         });
         let hint = match d.hide_mode.effective(positioning) {
-            HideMode::AlwaysVisible => "Le Dock reste affiché et réserve son espace : les fenêtres maximisées s'arrêtent au-dessus.",
-            HideMode::AutoHide => "Le Dock se masque dès que le curseur le quitte ; il réapparaît au contact du bord de l'écran.",
-            HideMode::IntelligentDodge => "Le Dock se masque seulement quand la fenêtre active le chevauche.",
+            HideMode::AlwaysVisible => s.hint_hide_always,
+            HideMode::AutoHide => s.hint_hide_auto,
+            HideMode::IntelligentDodge => s.hint_hide_intelligent,
         };
         ui.label(RichText::new(hint).size(11.5).color(c.dim));
         divider(ui, c);
@@ -506,7 +516,7 @@ fn tab_position(ui: &mut Ui, c: &Colors, cfg: &mut Config, monitors: &[String], 
 }
 
 /// Mini-écran avec trois bords cliquables.
-fn edge_picker(ui: &mut Ui, c: &Colors, pos: &mut DockPosition, lang: Language) {
+fn edge_picker(ui: &mut Ui, c: &Colors, pos: &mut DockPosition, lang: &Option<String>) {
     let (area, _) = ui.allocate_exact_size(vec2(300.0, 196.0), Sense::hover());
     let screen = Rect::from_min_size(pos2(area.center().x - 125.0, area.top() + 6.0), vec2(250.0, 140.0));
     let p = ui.painter();
@@ -546,12 +556,18 @@ fn edge_picker(ui: &mut Ui, c: &Colors, pos: &mut DockPosition, lang: Language) 
             *pos = which;
         }
     }
-    ui.painter().text(pos2(area.center().x, area.bottom() - 4.0), egui::Align2::CENTER_BOTTOM, format!("Dock : {}", pos.label(lang).to_lowercase()), FontId::proportional(12.5), c.dim);
+    ui.painter().text(
+        pos2(area.center().x, area.bottom() - 4.0),
+        egui::Align2::CENTER_BOTTOM,
+        dockcraft_core::i18n::strings(lang).dock_position.replace("{value}", &pos.label(lang).to_lowercase()),
+        FontId::proportional(12.5),
+        c.dim,
+    );
 }
 
 fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config, positioning: bool) {
     let d = &mut cfg.dock;
-    let s = dockcraft_core::i18n::strings(d.language);
+    let s = dockcraft_core::i18n::strings(&d.language);
     section_title(ui, c, s.section_zones);
     card(ui, c, |ui| {
         toggle_row(ui, c, s.label_recent_apps, Some(&(s.recent_apps_hint)(MAX_RECENT_APPS)), &mut d.show_recent_apps);
@@ -575,7 +591,7 @@ fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config, positioning: bool) {
         row(ui, c, s.label_window_list, Some(s.hint_window_list), |ui| {
             use dockcraft_core::config::HoverPreviewMode;
             let mut shown = d.hover_window_preview.effective(positioning);
-            let blocked = (!positioning).then_some((HoverPreviewMode::Thumbnails, "Indisponible sous Wayland : la liste est utilisée à la place."));
+            let blocked = (!positioning).then_some((HoverPreviewMode::Thumbnails, s.wayland_no_thumbnails));
             if segmented_gated(ui, c, &mut shown, &[(HoverPreviewMode::Off, s.preview_off), (HoverPreviewMode::List, s.preview_list), (HoverPreviewMode::Thumbnails, s.preview_thumbnails)], blocked) {
                 d.hover_window_preview = shown;
             }
@@ -584,7 +600,7 @@ fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config, positioning: bool) {
 }
 
 fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset_confirm: &mut bool, ipc_alive: &mut (Instant, bool)) {
-    let s = dockcraft_core::i18n::strings(cfg.dock.language);
+    let s = dockcraft_core::i18n::strings(&cfg.dock.language);
 
     section_title(ui, c, s.section_startup);
     card(ui, c, |ui| {
@@ -648,7 +664,7 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             ui.add(egui::Label::new(RichText::new(p.display().to_string()).monospace().size(12.0).color(c.dim)).selectable(true));
         }
         ui.add(egui::Label::new(RichText::new("dockcraft --state | --pin <app> | --badge <app> <n> | --bounce <app> | --prefs | --reload").monospace().size(11.5).color(c.dim)).selectable(true));
-        ui.label(RichText::new(format!("Backend : {} · même socket pour MCP (tools/list, tools/call)", env.backend)).size(11.5).color(c.dim));
+        ui.label(RichText::new(s.backend_line.replace("{backend}", env.backend)).size(11.5).color(c.dim));
     });
 
     section_title(ui, c, s.section_reset);
@@ -688,7 +704,8 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
                 let _ = launch::open_path(std::path::Path::new("https://github.com/issues/new"));
             }
             if ui.button(s.btn_copy_sysinfo).clicked() {
-                let info = format!("DockCraft v{} ({} / {}, backend: {}, rendu: {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, env.backend, cfg.render.backend.name());
+                let info =
+                    format!("DockCraft v{} ({} / {}, backend: {}, renderer: {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, env.backend, cfg.render.backend.name());
                 ui.ctx().copy_text(info);
             }
         });

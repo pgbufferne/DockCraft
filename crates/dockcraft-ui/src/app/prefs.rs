@@ -9,7 +9,7 @@ use super::{DockApp, metrics::monitor_labels};
 impl DockApp {
     fn prefs_env(&self, ctx: &egui::Context) -> PrefsEnv {
         let ppp = ctx.pixels_per_point();
-        let monitors = self.screen.as_ref().map(monitor_labels).unwrap_or_default();
+        let monitors = self.screen.as_ref().map(|s| monitor_labels(s, &self.cfg.dock.language)).unwrap_or_default();
         let m = self.monitor;
         PrefsEnv {
             config_path: self.cfg_path.clone(),

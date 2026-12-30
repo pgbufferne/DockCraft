@@ -27,21 +27,21 @@ use crate::model::AppId;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("accès à {path}: {source}")]
+    #[error("cannot access {path}: {source}")]
     Io {
         path: PathBuf,
         #[source]
         source: io::Error,
     },
-    #[error("TOML invalide dans {path}: {source}")]
+    #[error("invalid TOML in {path}: {source}")]
     Parse {
         path: PathBuf,
         #[source]
         source: toml::de::Error,
     },
-    #[error("sérialisation TOML: {0}")]
+    #[error("TOML serialization: {0}")]
     Serialize(#[from] toml::ser::Error),
-    #[error("surveillance du fichier de configuration: {0}")]
+    #[error("cannot watch the configuration file: {0}")]
     Watch(String),
 }
 
@@ -57,97 +57,59 @@ pub enum DockPosition {
     Right,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Language {
-    #[default]
-    Auto,
-    Fr,
-    En,
+/// Langues du système par ordre de préférence (`["fr-fr", "fr"]`), d'après `LC_ALL` > `LC_MESSAGES` > `LANG`.
+#[cfg(target_os = "linux")]
+pub(crate) fn system_languages() -> Vec<String> {
+    lang_from_posix_env(|name| std::env::var(name).ok())
 }
 
-/// Langue résolue après détection ou choix direct.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ResolvedLang {
-    Fr,
-    En,
+/// Langues du système, d'après les paramètres régionaux de l'utilisateur (Registre Windows).
+#[cfg(target_os = "windows")]
+pub(crate) fn system_languages() -> Vec<String> {
+    use std::{os::windows::process::CommandExt, process::Command};
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    Command::new("reg")
+        .args(["query", r"HKCU\Control Panel\International", "/v", "LocaleName"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .and_then(|out| locale_from_reg_output(&String::from_utf8_lossy(&out.stdout)))
+        .map(|tag| locale_tag_candidates(&tag))
+        .unwrap_or_default()
 }
 
-impl Language {
-    pub const ALL: [Self; 3] = [Self::Auto, Self::Fr, Self::En];
-
-    /// Human-readable label for this language, as shown in the UI.
-    pub fn label(self, lang: Language) -> &'static str {
-        let s = crate::i18n::strings(lang);
-        match self {
-            Self::Auto => s.lang_auto,
-            Self::Fr => s.lang_fr,
-            Self::En => s.lang_en,
-        }
-    }
-
-    /// Résout la langue : si `Fr` ou `En`, retourne celle-ci.
-    /// Si `Auto`, détecte la langue du système (variables d'environnement Linux / Windows).
-    pub fn resolve(self) -> ResolvedLang {
-        match self {
-            Language::Fr => ResolvedLang::Fr,
-            Language::En => ResolvedLang::En,
-            Language::Auto => Self::detect_system(),
-        }
-    }
-
-    /// Langue du système, d'après les variables d'environnement POSIX (`LC_ALL` > `LC_MESSAGES` > `LANG`, comme gettext).
-    #[cfg(target_os = "linux")]
-    fn detect_system() -> ResolvedLang {
-        lang_from_posix_env(|name| std::env::var(name).ok())
-    }
-
-    /// Langue du système, d'après les paramètres régionaux de l'utilisateur (Registre Windows), lus une seule fois.
-    #[cfg(target_os = "windows")]
-    fn detect_system() -> ResolvedLang {
-        use std::{os::windows::process::CommandExt, process::Command, sync::OnceLock};
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        static DETECTED: OnceLock<ResolvedLang> = OnceLock::new();
-        *DETECTED.get_or_init(|| {
-            Command::new("reg")
-                .args(["query", r"HKCU\Control Panel\International", "/v", "LocaleName"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .ok()
-                .and_then(|out| locale_from_reg_output(&String::from_utf8_lossy(&out.stdout)))
-                .and_then(|tag| lang_from_locale_tag(&tag))
-                .unwrap_or(ResolvedLang::En)
-        })
-    }
+/// Autres systèmes : pas de détection (anglais).
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+pub(crate) fn system_languages() -> Vec<String> {
+    Vec::new()
 }
 
-/// `fr_FR.UTF-8`, `fr-CA`, `fr@euro`, `fr` → `Fr` ; `en_US.UTF-8` → `En` ; autre langue ou `C` / `POSIX` → `None`.
-/// Seule la sous-étiquette de langue compte : « fur_IT » (frioulan) ou « frp » ne sont pas du français.
+/// `fr_FR.UTF-8` → `["fr-fr", "fr"]` ; `fr@euro` → `["fr"]` ; `C` / `POSIX` → rien.
+/// La région est essayée d'abord (`pt-br.toml`), puis la langue seule. « fur_IT » (frioulan) n'est pas du français.
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows", test)), allow(dead_code))]
-fn lang_from_locale_tag(tag: &str) -> Option<ResolvedLang> {
-    let language = tag.trim().split(['.', '@', '_', '-']).next()?.to_ascii_lowercase();
-    match language.as_str() {
-        "fr" => Some(ResolvedLang::Fr),
-        "en" => Some(ResolvedLang::En),
-        _ => None,
+fn locale_tag_candidates(tag: &str) -> Vec<String> {
+    let base = tag.trim().split(['.', '@']).next().unwrap_or_default();
+    let Some(full) = crate::i18n::normalize_code(base) else { return Vec::new() };
+    match full.split_once('-') {
+        Some((language, _)) => {
+            let language = language.to_owned();
+            vec![full, language]
+        }
+        None => vec![full],
     }
 }
 
 /// Résolution POSIX : le premier de `LC_ALL`, `LC_MESSAGES`, `LANG` qui est défini et non vide fait foi (un `LC_ALL=en_US`
 /// l'emporte donc sur `LANG=fr_FR`). `LANGUAGE` (liste séparée par « : », propre à gettext) passe avant, sauf locale `C`.
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
-fn lang_from_posix_env(var: impl Fn(&str) -> Option<String>) -> ResolvedLang {
+fn lang_from_posix_env(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
     let get = |name: &str| var(name).filter(|v| !v.trim().is_empty());
     let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|name| get(name));
     if locale.as_deref().is_some_and(|l| matches!(l.trim(), "C" | "POSIX")) {
-        return ResolvedLang::En;
+        return Vec::new();
     }
-    if let Some(list) = get("LANGUAGE")
-        && let Some(lang) = list.split(':').find_map(lang_from_locale_tag)
-    {
-        return lang;
-    }
-    locale.and_then(|l| lang_from_locale_tag(&l)).unwrap_or(ResolvedLang::En)
+    let list = get("LANGUAGE").unwrap_or_default();
+    list.split(':').chain(locale.as_deref()).flat_map(locale_tag_candidates).collect()
 }
 
 /// Extrait la valeur de `reg query … /v LocaleName` (`    LocaleName    REG_SZ    fr-FR`).
@@ -161,7 +123,7 @@ impl DockPosition {
     pub const fn is_horizontal(self) -> bool {
         matches!(self, Self::Top | Self::Bottom)
     }
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self, lang: &Option<String>) -> &'static str {
         let s = crate::i18n::strings(lang);
         match self {
             Self::Top => s.pos_top,
@@ -173,7 +135,7 @@ impl DockPosition {
 }
 
 impl HideMode {
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self, lang: &Option<String>) -> &'static str {
         let s = crate::i18n::strings(lang);
         match self {
             Self::AlwaysVisible => s.hide_always,
@@ -184,7 +146,7 @@ impl HideMode {
 }
 
 impl ThemeMode {
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self, lang: &Option<String>) -> &'static str {
         let s = crate::i18n::strings(lang);
         match self {
             Self::Auto => s.theme_auto,
@@ -195,7 +157,7 @@ impl ThemeMode {
 }
 
 impl StackDisplay {
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self, lang: &Option<String>) -> &'static str {
         let s = crate::i18n::strings(lang);
         match self {
             Self::Fan => s.stack_fan,
@@ -228,7 +190,7 @@ pub enum ActiveClickAction {
 }
 
 impl ActiveClickAction {
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self, lang: &Option<String>) -> &'static str {
         let s = crate::i18n::strings(lang);
         match self {
             Self::None => s.click_none,
@@ -285,7 +247,7 @@ impl<'de> Deserialize<'de> for HoverPreviewMode {
 }
 
 impl HoverPreviewMode {
-    pub fn label(self, lang: Language) -> &'static str {
+    pub fn label(self, lang: &Option<String>) -> &'static str {
         let s = crate::i18n::strings(lang);
         match self {
             Self::Off => s.preview_off,
@@ -395,8 +357,9 @@ pub struct DockConfig {
     pub reveal_delay_ms: u64,
 
     // ── Langue ──
-    #[serde(default)]
-    pub language: Language,
+    /// Code d'une langue installée (`fr`, `en`, `de`…) ; `None` : celle du système. `"auto"` (anciens fichiers) vaut `None`.
+    #[serde(deserialize_with = "deserialize_language", skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
 
     // ── Fenêtres & zones ──
     pub active_click_action: ActiveClickAction,
@@ -449,9 +412,14 @@ impl Default for DockConfig {
             magnification_sigma: 1.5,
             show_labels: true,
             launcher_command: String::new(),
-            language: Language::Auto,
+            language: None,
         }
     }
+}
+
+/// `"auto"`, vide ou invalide → `None` ; sinon le code normalisé (`FR` → `fr`, `pt_BR` → `pt-br`).
+fn deserialize_language<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.as_deref().and_then(crate::i18n::normalize_code))
 }
 
 impl DockConfig {
@@ -798,29 +766,38 @@ mod tests {
     }
 
     #[test]
-    fn locale_tags_are_matched_on_the_language_subtag_only() {
-        for fr in ["fr", "fr_FR", "fr_FR.UTF-8", "fr_CA.utf8", "fr-CA", "fr@euro", "FR_fr"] {
-            assert_eq!(lang_from_locale_tag(fr), Some(ResolvedLang::Fr), "{fr}");
+    fn locale_tags_give_the_regional_code_then_the_language() {
+        for (tag, expected) in [("fr", vec!["fr"]), ("fr_FR.UTF-8", vec!["fr-fr", "fr"]), ("fr@euro", vec!["fr"]), ("pt-BR", vec!["pt-br", "pt"]), ("fur_IT", vec!["fur-it", "fur"])] {
+            assert_eq!(locale_tag_candidates(tag), expected, "{tag}");
         }
-        assert_eq!(lang_from_locale_tag("en_US.UTF-8"), Some(ResolvedLang::En));
-        for other in ["fur_IT", "frp", "de_DE", "C", "POSIX", ""] {
-            assert_eq!(lang_from_locale_tag(other), None, "{other}");
+        for none in ["C", "C.UTF-8", "POSIX", ""] {
+            assert!(locale_tag_candidates(none).is_empty(), "{none}");
         }
     }
 
     #[test]
     fn posix_precedence_is_lc_all_then_lc_messages_then_lang() {
         let env = |pairs: &'static [(&'static str, &'static str)]| move |name: &str| pairs.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned());
-        // Régression : LC_ALL=en_US doit l'emporter sur LANG=fr_FR (l'ancienne boucle prenait le premier « fr » trouvé).
-        assert_eq!(lang_from_posix_env(env(&[("LC_ALL", "en_US.UTF-8"), ("LANG", "fr_FR.UTF-8")])), ResolvedLang::En);
-        assert_eq!(lang_from_posix_env(env(&[("LANG", "fr_FR.UTF-8")])), ResolvedLang::Fr);
-        assert_eq!(lang_from_posix_env(env(&[("LC_ALL", ""), ("LANG", "fr_FR.UTF-8")])), ResolvedLang::Fr, "variable vide = non définie");
-        assert_eq!(lang_from_posix_env(env(&[("LC_MESSAGES", "fr_FR"), ("LANG", "en_US")])), ResolvedLang::Fr);
-        assert_eq!(lang_from_posix_env(env(&[("LANG", "de_DE.UTF-8")])), ResolvedLang::En, "langue non traduite : anglais");
-        assert_eq!(lang_from_posix_env(env(&[])), ResolvedLang::En);
+        // Régression : LC_ALL=en_US doit l'emporter sur LANG=fr_FR.
+        assert_eq!(lang_from_posix_env(env(&[("LC_ALL", "en_US.UTF-8"), ("LANG", "fr_FR.UTF-8")])), ["en-us", "en"]);
+        assert_eq!(lang_from_posix_env(env(&[("LANG", "fr_FR.UTF-8")])), ["fr-fr", "fr"]);
+        assert_eq!(lang_from_posix_env(env(&[("LC_ALL", ""), ("LANG", "fr_FR.UTF-8")])), ["fr-fr", "fr"], "variable vide = non définie");
+        assert_eq!(lang_from_posix_env(env(&[("LC_MESSAGES", "fr_FR"), ("LANG", "en_US")])), ["fr-fr", "fr"]);
+        assert!(lang_from_posix_env(env(&[])).is_empty());
         // GNU : LANGUAGE (liste) passe avant la locale, sauf en locale C.
-        assert_eq!(lang_from_posix_env(env(&[("LANGUAGE", "de:fr"), ("LANG", "en_US.UTF-8")])), ResolvedLang::Fr);
-        assert_eq!(lang_from_posix_env(env(&[("LANGUAGE", "fr"), ("LC_ALL", "C")])), ResolvedLang::En);
+        assert_eq!(lang_from_posix_env(env(&[("LANGUAGE", "de:fr"), ("LANG", "en_US.UTF-8")])), ["de", "fr", "en-us", "en"]);
+        assert!(lang_from_posix_env(env(&[("LANGUAGE", "fr"), ("LC_ALL", "C")])).is_empty());
+    }
+
+    #[test]
+    fn legacy_language_values_still_load() {
+        let language = |v: &str| Config::parse(&format!("[dock]\nlanguage = \"{v}\"\n")).unwrap().dock.language;
+        assert_eq!(language("auto"), None);
+        assert_eq!(language("fr").as_deref(), Some("fr"));
+        assert_eq!(language("en").as_deref(), Some("en"));
+        assert_eq!(language("pt_BR").as_deref(), Some("pt-br"));
+        assert_eq!(Config::parse("").unwrap().dock.language, None);
+        assert!(!Config::default().to_toml().unwrap().contains("language"), "« Automatique » n'est pas écrit");
     }
 
     #[test]

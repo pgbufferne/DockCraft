@@ -107,7 +107,7 @@ impl DockApp {
                 }
                 ConfigEvent::SaveFailed(msg) => {
                     tracing::warn!("enregistrement de config.toml: {msg}");
-                    self.config_error = Some(format!("enregistrement impossible : {msg}"));
+                    self.config_error = Some(dockcraft_core::i18n::strings(&self.cfg.dock.language).save_failed.replace("{msg}", &msg));
                 }
             }
             self.refresh_prefs_env(ctx);

@@ -62,11 +62,14 @@ pub(super) fn ordered_monitors(screen: &ScreenInfo) -> Vec<&MonitorInfo> {
 }
 
 /// Libellés des moniteurs affichés par les préférences, dans l'ordre de `monitor_index`.
-pub(crate) fn monitor_labels(screen: &ScreenInfo) -> Vec<String> {
+pub(crate) fn monitor_labels(screen: &ScreenInfo, lang: &Option<String>) -> Vec<String> {
+    let s = dockcraft_core::i18n::strings(lang);
     ordered_monitors(screen)
         .iter()
         .enumerate()
-        .map(|(i, m)| format!("{i} — {} ({}×{}){}", if m.name.is_empty() { "écran" } else { &m.name }, m.rect.w, m.rect.h, if m.primary { " · principal" } else { "" }))
+        .map(|(i, m)| {
+            format!("{i} — {} ({}×{}){}", if m.name.is_empty() { s.monitor_unnamed } else { &m.name }, m.rect.w, m.rect.h, if m.primary { format!(" · {}", s.monitor_primary) } else { String::new() })
+        })
         .collect()
 }
 
@@ -102,7 +105,7 @@ mod tests {
     fn monitor_labels_follow_the_monitor_index_order() {
         let mon = |name: &str, x, primary| MonitorInfo { name: name.into(), rect: PxRect::new(x, 0, 1920, 1080), primary };
         let screen = ScreenInfo { size: (3840, 1080), monitors: vec![mon("HDMI-1", 1920, false), mon("", 0, true)] };
-        assert_eq!(monitor_labels(&screen), vec!["0 — écran (1920×1080) · principal".to_string(), "1 — HDMI-1 (1920×1080)".to_string()]);
+        assert_eq!(monitor_labels(&screen, &Some("fr".into())), vec!["0 — écran (1920×1080) · principal".to_string(), "1 — HDMI-1 (1920×1080)".to_string()]);
     }
 
     fn config(f: impl FnOnce(&mut DockConfig)) -> Config {

@@ -7,6 +7,7 @@ pub mod ipc;
 pub mod magnify;
 pub mod model;
 
-pub use config::{Config, ConfigError, ConfigEvent, ConfigStore, DockConfig, DockPosition, HideMode, Language, ResolvedLang, ThemeMode};
+pub use config::{Config, ConfigError, ConfigEvent, ConfigStore, DockConfig, DockPosition, HideMode, ThemeMode};
 pub use geometry::PxRect;
+pub use i18n::LocaleMeta;
 pub use model::{AppCatalog, AppId, DockItem, DockLayout, DockModel, IconRef, ItemKind, WindowId, WindowInfo};

@@ -1,451 +1,301 @@
-use crate::config::{Language, ResolvedLang};
+//! Traductions chargées depuis des fichiers `<code>.toml`.
+//!
+//! L'anglais (référence) et le français sont embarqués dans le binaire : ils restent disponibles sans aucun fichier
+//! installé. Un fichier externe complète ou remplace les textes, clé par clé ; une clé absente ou vide reprend l'anglais.
+//!
+//! Tout est lu **une seule fois**, au premier appel : [`strings`] ne touche jamais le disque ensuite et peut être
+//! appelé à chaque image. Un fichier ajouté ou modifié est pris en compte au prochain démarrage.
 
-pub struct Strings {
-    // ── Labels généraux ──
-    pub applications: &'static str,
-    pub trash: &'static str,
-    pub empty_trash: &'static str,
-    pub open_trash: &'static str,
-    pub confirm_trash: &'static str,
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
-    // ── Positions ──
-    pub pos_top: &'static str,
-    pub pos_bottom: &'static str,
-    pub pos_left: &'static str,
-    pub pos_right: &'static str,
+const EMBEDDED_EN: &str = include_str!("../../../locales/en.toml");
+const EMBEDDED_FR: &str = include_str!("../../../locales/fr.toml");
 
-    // ── Modes de masquage ──
-    pub hide_always: &'static str,
-    pub hide_auto: &'static str,
-    pub hide_intelligent: &'static str,
+/// Texte contenant le marqueur `{n}`, appelé comme une fonction : `(s.items_count)(3)`.
+pub type Template = Box<dyn Fn(usize) -> String + Send + Sync>;
 
-    // ── Thèmes ──
-    pub theme_auto: &'static str,
-    pub theme_light: &'static str,
-    pub theme_dark: &'static str,
-
-    // ── Affichage des piles ──
-    pub stack_fan: &'static str,
-    pub stack_grid: &'static str,
-    pub stack_list: &'static str,
-
-    // ── Menu Global ──
-    pub menu_magnification: &'static str,
-    pub menu_autohide: &'static str,
-    pub menu_position: &'static str,
-    pub menu_minimize_to_app: &'static str,
-    pub menu_add_stack: &'static str,
-    pub menu_prefs: &'static str,
-    pub menu_reload: &'static str,
-    pub menu_quit: &'static str,
-
-    pub preview_off: &'static str,
-    pub preview_list: &'static str,
-    pub preview_thumbnails: &'static str,
-
-    // ── Menu Lanceur ──
-    pub menu_categories: &'static str,
-    pub menu_open_launcher: &'static str,
-    pub menu_refresh_apps: &'static str,
-
-    // ── Menu App ──
-    pub menu_keep_in_dock: &'static str,
-    pub menu_minimize_all: &'static str,
-    pub menu_quit_app: &'static str,
-    pub menu_restore_win: &'static str,
-    pub menu_close_win: &'static str,
-
-    // ── Menu Piles ──
-    pub menu_open_fm: &'static str,
-    pub menu_remove_stack: &'static str,
-
-    // ── Réglages ──
-    pub tab_appearance: &'static str,
-    pub tab_position: &'static str,
-    pub tab_windows: &'static str,
-    pub tab_advanced: &'static str,
-
-    pub section_icons: &'static str,
-    pub label_icon_size: &'static str,
-    pub hint_icon_size: &'static str,
-    pub label_magnification: &'static str,
-    pub hint_magnification: &'static str,
-    pub label_zoom: &'static str,
-    pub section_shelf: &'static str,
-    pub label_opacity: &'static str,
-    pub hint_opacity: &'static str,
-    pub label_theme: &'static str,
-    pub section_indicators: &'static str,
-    pub label_active_dots: &'static str,
-    pub hint_active_dots: &'static str,
-    pub label_badges: &'static str,
-    pub hint_badges: &'static str,
-
-    pub section_startup: &'static str,
-    pub label_autostart: &'static str,
-    pub hint_autostart: &'static str,
-
-    pub section_render: &'static str,
-    pub label_render: &'static str,
-    pub hint_render: &'static str,
-    pub hint_render_restart: &'static str,
-    pub warn_render_wgpu: &'static str,
-
-    pub section_edge: &'static str,
-    pub section_monitor: &'static str,
-    pub label_monitor: &'static str,
-    pub hint_monitor: &'static str,
-    pub section_hide: &'static str,
-    pub label_hide_mode: &'static str,
-    pub label_reveal_delay: &'static str,
-    pub hint_reveal_delay: &'static str,
-
-    pub section_zones: &'static str,
-    pub label_recent_apps: &'static str,
-    pub label_strict_zones: &'static str,
-    pub hint_strict_zones: &'static str,
-    pub section_windows: &'static str,
-    pub label_minimize_to_app: &'static str,
-    pub hint_minimize_to_app: &'static str,
-
-    pub label_active_click: &'static str,
-    pub hint_active_click: &'static str,
-    pub click_none: &'static str,
-    pub click_minimize_active: &'static str,
-    pub click_minimize_all: &'static str,
-
-    pub label_window_list: &'static str,
-    pub hint_window_list: &'static str,
-
-    pub section_config_file: &'static str,
-    pub hint_config_file: &'static str,
-    pub btn_open_editor: &'static str,
-    pub btn_copy_path: &'static str,
-    pub section_remote: &'static str,
-    pub label_socket: &'static str,
-    pub status_listening: &'static str,
-    pub status_inactive: &'static str,
-    pub section_reset: &'static str,
-    pub hint_reset: &'static str,
-    pub btn_reset: &'static str,
-    pub btn_confirm_reset: &'static str,
-    pub btn_cancel: &'static str,
-
-    pub label_language: &'static str,
-    pub lang_auto: &'static str,
-    pub lang_fr: &'static str,
-    pub lang_en: &'static str,
-
-    pub section_about: &'static str,
-    pub about_desc: &'static str,
-    pub label_author: &'static str,
-    pub label_version: &'static str,
-    pub btn_github: &'static str,
-    pub btn_report_bug: &'static str,
-    pub btn_copy_sysinfo: &'static str,
-
-    // ── Lanceur ──
-    pub search_hint: &'static str,
-    pub no_apps: &'static str,
-
-    // ── Piles (Popup) ──
-    pub stack_empty: &'static str,
-
-    // ── Fonctions de formatage ──
-    pub items_count: fn(usize) -> String,
-    pub view_items_in_fm: fn(usize) -> String,
-    pub recent_apps_hint: fn(usize) -> String,
+/// Langue installée, telle que proposée dans les préférences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocaleMeta {
+    /// Code normalisé, celui écrit dans `config.toml` : `en`, `fr`, `pt-br`…
+    pub code: String,
+    /// Nom de la langue dans cette langue (`[meta] name`).
+    pub name: String,
 }
 
-pub const FR: Strings = Strings {
-    applications: "Applications",
-    trash: "Corbeille",
-    empty_trash: "Vider la Corbeille",
-    open_trash: "Ouvrir la Corbeille",
-    confirm_trash: "Confirmer la suppression définitive",
+macro_rules! define_strings {
+    (text: [$($text:ident),* $(,)?], templates: [$($tpl:ident),* $(,)?]) => {
+        pub struct Strings {
+            $(pub $text: &'static str,)*
+            $(pub $tpl: Template,)*
+        }
 
-    pos_top: "Haut",
-    pos_bottom: "Bas",
-    pos_left: "Gauche",
-    pos_right: "Droite",
+        impl Strings {
+            /// La table est lue une fois par langue : les textes sont volontairement conservés jusqu'à la fin du programme.
+            fn from_map(map: &BTreeMap<String, String>) -> Self {
+                let get = |key: &str| map.get(key).cloned().unwrap_or_default();
+                Self {
+                    $($text: Box::leak(get(stringify!($text)).into_boxed_str()),)*
+                    $($tpl: template(get(stringify!($tpl))),)*
+                }
+            }
+        }
 
-    label_active_click: "Clic sur l'icône active",
-    hint_active_click: "Action lorsqu'on clique sur une application déjà au premier plan",
-    click_none: "Rien",
-    click_minimize_active: "Réduire",
-    click_minimize_all: "Tout réduire",
+        #[cfg(test)]
+        const KEYS: &[&str] = &[$(stringify!($text),)* $(stringify!($tpl),)*];
+    };
+}
 
-    hide_always: "Visible",
-    hide_auto: "Auto",
-    hide_intelligent: "Intelligent",
+define_strings! {
+    text: [
+        applications, trash, empty_trash, open_trash, confirm_trash, pos_top, pos_bottom, pos_left, pos_right, hide_always, hide_auto,
+        hide_intelligent, theme_auto, theme_light, theme_dark, stack_fan, stack_grid, stack_list, menu_magnification, menu_autohide, menu_position,
+        menu_minimize_to_app, menu_add_stack, menu_prefs, menu_reload, menu_quit, preview_off, preview_list, preview_thumbnails, menu_categories,
+        menu_open_launcher, menu_refresh_apps, menu_keep_in_dock, menu_minimize_all, menu_quit_app, menu_restore_win, menu_close_win, menu_open_fm,
+        menu_remove_stack, tab_appearance, tab_position, tab_windows, tab_advanced, section_icons, label_icon_size, hint_icon_size,
+        label_magnification, hint_magnification, label_zoom, section_shelf, label_opacity, hint_opacity, label_theme, section_indicators,
+        label_active_dots, hint_active_dots, label_badges, hint_badges, section_startup, label_autostart, hint_autostart, section_render,
+        label_render, hint_render, hint_render_restart, warn_render_wgpu, section_edge, section_monitor, label_monitor, hint_monitor, section_hide,
+        label_hide_mode, label_reveal_delay, hint_reveal_delay, section_zones, label_recent_apps, label_strict_zones, hint_strict_zones,
+        section_windows, label_minimize_to_app, hint_minimize_to_app, label_active_click, hint_active_click, click_none, click_minimize_active,
+        click_minimize_all, label_window_list, hint_window_list, section_config_file, hint_config_file, btn_open_editor, btn_copy_path,
+        section_remote, label_socket, status_listening, status_inactive, section_reset, hint_reset, btn_reset, btn_confirm_reset, btn_cancel,
+        label_language, lang_auto, lang_fr, lang_en, section_about, about_desc, label_author, label_version, btn_github, btn_report_bug,
+        btn_copy_sysinfo, search_hint, no_apps, stack_empty,
+        category_development,
+        category_internet,
+        category_multimedia,
+        category_graphics,
+        category_office,
+        category_education,
+        category_games,
+        category_science,
+        category_system,
+        category_settings,
+        category_utilities,
+        category_other,
+        file_explorer,
+        monitor_unnamed,
+        monitor_primary,
+        hint_hide_always,
+        hint_hide_auto,
+        hint_hide_intelligent,
+        wayland_no_dodge,
+        wayland_no_thumbnails,
+        dock_position,
+        backend_line,
+        pick_folder_title,
+        save_failed,
+    ],
+    templates: [items_count, view_items_in_fm, recent_apps_hint, monitor_absent]
+}
 
-    theme_auto: "Auto",
-    theme_light: "Clair",
-    theme_dark: "Sombre",
+fn template(pattern: String) -> Template {
+    Box::new(move |n| pattern.replace("{n}", &n.to_string()))
+}
 
-    stack_fan: "Éventail",
-    stack_grid: "Grille",
-    stack_list: "Liste",
+#[derive(Default)]
+struct LocaleFile {
+    name: Option<String>,
+    strings: BTreeMap<String, String>,
+}
 
-    menu_magnification: "Agrandissement",
-    menu_autohide: "Masquage automatique",
-    menu_position: "Position à l'écran",
-    menu_minimize_to_app: "Réduire dans l'icône de l'application",
-    menu_add_stack: "Ajouter un dossier…",
-    menu_prefs: "Réglages du Dock…",
-    menu_reload: "Recharger la configuration",
-    menu_quit: "Quitter DockCraft",
+/// Lit `[meta] name` et `[strings]`. Les valeurs vides ou non textuelles sont ignorées (repli sur la couche inférieure).
+fn parse_locale(text: &str) -> Result<LocaleFile, toml::de::Error> {
+    let table: toml::Table = toml::from_str(text)?;
+    let name = table.get("meta").and_then(|m| m.get("name")).and_then(toml::Value::as_str).filter(|n| !n.trim().is_empty()).map(str::to_owned);
+    let strings = table
+        .get("strings")
+        .and_then(toml::Value::as_table)
+        .map(|t| t.iter().filter_map(|(k, v)| v.as_str().filter(|v| !v.trim().is_empty()).map(|v| (k.clone(), v.to_owned()))).collect())
+        .unwrap_or_default();
+    Ok(LocaleFile { name, strings })
+}
 
-    label_window_list: "Aperçu des fenêtres au survol",
-    hint_window_list: "Afficher une liste interactive ou des miniatures des fenêtres ouvertes au survol",
-    preview_off: "Désactivé",
-    preview_list: "Liste",
-    preview_thumbnails: "Miniatures",
+/// `pt_BR` → `pt-br`. `None` si ce n'est pas un code de langue plausible.
+pub(crate) fn normalize_code(code: &str) -> Option<String> {
+    let code = code.trim().replace('_', "-").to_ascii_lowercase();
+    let valid = (2..=16).contains(&code.len()) && code != "auto" && code != "posix" && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    valid.then_some(code)
+}
 
-    menu_categories: "Catégories",
-    menu_open_launcher: "Ouvrir le lanceur d'applications",
-    menu_refresh_apps: "Rafraîchir la liste des applications",
+/// Dossiers de traductions, du plus prioritaire au moins prioritaire.
+fn locale_dirs() -> Vec<PathBuf> {
+    let user = [dirs::config_dir(), dirs::data_dir()].into_iter().flatten().map(|d| d.join("dockcraft").join("locales"));
+    let system = ["/usr/local/share/dockcraft/locales", "/usr/share/dockcraft/locales", "./locales"].map(PathBuf::from);
+    // À côté de l'exécutable : archive portable et installation Windows, où le dossier courant est quelconque.
+    let beside_exe = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("locales")));
+    user.chain(system).chain(beside_exe).collect()
+}
 
-    menu_keep_in_dock: "Garder dans le Dock",
-    menu_minimize_all: "Réduire toutes les fenêtres",
-    menu_quit_app: "Quitter",
-    menu_restore_win: "Restaurer la fenêtre",
-    menu_close_win: "Fermer la fenêtre",
+struct Loaded {
+    meta: LocaleMeta,
+    strings: Strings,
+}
 
-    menu_open_fm: "Ouvrir dans le gestionnaire de fichiers",
-    menu_remove_stack: "Retirer du Dock",
+/// Fusionne les couches : anglais embarqué < français embarqué < fichiers, du moins au plus prioritaire.
+fn load(dirs: &[PathBuf]) -> Vec<Loaded> {
+    let builtin = |text| parse_locale(text).unwrap_or_default();
+    let mut files = BTreeMap::from([("en".to_owned(), builtin(EMBEDDED_EN)), ("fr".to_owned(), builtin(EMBEDDED_FR))]);
+    let english = files["en"].strings.clone();
 
-    tab_appearance: "Apparence",
-    tab_position: "Position",
-    tab_windows: "Fenêtres & Zones",
-    tab_advanced: "Avancé & CLI",
+    for dir in dirs.iter().rev() {
+        for (code, path) in locale_paths(dir) {
+            match fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse_locale(&t).map_err(|e| e.to_string())) {
+                Ok(file) => {
+                    let entry = files.entry(code).or_default();
+                    entry.name = file.name.or(entry.name.take());
+                    entry.strings.extend(file.strings);
+                }
+                Err(e) => warn_invalid(&path, &e),
+            }
+        }
+    }
 
-    section_icons: "Icônes",
-    label_icon_size: "Taille des icônes",
-    hint_icon_size: "Taille au repos, en points",
-    label_magnification: "Agrandissement au survol",
-    hint_magnification: "Courbe gaussienne centrée sur le curseur",
-    label_zoom: "Zoom de l'agrandissement",
-    section_shelf: "Socle",
-    label_opacity: "Opacité",
-    hint_opacity: "Translucidité du fond « verre »",
-    label_theme: "Thème",
-    section_indicators: "Indicateurs",
-    label_active_dots: "Points des applications actives",
-    hint_active_dots: "Petit point sous l'icône d'une application ouverte",
-    label_badges: "Pastilles de notification",
-    hint_badges: "Compteur rouge (dockcraft --badge <app> <n>)",
+    let mut loaded: Vec<Loaded> = files
+        .into_iter()
+        .map(|(code, file)| {
+            let mut map = english.clone();
+            map.extend(file.strings);
+            let name = file.name.unwrap_or_else(|| code.clone());
+            Loaded { meta: LocaleMeta { code, name }, strings: Strings::from_map(&map) }
+        })
+        .collect();
+    loaded.sort_by_cached_key(|l| l.meta.name.to_lowercase());
+    loaded
+}
 
-    section_startup: "Démarrage",
-    label_autostart: "Lancer DockCraft au démarrage",
-    hint_autostart: "Démarre automatiquement le Dock à l'ouverture de votre session",
+/// Les `<code>.toml` d'un dossier (absent ou illisible : aucun), avec leur code normalisé.
+fn locale_paths(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(entries) = fs::read_dir(dir) else { return Vec::new() };
+    let mut paths: Vec<(String, PathBuf)> =
+        entries.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "toml")).filter_map(|p| Some((normalize_code(p.file_stem()?.to_str()?)?, p))).collect();
+    paths.sort();
+    paths
+}
 
-    section_render: "Moteur de rendu",
-    label_render: "Moteur graphique",
-    hint_render: "Glow est léger et recommandé ; wgpu est la solution de secours",
-    hint_render_restart: "Pris en compte au prochain démarrage du Dock.",
-    warn_render_wgpu: "wgpu consomme nettement plus de mémoire. À réserver aux cas où glow pose problème (affichage noir ou absent).",
+fn warn_invalid(path: &Path, error: &str) {
+    #[cfg(unix)]
+    tracing::warn!("traduction ignorée {}: {error}", path.display());
+    #[cfg(not(unix))]
+    eprintln!("traduction ignorée {}: {error}", path.display());
+}
 
-    section_edge: "Bord de l'écran",
-    section_monitor: "Écran",
-    label_monitor: "Moniteur",
-    hint_monitor: "Le moniteur principal est toujours en premier",
-    section_hide: "Masquage",
-    label_hide_mode: "Mode",
-    label_reveal_delay: "Délai d'apparition",
-    hint_reveal_delay: "Temps passé au bord de l'écran avant la réapparition",
+fn registry() -> &'static [Loaded] {
+    static REGISTRY: OnceLock<Vec<Loaded>> = OnceLock::new();
+    REGISTRY.get_or_init(|| load(&locale_dirs()))
+}
 
-    section_zones: "Zones",
-    label_recent_apps: "Applications récentes",
-    label_strict_zones: "Zones strictes",
-    hint_strict_zones: "Séparateurs entre apps, récentes et contenus (piles, corbeille). Désactivé : récentes fondues avec les apps",
-    section_windows: "Fenêtres",
-    label_minimize_to_app: "Réduire dans l'icône de l'application",
-    hint_minimize_to_app: "Pas d'aperçu de fenêtre réduite en zone 3 : elle reste sur l'icône de son application",
+fn find(code: &str) -> Option<&'static Loaded> {
+    registry().iter().find(|l| l.meta.code == code)
+}
 
-    section_config_file: "Fichier de configuration",
-    hint_config_file: "Les modifications du fichier sont rechargées à chaud ; celles faites ici y sont enregistrées automatiquement.",
-    btn_open_editor: "Ouvrir dans l'éditeur système",
-    btn_copy_path: "Copier le chemin",
-    section_remote: "Contrôle à distance (CLI / MCP)",
-    label_socket: "Socket JSON-RPC",
-    status_listening: "à l'écoute",
-    status_inactive: "inactif",
-    section_reset: "Réinitialisation",
-    hint_reset: "Tous les réglages reviennent aux valeurs par défaut. Les applications épinglées et les piles sont conservées.",
-    btn_reset: "Réinitialiser par défaut…",
-    btn_confirm_reset: "Confirmer la réinitialisation",
-    btn_cancel: "Annuler",
+fn english() -> &'static Loaded {
+    // `load` insère toujours « en ».
+    find("en").expect("l'anglais est embarqué")
+}
 
-    section_about: "À propos",
-    about_desc: "Dock inspiré de macOS en Rust pur pour Linux et Windows.",
-    label_author: "Auteur",
-    label_version: "Version",
-    btn_github: "Dépôt GitHub",
-    btn_report_bug: "Signaler un bug…",
-    btn_copy_sysinfo: "Copier les infos système",
+/// Première langue installée parmi celles du système, sinon l'anglais. Détectée une seule fois.
+fn detected() -> &'static Loaded {
+    static DETECTED: OnceLock<&'static Loaded> = OnceLock::new();
+    DETECTED.get_or_init(|| crate::config::system_languages().iter().find_map(|code| find(code)).unwrap_or_else(english))
+}
 
-    label_language: "Langue",
-    lang_auto: "Auto",
-    lang_fr: "Français",
-    lang_en: "English",
+/// `None` (ou `"auto"`) : langue du système. Code sans traduction installée : anglais.
+fn resolve(language: &Option<String>) -> &'static Loaded {
+    match language.as_deref() {
+        None => detected(),
+        // Chemin courant, sans allocation : le code lu dans la configuration est déjà normalisé.
+        Some(code) => find(code).unwrap_or_else(|| match normalize_code(code) {
+            Some(code) => find(&code).unwrap_or_else(english),
+            None if code.eq_ignore_ascii_case("auto") => detected(),
+            None => english(),
+        }),
+    }
+}
 
-    search_hint: "Rechercher une application…",
-    no_apps: "Aucune application trouvée",
+/// Textes de la langue demandée.
+pub fn strings(language: &Option<String>) -> &'static Strings {
+    &resolve(language).strings
+}
 
-    stack_empty: "Dossier vide ou introuvable",
+/// `title` est-il celui de la fenêtre des préférences, dans l'une des langues installées ? Les backends masquent les
+/// fenêtres du Dock sauf celle-ci.
+pub fn is_prefs_title(title: &str) -> bool {
+    registry().iter().any(|l| title.contains(l.strings.menu_prefs.trim_end_matches(['…', '.', ' '])))
+}
 
-    items_count: |n| format!("{} élément(s)", n),
-    view_items_in_fm: |n| format!("Voir les {} éléments dans le gestionnaire", n),
-    recent_apps_hint: |n| format!("Jusqu'à {} applications ouvertes non épinglées, en zone 2", n),
-};
+/// Toutes les langues disponibles, triées par nom. Contient toujours `en`.
+pub fn available_locales() -> Vec<LocaleMeta> {
+    registry().iter().map(|l| l.meta.clone()).collect()
+}
 
-pub const EN: Strings = Strings {
-    applications: "Applications",
-    trash: "Trash",
-    empty_trash: "Empty Trash",
-    open_trash: "Open Trash",
-    confirm_trash: "Confirm permanent deletion",
+/// Langue retenue par la détection automatique.
+pub fn detected_locale() -> &'static LocaleMeta {
+    &detected().meta
+}
 
-    pos_top: "Top",
-    pos_bottom: "Bottom",
-    pos_left: "Left",
-    pos_right: "Right",
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    hide_always: "Always Visible",
-    hide_auto: "Auto Hide",
-    hide_intelligent: "Intelligent",
+    #[test]
+    fn french_has_every_english_key_and_none_is_empty() {
+        let en = parse_locale(EMBEDDED_EN).expect("en.toml valide");
+        let fr = parse_locale(EMBEDDED_FR).expect("fr.toml valide");
+        // `parse_locale` écarte les valeurs vides : une clé vide apparaît donc comme absente.
+        let missing: Vec<_> = en.strings.keys().filter(|k| !fr.strings.contains_key(*k)).collect();
+        assert!(missing.is_empty(), "absentes ou vides dans fr.toml : {missing:?}");
+        // La référence couvre exactement les champs de `Strings`.
+        let mut expected: Vec<&str> = KEYS.to_vec();
+        expected.sort_unstable();
+        assert_eq!(en.strings.keys().map(String::as_str).collect::<Vec<_>>(), expected);
+        for key in ["items_count", "view_items_in_fm", "recent_apps_hint", "monitor_absent"] {
+            assert!(en.strings[key].contains("{n}") && fr.strings[key].contains("{n}"), "{key} sans {{n}}");
+        }
+        for (key, marker) in [("dock_position", "{value}"), ("backend_line", "{backend}"), ("save_failed", "{msg}")] {
+            assert!(en.strings[key].contains(marker) && fr.strings[key].contains(marker), "{key} sans {marker}");
+        }
+    }
 
-    theme_auto: "Auto",
-    theme_light: "Light",
-    theme_dark: "Dark",
+    #[test]
+    fn external_files_are_layered_over_the_embedded_english() {
+        let root = std::env::temp_dir().join(format!("dockcraft-i18n-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (user, system) = (root.join("user"), root.join("system"));
+        fs::create_dir_all(&user).unwrap();
+        fs::create_dir_all(&system).unwrap();
+        fs::write(system.join("de.toml"), "[meta]\nname = \"Deutsch\"\n[strings]\ntrash = \"Papierkorb\"\npos_top = \"Oben\"\nitems_count = \"{n} Elemente\"\n").unwrap();
+        fs::write(user.join("de.toml"), "[strings]\ntrash = \"Müll\"\npos_top = \"\"\n").unwrap();
+        fs::write(user.join("es.toml"), "[strings\n").unwrap();
 
-    label_active_click: "Click on active icon",
-    hint_active_click: "Action when clicking an application already in the foreground",
-    click_none: "Nothing",
-    click_minimize_active: "Minimize",
-    click_minimize_all: "Minimize all",
+        let loaded = load(&[user, system]);
+        let codes: Vec<_> = loaded.iter().map(|l| l.meta.code.as_str()).collect();
+        assert_eq!(codes, ["de", "en", "fr"], "fichier invalide ignoré, liste triée par nom");
+        let de = &loaded[0];
+        assert_eq!(de.meta.name, "Deutsch");
+        assert_eq!((de.strings.trash, de.strings.pos_top), ("Müll", "Oben"), "priorité par clé ; une valeur vide ne masque rien");
+        assert_eq!(de.strings.pos_left, "Left", "clé absente : anglais");
+        assert_eq!((de.strings.items_count)(3), "3 Elemente");
+        let _ = fs::remove_dir_all(&root);
+    }
 
-    stack_fan: "Fan",
-    stack_grid: "Grid",
-    stack_list: "List",
-
-    menu_magnification: "Magnification",
-    menu_autohide: "Auto Hide",
-    menu_position: "Screen Position",
-    menu_minimize_to_app: "Minimize to application icon",
-    menu_add_stack: "Add folder…",
-    menu_prefs: "Dock Settings…",
-    menu_reload: "Reload configuration",
-    menu_quit: "Quit DockCraft",
-
-    menu_categories: "Categories",
-    menu_open_launcher: "Open Application Launcher",
-    menu_refresh_apps: "Refresh application list",
-
-    menu_keep_in_dock: "Keep in Dock",
-    menu_minimize_all: "Minimize all windows",
-    menu_quit_app: "Quit",
-    menu_restore_win: "Restore window",
-    menu_close_win: "Close window",
-
-    menu_open_fm: "Open in File Manager",
-    menu_remove_stack: "Remove from Dock",
-
-    tab_appearance: "Appearance",
-    tab_position: "Position",
-    tab_windows: "Windows & Zones",
-    tab_advanced: "Advanced & CLI",
-
-    section_startup: "Startup",
-    label_autostart: "Launch DockCraft at login",
-    hint_autostart: "Automatically start the Dock when you log in",
-
-    section_render: "Rendering engine",
-    label_render: "Graphics engine",
-    hint_render: "Glow is light and recommended; wgpu is the fallback",
-    hint_render_restart: "Takes effect the next time the Dock starts.",
-    warn_render_wgpu: "wgpu uses much more memory. Use it only if glow causes problems (black or missing display).",
-
-    section_icons: "Icons",
-    label_icon_size: "Icon size",
-    hint_icon_size: "Rest size, in points",
-    label_magnification: "Magnification on hover",
-    hint_magnification: "Gaussian curve centered on cursor",
-    label_zoom: "Magnification zoom",
-    section_shelf: "Shelf",
-    label_opacity: "Opacity",
-    hint_opacity: "Translucency of the 'glass' background",
-    label_theme: "Theme",
-    section_indicators: "Indicators",
-    label_active_dots: "Active application dots",
-    hint_active_dots: "Small dot under an open application's icon",
-    label_badges: "Notification badges",
-    hint_badges: "Red counter (dockcraft --badge <app> <n>)",
-
-    section_about: "About",
-    about_desc: "macOS-inspired dock written in pure Rust for Linux and Windows.",
-    label_author: "Author",
-    label_version: "Version",
-    btn_github: "GitHub Repository",
-    btn_report_bug: "Report a bug…",
-    btn_copy_sysinfo: "Copy system info",
-
-    label_window_list: "Window preview on hover",
-    hint_window_list: "Show an interactive list or live thumbnails of open windows when hovering",
-    preview_off: "Off",
-    preview_list: "List",
-    preview_thumbnails: "Thumbnails",
-
-    section_edge: "Screen edge",
-    section_monitor: "Monitor",
-    label_monitor: "Monitor",
-    hint_monitor: "The primary monitor is always first",
-    section_hide: "Hiding",
-    label_hide_mode: "Mode",
-    label_reveal_delay: "Reveal delay",
-    hint_reveal_delay: "Time spent at the screen edge before reappearing",
-
-    section_zones: "Zones",
-    label_recent_apps: "Recent applications",
-    label_strict_zones: "Strict zones",
-    hint_strict_zones: "Separators between apps, recent and contents (stacks, trash). Disabled: recent merged with apps",
-    section_windows: "Windows",
-    label_minimize_to_app: "Minimize to application icon",
-    hint_minimize_to_app: "No preview for minimized window in zone 3: it stays on its application's icon",
-
-    section_config_file: "Configuration file",
-    hint_config_file: "File modifications are reloaded on the fly; those made here are automatically saved.",
-    btn_open_editor: "Open in system editor",
-    btn_copy_path: "Copy path",
-    section_remote: "Remote control (CLI / MCP)",
-    label_socket: "JSON-RPC Socket",
-    status_listening: "listening",
-    status_inactive: "inactive",
-    section_reset: "Reset",
-    hint_reset: "All settings return to default values. Pinned applications and stacks are kept.",
-    btn_reset: "Reset to default…",
-    btn_confirm_reset: "Confirm reset",
-    btn_cancel: "Cancel",
-
-    label_language: "Language",
-    lang_auto: "Auto",
-    lang_fr: "Français",
-    lang_en: "English",
-
-    search_hint: "Search for an application…",
-    no_apps: "No applications found",
-
-    stack_empty: "Folder empty or not found",
-
-    items_count: |n| format!("{} item(s)", n),
-    view_items_in_fm: |n| format!("See the {} items in the manager", n),
-    recent_apps_hint: |n| format!("Up to {} open non-pinned applications, in zone 2", n),
-};
-
-pub fn strings(lang: Language) -> &'static Strings {
-    match lang.resolve() {
-        ResolvedLang::Fr => &FR,
-        ResolvedLang::En => &EN,
+    #[test]
+    fn codes_are_normalized_and_unknown_ones_fall_back_to_english() {
+        assert_eq!(normalize_code("pt_BR").as_deref(), Some("pt-br"));
+        for bad in ["", "c", "auto", "../x", "POSIX"] {
+            assert_eq!(normalize_code(bad), None, "{bad}");
+        }
+        assert_eq!(strings(&Some("zz".into())).trash, strings(&Some("en".into())).trash);
+        assert!(available_locales().iter().any(|l| l.code == "en"));
+        for title in ["Dock Settings…", "Réglages du Dock…"] {
+            assert!(is_prefs_title(title), "{title}");
+        }
+        assert!(!is_prefs_title("DockCraft preview"));
     }
 }

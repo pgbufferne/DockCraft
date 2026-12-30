@@ -154,7 +154,7 @@ impl DockApp {
         wanted.push((SurfaceKind::Launcher, 0, launcher));
 
         // Les préférences ne sont créées dans le Dock que si l'hôte ouvre des fenêtres (sinon : processus séparé).
-        let title = dockcraft_core::i18n::strings(self.cfg.dock.language).menu_prefs;
+        let title = dockcraft_core::i18n::strings(&self.cfg.dock.language).menu_prefs;
         let prefs = self.prefs.as_ref().filter(|_| support.windows).map(|_| SurfaceRequest::Preferences(WindowRequest::preferences(title, None)));
         wanted.push((SurfaceKind::Preferences, 0, prefs));
 
@@ -180,8 +180,7 @@ impl DockApp {
 
     fn frame_launcher(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, size: Vec2) {
         let Some(mut launcher) = self.launcher.take() else { return };
-        let lang = self.cfg.dock.language;
-        match launcher.show_overlay(ctx, icons, dark, lang, size) {
+        match launcher.show_overlay(ctx, icons, dark, &self.cfg.dock.language, size) {
             Outcome::Keep => self.launcher = Some(launcher),
             Outcome::Close => self.launcher_closed_at = Some(Instant::now()),
             Outcome::Launch(entry) => match launch::launch_entry(&entry, None, &[]) {

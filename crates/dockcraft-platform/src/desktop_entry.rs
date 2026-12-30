@@ -179,20 +179,21 @@ pub enum MainCategory {
 }
 
 impl MainCategory {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self, lang: &Option<String>) -> &'static str {
+        let s = dockcraft_core::i18n::strings(lang);
         match self {
-            Self::Development => "Développement",
-            Self::Internet => "Internet",
-            Self::Multimedia => "Multimédia",
-            Self::Graphics => "Graphisme",
-            Self::Office => "Bureautique",
-            Self::Education => "Éducation",
-            Self::Games => "Jeux",
-            Self::Science => "Science",
-            Self::System => "Système",
-            Self::Settings => "Paramètres",
-            Self::Utilities => "Utilitaires",
-            Self::Other => "Autres",
+            Self::Development => s.category_development,
+            Self::Internet => s.category_internet,
+            Self::Multimedia => s.category_multimedia,
+            Self::Graphics => s.category_graphics,
+            Self::Office => s.category_office,
+            Self::Education => s.category_education,
+            Self::Games => s.category_games,
+            Self::Science => s.category_science,
+            Self::System => s.category_system,
+            Self::Settings => s.category_settings,
+            Self::Utilities => s.category_utilities,
+            Self::Other => s.category_other,
         }
     }
 
@@ -701,7 +702,7 @@ mod tests {
             ("e.desktop", &mk("Sans catégorie", "", "")),
         ]);
         let groups = idx.apps_by_category();
-        let summary: Vec<(&str, Vec<&str>)> = groups.iter().map(|(c, apps)| (c.label(), apps.iter().map(|a| a.name.as_str()).collect())).collect();
+        let summary: Vec<(&str, Vec<&str>)> = groups.iter().map(|(c, apps)| (c.label(&Some("fr".into())), apps.iter().map(|a| a.name.as_str()).collect())).collect();
         assert_eq!(summary, [("Internet", vec!["Navigateur"]), ("Graphisme", vec!["alpha", "Zèbre"]), ("Autres", vec!["Sans catégorie"])]);
         let _ = fs::remove_dir_all(dir);
     }

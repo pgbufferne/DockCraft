@@ -128,9 +128,8 @@ impl Inner {
         // Les fenêtres de DockCraft lui-même (lanceur, menus, piles) sont ignorées,
         // sauf la fenêtre des préférences (`dockcraft-prefs`) pour qu'on puisse la retrouver.
         if pid == Some(std::process::id()) {
-            let is_prefs = wm_instance.as_deref() == Some("dockcraft-prefs")
-                || wm_class.as_deref() == Some("dockcraft-prefs")
-                || text(&r_name).as_deref().is_some_and(|t| t.contains("Réglages du Dock") || t.contains("Dock Settings"));
+            let is_prefs =
+                wm_instance.as_deref() == Some("dockcraft-prefs") || wm_class.as_deref() == Some("dockcraft-prefs") || text(&r_name).as_deref().is_some_and(dockcraft_core::i18n::is_prefs_title);
             if !is_prefs {
                 return Ok(None);
             }

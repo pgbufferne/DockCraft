@@ -3,7 +3,7 @@
 
 use std::{sync::Arc, time::Instant};
 
-use dockcraft_core::{IconRef, Language, PxRect};
+use dockcraft_core::{IconRef, PxRect};
 use dockcraft_platform::{AppEntry, AppIndex, DesktopBackend};
 use egui::{Color32, CornerRadius, FontId, Key, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
@@ -57,7 +57,7 @@ impl Launcher {
     /// Dessine la fenêtre (à appeler à chaque image tant qu'elle doit rester ouverte).
     // Fonction de dessin appelée à chaque image : ses paramètres sont tous nécessaires et indépendants.
     #[allow(clippy::too_many_arguments)]
-    pub fn show(&mut self, ctx: &egui::Context, backend: &dyn DesktopBackend, icons: &mut IconLoader, dark: bool, monitor: PxRect, ppp: f32, lang: Language) -> Outcome {
+    pub fn show(&mut self, ctx: &egui::Context, backend: &dyn DesktopBackend, icons: &mut IconLoader, dark: bool, monitor: PxRect, ppp: f32, lang: &Option<String>) -> Outcome {
         let s = dockcraft_core::i18n::strings(lang);
         let (mx, my, mw, mh) = (monitor.x as f32 / ppp, monitor.y as f32 / ppp, monitor.w as f32 / ppp, monitor.h as f32 / ppp);
         let builder = egui::ViewportBuilder::default()

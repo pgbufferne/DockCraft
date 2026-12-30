@@ -254,7 +254,7 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
         let exe = process_exe(pid);
         let is_own = pid == std::process::id() || exe.as_deref().zip(own_exe()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b));
         if is_own {
-            let is_prefs = title.contains("Réglages du Dock") || title.contains("Dock Settings");
+            let is_prefs = dockcraft_core::i18n::is_prefs_title(&title);
             if !is_prefs {
                 return None;
             }

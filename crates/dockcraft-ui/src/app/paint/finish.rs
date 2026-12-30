@@ -46,7 +46,7 @@ impl DockApp {
                 self.stack_popup = None;
             } else if let Some(folder) = item.folder.clone() {
                 let (anchor, monitor) = self.popup_anchor(ppp, pos, rect, inner);
-                self.stack_popup = Some(StackPopup::new(folder, item.label.clone(), item.stack_display.unwrap_or_default(), anchor, pos, monitor, self.cfg.dock.language));
+                self.stack_popup = Some(StackPopup::new(folder, item.label.clone(), item.stack_display.unwrap_or_default(), anchor, pos, monitor, self.cfg.dock.language.clone()));
             }
         } else {
             self.click(ctx, &item);

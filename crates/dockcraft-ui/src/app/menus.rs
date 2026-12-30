@@ -6,7 +6,7 @@ use std::{
     time::Instant,
 };
 
-use dockcraft_core::{DockItem, DockPosition, HideMode, ItemKind, Language};
+use dockcraft_core::{DockItem, DockPosition, HideMode, ItemKind};
 use dockcraft_platform::launch;
 use egui::{Rect, Vec2, pos2, vec2};
 
@@ -31,10 +31,10 @@ impl DockApp {
     /// Ouvre le menu contextuel adapté à `target`, ancré au bord extérieur du Dock sous le curseur
     /// (`local` : points, repère de la fenêtre du Dock).
     pub(super) fn open_context_menu(&mut self, ppp: f32, local: egui::Pos2, target: MenuTarget) {
-        let lang = self.cfg.dock.language;
+        let lang = self.cfg.dock.language.clone();
         let items = match &target {
-            MenuTarget::Global => menu_builders::dock_global_menu_items(&self.cfg, lang),
-            MenuTarget::Item(item) => self.item_menu_items(item, lang),
+            MenuTarget::Global => menu_builders::dock_global_menu_items(&self.cfg, &lang),
+            MenuTarget::Item(item) => self.item_menu_items(item, &lang),
         };
         // Le menu s'ancre au bord extérieur du socle (pas sur le curseur) : il ne recouvre jamais le Dock.
         let m = self.metrics;
@@ -53,7 +53,7 @@ impl DockApp {
     }
 
     /// Routage : le type de l'élément survolé décide du menu (cf. `menu_builders`).
-    fn item_menu_items(&self, item: &DockItem, lang: Language) -> Vec<MenuItem> {
+    fn item_menu_items(&self, item: &DockItem, lang: &Option<String>) -> Vec<MenuItem> {
         match item.kind {
             ItemKind::Launcher => menu_builders::launcher_menu_items(self.category_data(), &self.cfg, lang),
             ItemKind::Stack => menu_builders::stack_menu_items(item.key.clone(), item.folder.clone(), item.stack_display.unwrap_or_default(), &self.cfg, lang),
@@ -94,7 +94,10 @@ impl DockApp {
         self.index
             .apps_by_category()
             .into_iter()
-            .map(|(cat, apps)| CategoryData { label: cat.label(), apps: apps.iter().map(|e| AppEntryData { id: e.id.clone(), name: e.name.clone(), icon: e.icon.clone() }).collect() })
+            .map(|(cat, apps)| CategoryData {
+                label: cat.label(&self.cfg.dock.language),
+                apps: apps.iter().map(|e| AppEntryData { id: e.id.clone(), name: e.name.clone(), icon: e.icon.clone() }).collect(),
+            })
             .collect()
     }
 
@@ -175,8 +178,9 @@ impl DockApp {
             MenuCommand::AddStack => {
                 let tx = self.folder_pick_tx.clone();
                 let ctx = ctx.clone();
+                let title = dockcraft_core::i18n::strings(&self.cfg.dock.language).pick_folder_title;
                 std::thread::spawn(move || {
-                    if let Some(folder) = pick_folder_dialog() {
+                    if let Some(folder) = pick_folder_dialog(title) {
                         let _ = tx.send(folder);
                         ctx.request_repaint();
                     }
@@ -220,19 +224,25 @@ impl DockApp {
     }
 }
 
-fn pick_folder_dialog() -> Option<PathBuf> {
+fn pick_folder_dialog(title: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = 'Choisir un dossier à ajouter au Dock'; if ($f.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $f.SelectedPath }";
-        let out = std::process::Command::new("powershell").args(["-NoProfile", "-STA", "-Command", script]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
+        // Le titre vient d'un fichier de langue : on double les apostrophes (droites et typographiques, que PowerShell
+        // traite aussi comme des délimiteurs) pour qu'il reste du texte et ne devienne jamais du code.
+        let title: String = title.chars().flat_map(|c| std::iter::repeat_n(c, if matches!(c, '\'' | '‘' | '’' | '‚' | '‛') { 2 } else { 1 })).collect();
+        let script = format!(
+            "Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = '{title}'; if ($f.ShowDialog() -eq 'OK') {{ [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $f.SelectedPath }}"
+        );
+        let out = std::process::Command::new("powershell").args(["-NoProfile", "-STA", "-Command", &script]).creation_flags(CREATE_NO_WINDOW).output().ok()?;
         let s = String::from_utf8_lossy(&out.stdout).trim().to_owned();
         (!s.is_empty()).then(|| PathBuf::from(s))
     }
     #[cfg(not(windows))]
     {
-        for (bin, args) in [("zenity", vec!["--file-selection", "--directory", "--title=Ajouter un dossier au Dock"]), ("kdialog", vec!["--getexistingdirectory", "."])] {
+        let zenity_title = format!("--title={title}");
+        for (bin, args) in [("zenity", vec!["--file-selection", "--directory", &zenity_title]), ("kdialog", vec!["--getexistingdirectory", ".", "--title", title])] {
             if let Ok(out) = std::process::Command::new(bin).args(&args).output()
                 && out.status.success()
             {

@@ -318,20 +318,21 @@ pub enum MainCategory {
 }
 
 impl MainCategory {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self, lang: &Option<String>) -> &'static str {
+        let s = dockcraft_core::i18n::strings(lang);
         match self {
-            Self::Development => "Développement",
-            Self::Internet => "Internet",
-            Self::Multimedia => "Multimédia",
-            Self::Graphics => "Graphisme",
-            Self::Office => "Bureautique",
-            Self::Education => "Éducation",
-            Self::Games => "Jeux",
-            Self::Science => "Science",
-            Self::System => "Système",
-            Self::Settings => "Paramètres",
-            Self::Utilities => "Utilitaires",
-            Self::Other => "Autres",
+            Self::Development => s.category_development,
+            Self::Internet => s.category_internet,
+            Self::Multimedia => s.category_multimedia,
+            Self::Graphics => s.category_graphics,
+            Self::Office => s.category_office,
+            Self::Education => s.category_education,
+            Self::Games => s.category_games,
+            Self::Science => s.category_science,
+            Self::System => s.category_system,
+            Self::Settings => s.category_settings,
+            Self::Utilities => s.category_utilities,
+            Self::Other => s.category_other,
         }
     }
 }
@@ -546,7 +547,8 @@ impl WindowsCatalog {
         }
         let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
         let mut e = synthesize(&PathBuf::from(root).join("explorer.exe"))?;
-        e.name = "Explorateur de fichiers".to_owned();
+        // Nom fixé à la création de l'entrée : langue du système (le catalogue ignore config.toml).
+        e.name = dockcraft_core::i18n::strings(&None).file_explorer.to_owned();
         self.insert_synthetic(e)
     }
 

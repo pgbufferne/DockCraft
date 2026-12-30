@@ -140,8 +140,7 @@ impl DockApp {
     pub(super) fn show_launcher(&mut self, ctx: &egui::Context) {
         let Some(mut launcher) = self.launcher.take() else { return };
         let dark = self.dark_mode(ctx);
-        let lang = self.cfg.dock.language;
-        match launcher.show(ctx, &*self.backend, &mut self.icons, dark, self.monitor, ctx.pixels_per_point(), lang) {
+        match launcher.show(ctx, &*self.backend, &mut self.icons, dark, self.monitor, ctx.pixels_per_point(), &self.cfg.dock.language) {
             Outcome::Keep => self.launcher = Some(launcher),
             Outcome::Close => {
                 self.launcher_closed_at = Some(Instant::now());
