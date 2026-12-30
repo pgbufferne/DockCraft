@@ -366,7 +366,6 @@ impl DesktopBackend for WaylandBackend {
         Ok(())
     }
 
-
     fn window_geometry(&self, window: NativeWindowId) -> Result<PxRect> {
         let g = self.inner.lock();
         let dock = g.dock.as_ref().filter(|d| d.key() == window).ok_or_else(|| err_no_window(window))?;
@@ -441,7 +440,6 @@ impl DesktopBackend for WaylandBackend {
         self.flush();
         Ok(())
     }
-
 
     fn snapshot(&self) -> Result<DesktopSnapshot> {
         let g = self.inner.lock();

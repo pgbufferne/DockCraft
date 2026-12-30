@@ -86,33 +86,8 @@ pub fn open_popup(spec: PopupSpec, tx: Sender<HostEvent>, wake: WakeFn) -> Resul
     let xdg = inner.xdg_shell.as_ref().ok_or_else(|| err_unsupported("xdg-shell"))?;
     let mut g = inner.lock();
 
-    if spec.parent.is_none() {
-        // Détruire immédiatement toute popup déjà ouverte (ex. infobulle au survol)
-        // avant d'en créer une nouvelle rattachée au dock.
-        let mut old_popups = Vec::new();
-        let mut i = 0;
-        while i < g.secondary.len() {
-            if matches!(g.secondary[i].role, Role::Popup(_)) {
-                let old = g.secondary.remove(i);
-                g.cursors.remove(&old.key);
-                if g.pointer_on == Some(old.key) {
-                    g.pointer_on = None;
-                }
-                if g.kb_focus == Some(old.key) {
-                    g.kb_focus = None;
-                }
-                old_popups.push(old);
-            } else {
-                i += 1;
-            }
-        }
-        for old in old_popups {
-            let _ = old.sink.tx.send(HostEvent::Closed);
-            (old.sink.wake)();
-            old.destroy();
-        }
-    }
-
+    // Aucun popup n'est détruit ici : l'hôte doit d'abord libérer sa surface GPU, puis appeler `close_surface`, en
+    // commençant par le sommet de la pile.
     let topmost = g.secondary.iter().rev().find(|s| matches!(s.role, Role::Popup(_))).map(|s| s.key);
     if spec.parent != topmost {
         return Err(err_protocol("un popup se pose sur le popup le plus récent encore ouvert, ou sur le dock s'il n'y en a pas"));

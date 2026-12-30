@@ -388,6 +388,8 @@ struct Surf {
     role: Role,
     /// Ordre de création : un popup se détruit avant ceux qu'il porte (les plus récents d'abord).
     seq: u64,
+    /// Popup avec `grab` (menu, pile) ; `false` : info-bulle ou aperçu, qui cède la place au popup suivant.
+    grab: bool,
     display: usize,
     surface_ptr: usize,
     rx_host: Receiver<HostEvent>,
@@ -447,6 +449,7 @@ impl Surf {
             viewport,
             role,
             seq,
+            grab: false,
             display: native.0,
             surface_ptr: native.1,
             rx_host,
@@ -751,8 +754,42 @@ impl Host {
         Ok(())
     }
 
+    /// Les popups forment une pile : fermer l'un d'eux impose de fermer d'abord tous ceux posés au-dessus. Ceux que
+    /// l'UI montre encore sont rouverts à la passe suivante.
+    fn close_popups_above_closed(&mut self) {
+        let Some(lowest) = self.surfs.iter().filter(|s| s.role == Role::Popup && s.closed).map(|s| s.seq).min() else { return };
+        let mut cascaded = false;
+        for s in &mut self.surfs {
+            if s.role == Role::Popup && s.seq > lowest && !s.closed {
+                s.closed = true;
+                cascaded = true;
+            }
+        }
+        if cascaded && let Some(i) = self.main_index() {
+            self.surfs[i].request_repaint(Duration::ZERO);
+        }
+    }
+
+    /// Avant d'ouvrir un popup : retire les info-bulles, les aperçus et les popups déjà fermés mais pas encore détruits,
+    /// pour que la pile de l'hôte soit celle du backend.
+    fn clear_stale_popups(&mut self) {
+        for s in &mut self.surfs {
+            if s.role == Role::Popup && !s.grab {
+                s.closed = true;
+            }
+        }
+        self.close_popups_above_closed();
+        let (mut closed, alive): (Vec<_>, Vec<_>) = std::mem::take(&mut self.surfs).into_iter().partition(|s| s.role == Role::Popup && s.closed);
+        self.surfs = alive;
+        closed.sort_by_key(|s| std::cmp::Reverse(s.seq));
+        for s in closed {
+            s.finish();
+        }
+    }
+
     /// Détruit les surfaces fermées (par le compositeur, par l'UI ou sur erreur), les plus récentes d'abord. `true` si c'est le dock.
     fn reap(&mut self) -> bool {
+        self.close_popups_above_closed();
         let (mut closed, alive): (Vec<_>, Vec<_>) = std::mem::take(&mut self.surfs).into_iter().partition(|s| s.closed);
         self.surfs = alive;
         let main_closed = closed.iter().any(|s| s.role == Role::Dock);
@@ -893,6 +930,7 @@ impl Host {
         let kind = classify(b);
         let (handles, role, parent_key) = match kind {
             Kind::Popup { grab } => {
+                self.clear_stale_popups();
                 // Un popup se pose sur le popup le plus récent encore ouvert (cascade des sous-menus), sinon sur le dock.
                 let parent_key = self.surfs.iter().filter(|s| s.role == Role::Popup && !s.closed).max_by_key(|s| s.seq).map(|s| s.key);
                 let (origin, parent_size) = self.parent_geometry(parent_key).ok_or_else(|| gpu("position du parent du popup encore inconnue"))?;
@@ -909,6 +947,7 @@ impl Host {
         self.seq += 1;
         let mut s = Surf::new(handles.native_window_id(), id, role, self.seq, (handles.display.as_ptr() as usize, handles.surface.as_ptr() as usize), rx, size);
         s.parent_key = parent_key;
+        s.grab = matches!(kind, Kind::Popup { grab: true });
         tracing::debug!("viewport {id:?} ({:?}) → {kind:?}, surface {}", b.app_id, s.key);
         self.surfs.push(s);
         Ok(())
@@ -1053,6 +1092,20 @@ impl Host {
 
 type HostRef = Rc<RefCell<Host>>;
 
+/// Libère surfaces et GPU à la sortie de [`run`], panique comprise. Sans cela, le renderer de viewports immédiats, rangé
+/// par egui dans un `thread_local`, garde l'hôte en vie et `wgpu` n'est détruit que par les destructeurs TLS du thread.
+struct Teardown(HostRef);
+
+impl Drop for Teardown {
+    fn drop(&mut self) {
+        // Remplacer le renderer libère l'ancienne closure, donc son `Rc` sur l'hôte.
+        egui::Context::set_immediate_viewport_renderer(|_, _viewport: egui::ImmediateViewport<'_>| {});
+        if let Ok(mut host) = self.0.try_borrow_mut() {
+            host.shutdown();
+        }
+    }
+}
+
 /// Une passe du dock. Aucun emprunt de `host` n'est tenu pendant `run_ui` : l'UI y appelle `show_viewport_immediate`, qui
 /// revient dans [`render_immediate_viewport`] et emprunte `host` à son tour.
 fn run_frame(host: &HostRef) -> Result<(), HostError> {
@@ -1128,6 +1181,7 @@ pub(crate) fn run(rx: Receiver<Msg>, tx_self: Sender<Msg>, first: Init, api: Gpu
         let host = Rc::clone(&host);
         move |ctx, viewport| render_immediate_viewport(&host, ctx, viewport)
     });
+    let _teardown = Teardown(Rc::clone(&host));
     let mut result = Ok(());
 
     'main: loop {
@@ -1180,7 +1234,6 @@ pub(crate) fn run(rx: Receiver<Msg>, tx_self: Sender<Msg>, first: Init, api: Gpu
         }
     }
 
-    host.borrow_mut().shutdown();
     result
 }
 
@@ -1261,6 +1314,63 @@ mod tests {
         let tall = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(126.0, 800.0));
         assert_eq!(popup_side(popup(100.0, 300.0), tall), Side::Right);
         assert_eq!(popup_side(popup(-300.0, 300.0), tall), Side::Left);
+    }
+
+    fn host_with_popups(grabs: &[bool]) -> Host {
+        let (_, rx_host) = mpsc::channel();
+        let first = Init { key: 1, display: 0, surface: 0, rx_host, ui: Box::new(|_, _| {}) };
+        let mut host = Host::new(first, mpsc::channel().0, GpuApi::Auto);
+        for (seq, &grab) in (1..).zip(grabs) {
+            let id = ViewportId::from_hash_of(seq);
+            let mut s = Surf::new(seq + 1, id, Role::Popup, seq, (0, 0), mpsc::channel().1, egui::Vec2::ZERO);
+            s.grab = grab;
+            host.surfs.push(s);
+        }
+        host
+    }
+
+    fn open_seqs(host: &Host) -> Vec<u64> {
+        host.surfs.iter().filter(|s| s.role == Role::Popup && !s.closed).map(|s| s.seq).collect()
+    }
+
+    #[test]
+    fn closing_a_popup_closes_those_stacked_on_it_but_not_those_below() {
+        let mut host = host_with_popups(&[true, true, true]);
+        host.surfs[2].closed = true; // le 2e popup
+        host.close_popups_above_closed();
+        assert_eq!(open_seqs(&host), [1]);
+    }
+
+    #[test]
+    fn a_preview_leaves_before_the_next_popup_opens() {
+        let mut host = host_with_popups(&[false]);
+        host.clear_stale_popups();
+        assert_eq!(host.surfs.len(), 1, "seul le dock reste");
+        let mut host = host_with_popups(&[true, false]);
+        host.clear_stale_popups();
+        assert_eq!(open_seqs(&host), [1], "le menu parent reste ouvert");
+    }
+
+    #[test]
+    fn a_cascaded_close_reaps_without_closing_the_dock() {
+        let mut host = host_with_popups(&[true, true]);
+        host.surfs[1].closed = true;
+        assert!(!host.reap());
+        assert_eq!(host.surfs.len(), 1);
+    }
+
+    #[test]
+    fn a_panic_releases_the_host_before_the_thread_ends() {
+        let host: HostRef = Rc::new(RefCell::new(host_with_popups(&[true])));
+        let renderer = Rc::clone(&host);
+        egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| render_immediate_viewport(&renderer, ctx, viewport));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _teardown = Teardown(Rc::clone(&host));
+            panic!("panique de rendu simulée");
+        }));
+        assert!(result.is_err());
+        assert!(host.borrow().surfs.is_empty());
+        assert_eq!(Rc::strong_count(&host), 1, "egui ne retient plus l'hôte");
     }
 
     #[test]

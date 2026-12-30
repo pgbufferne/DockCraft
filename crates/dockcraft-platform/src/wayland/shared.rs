@@ -329,7 +329,6 @@ pub struct Dock {
     pub keyboard: HostKeyboard,
     /// Bande exacte de la barre au repos (logique, relative à la surface) pour le masquage intelligent.
     pub dodge_rect: Option<Rect>,
-
 }
 
 impl Dock {

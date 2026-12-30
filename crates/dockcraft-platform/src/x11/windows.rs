@@ -2,9 +2,9 @@
 
 use dockcraft_core::{WindowId, WindowInfo};
 use x11rb::{
+    connection::Connection,
     cookie::Cookie,
     errors::ReplyError,
-    connection::Connection,
     protocol::xproto::{AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, EventMask, GetPropertyReply, StackMode, Window},
     rust_connection::RustConnection,
 };

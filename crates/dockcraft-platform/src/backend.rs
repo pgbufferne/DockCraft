@@ -181,7 +181,7 @@ pub trait DesktopBackend: Send + Sync {
 
     /// Moniteurs et taille de l'écran virtuel.
     fn screen_info(&self) -> Result<ScreenInfo>;
-    
+
     /// Zone exacte de la barre au repos (pixels physiques relatifs à la fenêtre du dock) utilisée pour le
     /// masquage intelligent sous Wayland (`dockcraft_dock_v1`). Ignoré sur les plateformes qui exposent `positioning`.
     fn set_dodge_rect(&self, _window: NativeWindowId, _rect: Option<PxRect>) -> Result<()> {

@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use dockcraft_core::{DockItem, HideMode, config::HoverPreviewMode, magnify, magnify::MagnifyParams, model::Slot,DockPosition, PxRect};
+use dockcraft_core::{DockItem, DockPosition, HideMode, PxRect, config::HoverPreviewMode, magnify, magnify::MagnifyParams, model::Slot};
 use egui::{Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, vec2};
 
 use crate::{
@@ -189,7 +189,7 @@ impl DockApp {
 
         // 9. Aperçu au survol (Désactivé = étiquette macOS simple ; Liste / Miniatures = popup interactif).
         let inner = m.margin + eff_shelf;
- 
+
         let preview_mode = self.cfg.dock.hover_window_preview;
         if let (true, Some(hov), Some((text, rect))) = (self.menu.is_none() && self.stack_popup.is_none(), hovered.as_ref(), label) {
             if preview_mode != HoverPreviewMode::Off && !hovered_windows.is_empty() {
@@ -254,9 +254,8 @@ impl DockApp {
         self.schedule_wakes(&ctx, now);
     }
 
-    
     /// Transmet au backend Wayland la bande exacte au repos (identique à `active_overlaps_dock`) pour `dockcraft_dock_v1`.
-     fn sync_wayland_dodge_band(&mut self, ppp: f32, base: &Frame, extent: (f32, f32)) {
+    fn sync_wayland_dodge_band(&mut self, ppp: f32, base: &Frame, extent: (f32, f32)) {
         if self.backend.name() != "wayland" {
             return;
         }
@@ -279,6 +278,4 @@ impl DockApp {
             let _ = self.backend.set_dodge_rect(win, Some(band));
         }
     }
-
-
 }

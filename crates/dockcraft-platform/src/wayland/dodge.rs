@@ -79,10 +79,7 @@ pub fn sync(sh: &mut Shared, inner: &Inner) {
         zone.proxy.set_geometry(rect.x, rect.y, rect.w, rect.h, Mode::IntellihideActive);
         zone.sent = Some(rect);
     }
-
 }
-
-
 
 /// `active_geometry` à publier. La réponse du compositeur fait foi : recouvert → la sortie du dock entière (l'UI
 /// constate alors le chevauchement sans rien connaître du protocole), sinon `None`. Sans réponse : repli `standard`.
