@@ -214,7 +214,9 @@ impl DockApp {
                             p.update_target(items, anchor);
                         }
                         _ => {
-                            self.preview_popup = Some(WindowPreviewPopup::new(hov.key.clone(), text, preview_mode, items, anchor, pos, monitor));
+                            let mut popup = WindowPreviewPopup::new(hov.key.clone(), text, preview_mode, items, anchor, pos, monitor);
+                            popup.hosted = self.is_hosted();
+                            self.preview_popup = Some(popup);
                         }
                     }
                 }

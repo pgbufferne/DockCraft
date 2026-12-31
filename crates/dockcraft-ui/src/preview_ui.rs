@@ -37,6 +37,8 @@ pub enum PreviewOutcome {
 
 pub struct WindowPreviewPopup {
     pub item_key: String,
+    /// Surfaces créées par un hôte externe (layer-shell) plutôt que par le gestionnaire de fenêtres.
+    pub hosted: bool,
     pub app_label: String,
     pub mode: HoverPreviewMode,
     pub windows: Vec<PreviewWindowItem>,
@@ -55,7 +57,7 @@ pub struct WindowPreviewPopup {
 impl WindowPreviewPopup {
     pub fn new(item_key: String, app_label: String, mode: HoverPreviewMode, windows: Vec<PreviewWindowItem>, anchor: Pos2, edge: DockPosition, monitor: Rect) -> Self {
         let now = Instant::now();
-        Self { item_key, app_label, mode, windows, anchor, edge, monitor, hovered_window: None, closing_ids: HashMap::new(), hold_until: now, last_hovered: now, styled: false }
+        Self { item_key, hosted: false, app_label, mode, windows, anchor, edge, monitor, hovered_window: None, closing_ids: HashMap::new(), hold_until: now, last_hovered: now, styled: false }
     }
 
     pub fn update_target(&mut self, windows: Vec<PreviewWindowItem>, anchor: Pos2) {
@@ -134,8 +136,11 @@ impl WindowPreviewPopup {
         let size = self.size();
         let pos = self.origin(size);
 
+        // Hôte Wayland : la surface est placée à son ouverture ; un titre propre à l'icône la fait remplacer quand on passe à
+        // une autre. Ailleurs le titre reste fixe, `setup_popup_window_by_title` s'en sert.
+        let title = if self.hosted { format!("DockCraft preview {}", self.item_key) } else { "DockCraft preview".to_owned() };
         let builder = ViewportBuilder::default()
-            .with_title("DockCraft preview")
+            .with_title(title)
             .with_app_id("dockcraft-preview")
             .with_decorations(false)
             .with_transparent(true)

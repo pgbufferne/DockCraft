@@ -110,6 +110,8 @@ struct Wins {
     prefs: Win,
     /// Position voulue du coin haut-gauche des popups (points, repère de l'écran).
     popup_at: Mutex<egui::Pos2>,
+    /// Ce que montre le popup sans `grab` : titre, taille, couleur (l'aperçu en change d'une icône à l'autre).
+    look: Mutex<(&'static str, egui::Vec2, [u8; 3])>,
     /// Frappes reçues par l'overlay.
     keys: Mutex<Vec<String>>,
 }
@@ -118,7 +120,8 @@ impl Wins {
     fn show_all(&self, ctx: &egui::Context) {
         let at = *self.popup_at.lock().unwrap();
         let popup = |kind| egui::ViewportBuilder::default().with_window_type(kind).with_position(at).with_inner_size([160.0, 100.0]);
-        self.popup.show(ctx, "popup", popup(egui::X11WindowType::Tooltip), GREEN, |_| {});
+        let (title, size, color) = *self.look.lock().unwrap();
+        self.popup.show(ctx, "popup", popup(egui::X11WindowType::Tooltip).with_title(title).with_inner_size(size), color, |_| {});
         self.menu.show(ctx, "menu", popup(egui::X11WindowType::PopupMenu), GREEN, |_| {});
         // Sans décoration ni taille : overlay plein écran.
         self.overlay.show(ctx, "overlay", egui::ViewportBuilder::default().with_decorations(false), BLUE, |ctx| {
@@ -212,6 +215,7 @@ fn secondary_surfaces_lifecycle() {
     let dock_center = (geo.x + pw as i32 / 2, geo.y + ph as i32 / 2);
 
     // ── 1. Popup sans grab : ancré à une « icône » (100,0,48,60), s'ouvre AU-DESSUS d'une barre en bas ─────────
+    *wins.look.lock().unwrap() = ("a", egui::vec2(160.0, 100.0), GREEN);
     *wins.popup_at.lock().unwrap() = egui::pos2(dx + 124.0 - 80.0, dy - 100.0);
     // Sans clic préalable, `grab` doit être refusé (aucun numéro de série valide) : l'UI reçoit la fermeture.
     wins.menu.open(&host);
@@ -225,6 +229,24 @@ fn secondary_surfaces_lifecycle() {
     assert!(near(px(&shot, dock_center.0, dock_center.1), RED), "le dock reste visible sous le popup");
     assert!(near(px(&shot, phys(pl + 2.0), phys(pt + 2.0)), GREEN) && near(px(&shot, phys(pl + 158.0), phys(pt + 98.0)), GREEN), "coins du popup peints (taille exacte)");
     assert!(!near(px(&shot, phys(pl - 4.0), pcy), GREEN) && !near(px(&shot, pcx, phys(pt - 4.0)), GREEN), "pas de vert hors du popup");
+
+    // Mise à jour commandée par le dock seul (le pointeur n'est jamais entré dans le popup).
+    let change = |title, width, color, dx_at: f32| {
+        *wins.look.lock().unwrap() = (title, egui::vec2(width, 100.0), color);
+        wins.popup_at.lock().unwrap().x += dx_at;
+        host.request_repaint();
+    };
+    change("a", 160.0, BLUE, 0.0);
+    shot_where("contenu du popup redessiné", |s| near(px(s, pcx, pcy), BLUE));
+    change("a", 320.0, GREEN, 0.0);
+    shot_where("popup agrandi", |s| near(px(s, phys(pl + 310.0), pcy), GREEN) && near(px(s, phys(pl + 10.0), pcy), GREEN));
+    change("a", 160.0, GREEN, 0.0);
+    shot_where("popup rétréci", |s| near(px(s, pcx, pcy), GREEN) && !near(px(s, phys(pl + 250.0), pcy), GREEN));
+    change("b", 160.0, GREEN, 200.0); // autre contenu, à côté, même taille
+    shot_where("popup déplacé", |s| near(px(s, phys(pl + 280.0), pcy), GREEN) && !near(px(s, pcx, pcy), GREEN));
+    assert_eq!(wins.popup.closes(), 0, "le remplacement de la surface est invisible pour l'UI");
+    change("a", 160.0, GREEN, -200.0);
+    shot_where("popup revenu", |s| near(px(s, pcx, pcy), GREEN));
     wins.popup.close(&host); // l'UI cesse de le montrer
     shot_where("popup disparu", |s| !near(px(s, pcx, pcy), GREEN) && near(px(s, dock_center.0, dock_center.1), RED));
     assert_eq!(wins.popup.closes(), 0, "fermé par l'UI : pas de `close_requested`");

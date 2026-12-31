@@ -396,6 +396,8 @@ struct Surf {
     gpu: Option<SurfGpu>,
     /// Taille logique demandée à l'ouverture, utilisée tant que le compositeur n'en a pas confirmé une.
     requested: egui::Vec2,
+    /// Titre du viewport à l'ouverture : un popup qui en change montre autre chose, ailleurs (cf. `drop_stale_popup`).
+    title: Option<String>,
     size_pts: egui::Vec2, // taille logique confirmée
     scale: f32,
     /// Popups : clé du parent (`None` = le dock) et position relative à lui, annoncée par le compositeur.
@@ -455,6 +457,7 @@ impl Surf {
             rx_host,
             gpu: None,
             requested,
+            title: None,
             size_pts: egui::Vec2::ZERO,
             scale: 1.0,
             parent_key: None,
@@ -852,6 +855,7 @@ impl Host {
     /// Entrée de la passe d'un viewport immédiat ; crée sa surface au besoin. Renvoie aussi s'il faut le dessiner.
     fn prepare_child(&mut self, id: ViewportId, builder: &egui::ViewportBuilder) -> (egui::RawInput, bool) {
         self.shown.insert(id);
+        self.drop_stale_popup(id, builder);
         let time = self.start.elapsed().as_secs_f64();
         let mut idx = self.surfs.iter().position(|s| s.viewport == id && !s.closed);
         let mut close = false;
@@ -883,7 +887,10 @@ impl Host {
         };
         let viewports = self.viewport_infos();
         let s = &mut self.surfs[i];
-        let paint = s.gpu.is_some() && (s.dirty || s.due() || !s.presented);
+        // Le contenu d'un popup est commandé par le dock (l'aperçu suit le survol) : quand le dock se redessine, le popup
+        // aussi, même s'il n'a reçu aucun événement. Au repos, ni l'un ni l'autre.
+        let follows_dock = s.role == Role::Popup && self.root_paint;
+        let paint = s.gpu.is_some() && (s.dirty || s.due() || !s.presented || follows_dock);
         s.dirty = false;
         s.repaint_at = None;
         let raw = egui::RawInput {
@@ -898,6 +905,22 @@ impl Host {
             ..Default::default()
         };
         (raw, paint)
+    }
+
+    /// Une surface Wayland garde la taille et la place de son ouverture. Quand l'UI change la taille ou le titre d'un popup
+    /// sans `grab` (aperçu, info-bulle), on le détruit pour qu'il soit rouvert tel que demandé, sans que l'UI voie de
+    /// fermeture. Un popup à `grab` (menu) est laissé en place : le rouvrir exigerait un nouveau clic.
+    fn drop_stale_popup(&mut self, id: ViewportId, b: &egui::ViewportBuilder) {
+        if classify(b) != (Kind::Popup { grab: false }) {
+            return;
+        }
+        let size = b.inner_size.unwrap_or(egui::vec2(320.0, 240.0));
+        let Some(i) = self.surfs.iter().position(|s| s.viewport == id && !s.closed && (s.requested != size || s.title != b.title)) else { return };
+        // Un popup qui en porte un autre ne peut pas être détruit avant lui.
+        let key = self.surfs[i].key;
+        if !self.surfs.iter().any(|s| s.parent_key == Some(key) && !s.closed) {
+            self.surfs.remove(i).finish();
+        }
     }
 
     /// Géométrie absolue (points) d'un parent de popup : le dock (`None`) ou un autre popup (sa position annoncée par le compositeur).
@@ -947,8 +970,8 @@ impl Host {
         self.seq += 1;
         let mut s = Surf::new(handles.native_window_id(), id, role, self.seq, (handles.display.as_ptr() as usize, handles.surface.as_ptr() as usize), rx, size);
         s.parent_key = parent_key;
+        s.title = b.title.clone();
         s.grab = matches!(kind, Kind::Popup { grab: true });
-        tracing::debug!("viewport {id:?} ({:?}) → {kind:?}, surface {}", b.app_id, s.key);
         self.surfs.push(s);
         Ok(())
     }
