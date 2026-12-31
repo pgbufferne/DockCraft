@@ -83,6 +83,7 @@ impl Tab {
         }
     }
     /// Nom accepté par [`Tab::from_name`] et par `dockcraft --prefs`.
+    #[cfg(test)]
     pub fn name(self) -> &'static str {
         match self {
             Self::Appearance => "appearance",
