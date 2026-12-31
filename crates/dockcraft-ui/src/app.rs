@@ -118,6 +118,8 @@ struct DockApp {
     menu: Option<MenuSession>,
     stack_popup: Option<StackPopup>,
     preview_popup: Option<WindowPreviewPopup>,
+    /// Retarde le changement d'aperçu quand le pointeur traverse une icône voisine.
+    preview_intent: paint::HoverIntent,
     /// Aperçu en direct au survol du popup (fenêtre à restaurer).
     peek: peek::Peek,
     ignore_next_stack_click: bool,

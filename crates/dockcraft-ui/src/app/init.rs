@@ -80,6 +80,7 @@ impl DockApp {
             menu: None,
             stack_popup: None,
             preview_popup: None,
+            preview_intent: Default::default(),
             peek: Default::default(),
             ignore_next_stack_click: false,
             trash_refresh: Arc::new(AtomicBool::new(false)),

@@ -1,13 +1,40 @@
 //! Survol d'une icône : ancrage des fenêtres flottantes et bulle d'étiquette.
 
-use dockcraft_core::DockPosition;
+use std::time::Instant;
+
+use dockcraft_core::{DockItem, DockPosition};
 use egui::{CornerRadius, FontId, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 use crate::render::Palette;
 
-use super::super::DockApp;
+use super::{
+    super::DockApp,
+    intent::{Intent, in_upper_part},
+};
 
 impl DockApp {
+    /// Faut-il garder l'aperçu ouvert malgré le survol d'autre chose (voir [`super::intent`]) ?
+    pub(super) fn hold_preview(&mut self, pointer: Option<egui::Pos2>, hovered: Option<&DockItem>, icon: Option<Rect>, ppp: f32, now: Instant) -> bool {
+        let Some(popup) = &mut self.preview_popup else {
+            self.preview_intent.reset();
+            return false;
+        };
+        if hovered.is_some_and(|h| h.key == popup.item_key) {
+            self.preview_intent.restart(pointer); // le trajet vers l'aperçu part d'ici
+            return false;
+        }
+        // L'aperçu est placé en coordonnées d'écran, le pointeur dans la fenêtre du Dock.
+        let origin = self.win_geom.or(self.wanted_rect).map_or(Vec2::ZERO, |g| vec2(g.x as f32, g.y as f32) / ppp);
+        let preview = popup.screen_rect().translate(-origin);
+        let upper = pointer.zip(icon).is_some_and(|(p, icon)| in_upper_part(p, icon, popup.edge));
+        let other = hovered.filter(|h| !h.windows.is_empty()).map(|h| (h.key.as_str(), upper));
+        let hold = self.preview_intent.step(pointer, other, preview, popup.edge, now) == Intent::Hold;
+        if hold {
+            popup.keep_alive();
+        }
+        hold
+    }
+
     /// Ancre d'une fenêtre flottante (pile, aperçu) par rapport à l'icône `icon`, en coordonnées écran (points), et rectangle du moniteur.
     /// `inner` = marge + épaisseur du socle : distance entre le bord de l'écran et le bord intérieur du Dock.
     pub(super) fn popup_anchor(&self, ppp: f32, pos: DockPosition, icon: Rect, inner: f32) -> (egui::Pos2, Rect) {

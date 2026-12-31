@@ -7,6 +7,7 @@
 mod finish;
 mod hidden;
 mod hover;
+mod intent;
 mod icon;
 mod strip;
 
@@ -25,6 +26,7 @@ use crate::{
 };
 
 use self::{hover::draw_label_bubble, strip::Fit};
+pub(super) use self::intent::HoverIntent;
 use super::{BOUNCE_SECONDS, DockApp, menus::MenuTarget};
 
 impl DockApp {
@@ -191,6 +193,8 @@ impl DockApp {
         let inner = m.margin + eff_shelf;
 
         let preview_mode = self.cfg.dock.hover_window_preview;
+        let hovered_icon = label.as_ref().map(|(_, rect)| *rect);
+        let hold_preview = self.hold_preview(pointer, hovered.as_ref(), hovered_icon, ppp, now);
         if let (true, Some(hov), Some((text, rect))) = (self.menu.is_none() && self.stack_popup.is_none(), hovered.as_ref(), label) {
             if preview_mode != HoverPreviewMode::Off && !hovered_windows.is_empty() {
                 let items: Vec<PreviewWindowItem> = {
@@ -204,6 +208,8 @@ impl DockApp {
                 if !items.is_empty() {
                     let (anchor, monitor) = self.popup_anchor(ppp, pos, rect, inner);
                     match &mut self.preview_popup {
+                        // Le pointeur ne fait que traverser cette icône : l'aperçu en cours reste.
+                        Some(_) if hold_preview => {}
                         Some(p) if p.item_key == hov.key && p.mode == preview_mode => {
                             p.update_target(items, anchor);
                         }

@@ -79,6 +79,17 @@ impl WindowPreviewPopup {
         self.windows.retain(|w| exists(w.id));
     }
 
+    /// Retarde la fermeture : le pointeur est en route vers l'aperçu.
+    pub fn keep_alive(&mut self) {
+        self.last_hovered = Instant::now();
+    }
+
+    /// Emplacement du popup à l'écran.
+    pub fn screen_rect(&self) -> Rect {
+        let size = self.size();
+        Rect::from_min_size(self.origin(size), size)
+    }
+
     fn size(&self) -> Vec2 {
         let count = self.windows.len().min(5) as f32;
         match self.mode {
