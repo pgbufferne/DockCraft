@@ -5,7 +5,7 @@ use std::{
     time::Instant,
 };
 
-use dockcraft_core::{DockItem, DockPosition, HideMode, ItemKind};
+use dockcraft_core::{DockItem, DockPosition, HideMode, ItemKind, config::StackDisplay};
 use dockcraft_platform::{dialog, launch};
 use egui::{Rect, Vec2, pos2, vec2};
 
@@ -130,75 +130,20 @@ impl DockApp {
             MenuCommand::Quit => self.request_quit(ctx),
             // ── bouton « Applications » ──
             MenuCommand::OpenLauncher => self.launcher = Some(Launcher::new(&self.index)),
-            MenuCommand::RefreshApps => {
-                // Re-scan immédiat des répertoires .desktop (XDG, Flatpak, Snap), sans redémarrer.
-                self.index.reload();
-                self.layout_dirty = true;
-                if self.launcher.is_some() {
-                    self.launcher = Some(Launcher::new(&self.index));
-                }
-                tracing::info!("liste des applications rafraîchie ({} entrées)", self.index.entries().len());
-            }
-            MenuCommand::LaunchApp(id) => match self.index.get(&id) {
-                Some(entry) => match launch::launch_entry(&entry, None, &[]) {
-                    Ok(()) => {
-                        self.bounce.insert(entry.id.clone(), (Instant::now(), true));
-                    }
-                    Err(e) => tracing::warn!("lancement de « {} »: {e}", entry.name),
-                },
-                None => tracing::warn!("{id} introuvable"),
-            },
+            MenuCommand::RefreshApps => self.refresh_apps(),
+            MenuCommand::LaunchApp(id) => self.launch_from_menu(id),
             // ── icône d'application ──
             MenuCommand::ActivateWindow(w) => warn("activation de la fenêtre", self.backend.activate_window(w).map_err(|e| e.to_string())),
-            MenuCommand::LaunchAction { app_id, action } => match self.index.get(&app_id) {
-                Some(entry) => match launch::launch_entry(&entry, Some(&action), &[]) {
-                    Ok(()) => {
-                        self.bounce.insert(app_id, (Instant::now(), true));
-                    }
-                    Err(e) => tracing::warn!("action « {action} » de {}: {e}", entry.name),
-                },
-                None => tracing::warn!("{app_id} introuvable"),
-            },
-            MenuCommand::SetPinned { app_id, pinned } => {
-                if !app_id.is_empty() {
-                    {
-                        let mut model = self.model();
-                        if pinned {
-                            model.pin(&app_id);
-                        } else {
-                            model.unpin(&app_id);
-                        }
-                    }
-                    self.persist_pins(ctx);
-                    self.flush_config();
-                }
-            }
+            MenuCommand::LaunchAction { app_id, action } => self.launch_action(app_id, action),
+            MenuCommand::SetPinned { app_id, pinned } => self.set_pinned(ctx, app_id, pinned),
 
-            MenuCommand::AddStack => {
-                let tx = self.folder_pick_tx.clone();
-                let ctx = ctx.clone();
-                let title = dockcraft_core::i18n::strings(&self.cfg.dock.language).pick_folder_title;
-                std::thread::spawn(move || {
-                    if let Some(folder) = dialog::pick_folder(title) {
-                        let _ = tx.send(folder);
-                        ctx.request_repaint();
-                    }
-                });
-            }
+            MenuCommand::AddStack => self.pick_stack_folder(ctx),
 
             MenuCommand::MinimizeWindows(ids) => ids.into_iter().for_each(|w| warn("réduction de la fenêtre", self.backend.minimize_window(w).map_err(|e| e.to_string()))),
             // `_NET_CLOSE_WINDOW` : fermeture « polie » par le WM (l'appli peut demander confirmation).
             MenuCommand::CloseWindows(ids) => ids.into_iter().for_each(|w| warn("fermeture de la fenêtre", self.backend.close_window(w).map_err(|e| e.to_string()))),
             // ── zone 3 ──
-            MenuCommand::SetStackDisplay { key, display } => {
-                self.edit_config(ctx, |c| {
-                    if let Some(s) = c.stacks.iter_mut().find(|s| format!("stack:{}", s.path) == key) {
-                        s.display = display;
-                    }
-                });
-                self.flush_config();
-                self.stack_popup = None;
-            }
+            MenuCommand::SetStackDisplay { key, display } => self.set_stack_display(ctx, key, display),
 
             MenuCommand::CloseWindow(w) => warn("fermeture de la fenêtre", self.backend.close_window(w).map_err(|e| e.to_string())),
             MenuCommand::OpenFolder(path) => warn("ouverture du dossier", launch::open_path(&path).map_err(|e| e.to_string())),
@@ -207,18 +152,93 @@ impl DockApp {
                 self.flush_config();
             }
             MenuCommand::OpenTrash => warn("ouverture de la corbeille", launch::open_trash().map_err(|e| e.to_string())),
-            MenuCommand::EmptyTrash => {
-                // Peut être long (gros fichiers) : hors du thread UI ; l'icône est réévaluée ensuite.
-                let (ctx, flag) = (ctx.clone(), Arc::clone(&self.trash_refresh));
-                std::thread::spawn(move || {
-                    if let Err(e) = dockcraft_platform::trash::empty() {
-                        tracing::warn!("vidage de la corbeille: {e}");
-                    }
-                    flag.store(true, Ordering::Release);
-                    ctx.request_repaint();
-                });
-            }
+            MenuCommand::EmptyTrash => self.empty_trash(ctx),
         }
         self.layout_dirty = true;
+    }
+
+    /// Re-scan immédiat des répertoires .desktop (XDG, Flatpak, Snap), sans redémarrer.
+    fn refresh_apps(&mut self) {
+        self.index.reload();
+        self.layout_dirty = true;
+        if self.launcher.is_some() {
+            self.launcher = Some(Launcher::new(&self.index));
+        }
+        tracing::info!("liste des applications rafraîchie ({} entrées)", self.index.entries().len());
+    }
+
+    fn launch_from_menu(&mut self, id: String) {
+        match self.index.get(&id) {
+            Some(entry) => match launch::launch_entry(&entry, None, &[]) {
+                Ok(()) => {
+                    self.bounce.insert(entry.id.clone(), (Instant::now(), true));
+                }
+                Err(e) => tracing::warn!("lancement de « {} »: {e}", entry.name),
+            },
+            None => tracing::warn!("{id} introuvable"),
+        }
+    }
+
+    fn launch_action(&mut self, app_id: String, action: String) {
+        match self.index.get(&app_id) {
+            Some(entry) => match launch::launch_entry(&entry, Some(&action), &[]) {
+                Ok(()) => {
+                    self.bounce.insert(app_id, (Instant::now(), true));
+                }
+                Err(e) => tracing::warn!("action « {action} » de {}: {e}", entry.name),
+            },
+            None => tracing::warn!("{app_id} introuvable"),
+        }
+    }
+
+    fn set_pinned(&mut self, ctx: &egui::Context, app_id: String, pinned: bool) {
+        if app_id.is_empty() {
+            return;
+        }
+        {
+            let mut model = self.model();
+            if pinned {
+                model.pin(&app_id);
+            } else {
+                model.unpin(&app_id);
+            }
+        }
+        self.persist_pins(ctx);
+        self.flush_config();
+    }
+
+    /// Ouvre le sélecteur de dossier hors du thread UI ; le choix revient par `folder_pick_rx`.
+    fn pick_stack_folder(&self, ctx: &egui::Context) {
+        let tx = self.folder_pick_tx.clone();
+        let ctx = ctx.clone();
+        let title = dockcraft_core::i18n::strings(&self.cfg.dock.language).pick_folder_title;
+        std::thread::spawn(move || {
+            if let Some(folder) = dialog::pick_folder(title) {
+                let _ = tx.send(folder);
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    fn set_stack_display(&mut self, ctx: &egui::Context, key: String, display: StackDisplay) {
+        self.edit_config(ctx, |c| {
+            if let Some(s) = c.stacks.iter_mut().find(|s| format!("stack:{}", s.path) == key) {
+                s.display = display;
+            }
+        });
+        self.flush_config();
+        self.stack_popup = None;
+    }
+
+    fn empty_trash(&self, ctx: &egui::Context) {
+        // Peut être long (gros fichiers) : hors du thread UI ; l'icône est réévaluée ensuite.
+        let (ctx, flag) = (ctx.clone(), Arc::clone(&self.trash_refresh));
+        std::thread::spawn(move || {
+            if let Err(e) = dockcraft_platform::trash::empty() {
+                tracing::warn!("vidage de la corbeille: {e}");
+            }
+            flag.store(true, Ordering::Release);
+            ctx.request_repaint();
+        });
     }
 }
