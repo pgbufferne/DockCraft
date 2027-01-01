@@ -290,6 +290,52 @@ fn read_window(h: HWND, catalog: &WindowsCatalog) -> Option<WindowInfo> {
     }
 }
 
+/// Exécutable d'une fenêtre invisible susceptible de trahir une application en arrière-plan
+/// (ni fenêtre outil, ni DockCraft lui-même).
+fn hidden_window_exe(h: HWND, self_pid: u32, own: Option<&str>) -> Option<String> {
+    if unsafe { IsWindowVisible(h).as_bool() } {
+        return None;
+    }
+    let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
+    if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    if pid == 0 || pid == self_pid {
+        return None;
+    }
+    let exe = process_exe(pid)?;
+    if own.is_some_and(|b| exe.eq_ignore_ascii_case(b)) {
+        return None;
+    }
+    Some(exe)
+}
+
+/// Composants système Windows et sous-processus auxiliaires (chemin en minuscules).
+fn is_system_or_helper(exe_low: &str) -> bool {
+    let stem = Path::new(exe_low).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let is_sys_uwp = exe_low.contains("\\windowsapps\\microsoftwindows.")
+        || exe_low.contains("\\windowsapps\\microsoft.ui.")
+        || exe_low.contains("\\windowsapps\\microsoft.webview")
+        || exe_low.contains("\\windowsapps\\microsoft.sechealthui")
+        || exe_low.contains("\\windowsapps\\microsoft.screensketch");
+    exe_low.starts_with("c:\\windows\\")
+        || is_sys_uwp
+        || exe_low.ends_with("\\explorer.exe")
+        || ["helper", "webview", "crashpad", "updater", "update", "service", "agent", "broker", "unins", "setup", "redist"].iter().any(|kw| stem.contains(kw))
+}
+
+/// La fenêtre au premier plan peut être une fenêtre possédée (boîte de dialogue) : on remonte au propriétaire.
+fn active_window(windows: &[WindowInfo]) -> Option<WindowId> {
+    // SAFETY : appels Win32 sans pointeur de sortie.
+    let (fg, root) = unsafe {
+        let fg = GetForegroundWindow();
+        (fg, GetAncestor(fg, GA_ROOTOWNER))
+    };
+    [id_of(fg), id_of(root)].into_iter().find(|id| windows.iter().any(|w| w.id.0 == *id)).map(WindowId)
+}
+
 impl Inner {
     /// `EnumWindows` parcourt l'ordre Z du haut vers le bas : on le renverse.
     pub(super) fn stacking_order(&self) -> Vec<WindowId> {
@@ -304,11 +350,20 @@ impl Inner {
         let all_hwnds = top_level_windows();
         let mut windows: Vec<WindowInfo> = all_hwnds.iter().filter_map(|&h| read_window(h, &self.index)).collect();
 
-        // Applications tournant en arrière-plan / systray : uniquement les vraies applications
-        // utilisateur (hors composants système Windows et sous-processus helpers).
+        let background_apps = self.background_apps(&all_hwnds, &windows);
+        self.sort_by_first_seen(&mut windows);
+
+        let active = active_window(&windows);
+        let active_geometry = active.and_then(|id| windows.iter().find(|w| w.id == id)).and_then(|w| visible_frame(hwnd(w.id.0)));
+        Ok(DesktopSnapshot { windows, active, active_geometry, background_apps })
+    }
+
+    /// Applications tournant en arrière-plan / systray : uniquement les vraies applications
+    /// utilisateur (hors composants système Windows et sous-processus helpers).
+    fn background_apps(&self, all_hwnds: &[HWND], windows: &[WindowInfo]) -> Vec<String> {
         let visible_apps: std::collections::HashSet<String> = windows.iter().filter_map(|w| w.app_id.clone()).collect();
         let mut visible_exes: std::collections::HashSet<String> = std::collections::HashSet::new();
-        for w in &windows {
+        for w in windows.iter() {
             if let Some(pid) = w.pid
                 && let Some(exe) = process_exe(pid)
             {
@@ -321,41 +376,13 @@ impl Inner {
         let self_pid = std::process::id();
         let own = own_exe();
 
-        for &h in &all_hwnds {
-            if unsafe { IsWindowVisible(h).as_bool() } {
-                continue;
-            }
-            let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) } as u32;
-            if ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0 {
-                continue;
-            }
-            let mut pid = 0u32;
-            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
-            if pid == 0 || pid == self_pid {
-                continue;
-            }
-            let Some(exe) = process_exe(pid) else { continue };
-            if own.is_some_and(|b| exe.eq_ignore_ascii_case(b)) {
-                continue;
-            }
+        for &h in all_hwnds {
+            let Some(exe) = hidden_window_exe(h, self_pid, own) else { continue };
             let exe_low = exe.to_ascii_lowercase();
             if visible_exes.contains(&exe_low) || !seen_bg_exes.insert(exe_low.clone()) {
                 continue;
             }
-            let stem = Path::new(&exe_low).file_stem().and_then(|s| s.to_str()).unwrap_or("");
-            let is_sys_uwp = exe_low.contains("\\windowsapps\\microsoftwindows.")
-                || exe_low.contains("\\windowsapps\\microsoft.ui.")
-                || exe_low.contains("\\windowsapps\\microsoft.webview")
-                || exe_low.contains("\\windowsapps\\microsoft.sechealthui")
-                || exe_low.contains("\\windowsapps\\microsoft.screensketch");
-            if exe_low.starts_with("c:\\windows\\")
-                || is_sys_uwp
-                || exe_low.ends_with("\\explorer.exe")
-                || ["helper", "webview", "crashpad", "updater", "update", "service", "agent", "broker", "unins", "setup", "redist"].iter().any(|kw| stem.contains(kw))
-            {
-                continue;
-            }
-            if !exe_has_icon_cached(&exe) {
+            if is_system_or_helper(&exe_low) || !exe_has_icon_cached(&exe) {
                 continue;
             }
 
@@ -375,28 +402,19 @@ impl Inner {
 
         let mut background_apps: Vec<String> = bg_set.into_iter().collect();
         background_apps.sort();
+        background_apps
+    }
 
-        // Ordre stable : première apparition (et non ordre Z).
-        {
-            let mut seen = lock(&self.seen);
-            seen.retain(|id| windows.iter().any(|w| w.id.0 == *id));
-            for w in &windows {
-                if !seen.contains(&w.id.0) {
-                    seen.push(w.id.0);
-                }
+    /// Ordre stable : première apparition (et non ordre Z).
+    fn sort_by_first_seen(&self, windows: &mut [WindowInfo]) {
+        let mut seen = lock(&self.seen);
+        seen.retain(|id| windows.iter().any(|w| w.id.0 == *id));
+        for w in windows.iter() {
+            if !seen.contains(&w.id.0) {
+                seen.push(w.id.0);
             }
-            windows.sort_by_key(|w| seen.iter().position(|s| *s == w.id.0));
         }
-
-        // La fenêtre au premier plan peut être une fenêtre possédée (boîte de dialogue) : on remonte au propriétaire.
-        // SAFETY : appels Win32 sans pointeur de sortie.
-        let (fg, root) = unsafe {
-            let fg = GetForegroundWindow();
-            (fg, GetAncestor(fg, GA_ROOTOWNER))
-        };
-        let active = [id_of(fg), id_of(root)].into_iter().find(|id| windows.iter().any(|w| w.id.0 == *id)).map(WindowId);
-        let active_geometry = active.and_then(|id| windows.iter().find(|w| w.id == id)).and_then(|w| visible_frame(hwnd(w.id.0)));
-        Ok(DesktopSnapshot { windows, active, active_geometry, background_apps })
+        windows.sort_by_key(|w| seen.iter().position(|s| *s == w.id.0));
     }
 }
 
