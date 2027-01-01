@@ -10,7 +10,11 @@
 | `.deb` | `/usr/bin/dockcraft`, the `.desktop` entry, icons (48, 64, 128, 256 px), `/usr/share/doc/dockcraft/` (`copyright` = GPL v3, `THIRD_PARTY_LICENSES.md`) |
 | `.rpm` | the same files, plus `/usr/share/licenses/dockcraft/LICENSE` |
 | `.msi` | `Program Files\DockCraft\bin\dockcraft.exe` (added to `PATH` as an optional feature), a Start Menu shortcut, `LICENSE.txt` and `THIRD_PARTY_LICENSES.txt` in `Program Files\DockCraft`, and links in *Apps & features* |
-| `.tar.gz` / `.zip` | the executable, `LICENSE`, `THIRD_PARTY_LICENSES.md`, `README.md`, `config.example.toml`, the icon |
+| `.tar.gz` (Linux) | the executable, `LICENSE`, `THIRD_PARTY_LICENSES.md`, `README.md`, `config.example.toml`, the icon, `dockcraft.desktop`, `locales/` |
+| `.zip` (Windows) | `dockcraft.exe`, `LICENSE`, `THIRD_PARTY_LICENSES.md`, `README.md`, `config.example.toml`, the icon, `locales/` |
+
+**EN** — The Linux binary is built with `--features wayland` (X11, GNOME and Wayland backends). English and French are embedded in every binary. The `.deb`, `.rpm` and `.msi` do not install `locales/`: for German or Spanish, copy `de.toml` / `es.toml` into `<config dir>/dockcraft/locales/` (`~/.config` on Linux, `%APPDATA%` on Windows). No package installs the GNOME Shell extension (`Gnome/`).
+**FR** — Le binaire Linux est compilé avec `--features wayland` (backends X11, GNOME et Wayland). L'anglais et le français sont embarqués dans tous les binaires. Les paquets `.deb`, `.rpm` et `.msi` n'installent pas `locales/` : pour l'allemand ou l'espagnol, copiez `de.toml` / `es.toml` dans `<dossier de configuration>/dockcraft/locales/` (`~/.config` sous Linux, `%APPDATA%` sous Windows). Aucun paquet n'installe l'extension GNOME Shell (`Gnome/`).
 
 **Runtime libraries / Bibliothèques d'exécution (Linux).** The executable loads OpenGL/X11 libraries when it starts (`dlopen`), so the package manager does not detect them by itself. They are declared by hand:
 

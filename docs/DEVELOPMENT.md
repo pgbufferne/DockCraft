@@ -56,9 +56,9 @@ xvfb-run -a cargo test --workspace --features wayland
 ```
 Scripts de fumée (smoke tests) et d'empreinte mémoire disponibles dans scripts/ :
 ```
-sh scripts/host-smoke.sh
-sh scripts/wayland-smoke.sh
-sh scripts/footprint.sh
+bash scripts/host-smoke.sh
+bash scripts/wayland-smoke.sh
+bash scripts/footprint.sh
 ```
 
 #### Étape 4 : Licences tierces (si Cargo.lock a été modifié)
