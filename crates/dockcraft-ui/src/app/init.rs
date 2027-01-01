@@ -6,8 +6,8 @@ use std::{
     time::Instant,
 };
 
-use dockcraft_core::{ConfigStore, DockLayout, DockModel, PxRect};
-use dockcraft_platform::{WakeFn, ipc_transport};
+use dockcraft_core::{ConfigEvent, ConfigStore, DockLayout, DockModel, PxRect, ipc::Command};
+use dockcraft_platform::{BackendEvent, WakeFn, ipc_transport};
 use egui::Vec2;
 use serde_json::Value;
 
@@ -18,9 +18,7 @@ use super::{DockApp, RunArgs, ipc::IpcHandler, metrics::Metrics};
 impl DockApp {
     /// `ctx` : contexte egui du pilote (eframe ou hôte layer-shell) ; `quit_tx` : `Some` si le pilote est un hôte externe.
     pub(super) fn new(ctx: egui::Context, args: RunArgs, quit_tx: Option<mpsc::Sender<()>>) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let RunArgs { config_path, config, backend, index, socket_path } = args;
-        let model = Arc::new(Mutex::new(DockModel::new(&config)));
-        let (folder_pick_tx, folder_pick_rx) = mpsc::channel();
+        let model = Arc::new(Mutex::new(DockModel::new(&args.config)));
         let wake: WakeFn = {
             let ctx = ctx.clone();
             Arc::new(move || ctx.request_repaint())
@@ -28,36 +26,24 @@ impl DockApp {
 
         // Événements du bureau (fenêtres ouvertes, fenêtre active, écrans).
         let (btx, backend_rx) = mpsc::channel();
-        backend.start_event_stream(btx, Arc::clone(&wake))?;
+        args.backend.start_event_stream(btx, Arc::clone(&wake))?;
 
-        // Synchronisation bidirectionnelle de config.toml : sauvegarde différée + surveillance du fichier.
-        let (cfg_tx, cfg_rx) = mpsc::channel();
-        let store = match ConfigStore::start(config_path.clone(), config.clone(), cfg_tx, Arc::clone(&wake)) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                tracing::warn!("rechargement à chaud de config.toml désactivé: {e}");
-                None
-            }
-        };
-
-        // Commandes IPC (CLI / agents MCP).
+        let (store, cfg_rx) = start_config_store(&args, &wake);
         let diag = Arc::new(Mutex::new(Value::Null));
-        let (ctx_tx, cmd_rx) = mpsc::channel();
-        if let Some(path) = &socket_path {
-            let handler = Arc::new(IpcHandler { model: Arc::clone(&model), index: Arc::clone(&index), tx: Mutex::new(ctx_tx), ctx: ctx.clone(), diag: Arc::clone(&diag) });
-            // Socket Unix ou named pipe selon la plateforme : même appel (`dockcraft_platform::ipc_transport`).
-            match ipc_transport::serve(path, handler) {
-                Ok(_) => tracing::info!("IPC à l'écoute sur {}", path.display()),
-                // Une autre instance répond déjà : on s'arrête (le message est celui de `serve`).
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(e.into()),
-                // Tout autre échec (dossier d'exécution absent, droits…) prive seulement le Dock de sa CLI / de MCP.
-                Err(e) => tracing::warn!("IPC indisponible sur {} : {e} (le Dock démarre sans)", path.display()),
-            }
-        }
+        let cmd_rx = serve_ipc(&args, &model, &ctx, &diag)?;
 
-        let icons = IconLoader::new(&ctx, Arc::clone(&backend));
+        let links = Links { model, backend_rx, store, cfg_rx, diag, cmd_rx };
+        Ok(Self::assemble(&ctx, args, links, quit_tx))
+    }
+
+    /// État initial, une fois les abonnements et les serveurs en place.
+    fn assemble(ctx: &egui::Context, args: RunArgs, links: Links, quit_tx: Option<mpsc::Sender<()>>) -> Self {
+        let RunArgs { config_path, config, backend, index, socket_path } = args;
+        let Links { model, backend_rx, store, cfg_rx, diag, cmd_rx } = links;
+        let (folder_pick_tx, folder_pick_rx) = mpsc::channel();
+        let icons = IconLoader::new(ctx, Arc::clone(&backend));
         let can_position = backend.capabilities().positioning;
-        Ok(Self {
+        Self {
             metrics: Metrics::new(&config),
             cfg: config,
             cfg_path: config_path,
@@ -115,6 +101,46 @@ impl DockApp {
             quit_tx,
             icon_hints: Vec::new(),
             sent_icon_rects: HashMap::new(),
-        })
+        }
     }
+}
+
+/// Ce que `new` branche sur l'extérieur avant de construire l'état.
+struct Links {
+    model: Arc<Mutex<DockModel>>,
+    backend_rx: mpsc::Receiver<BackendEvent>,
+    store: Option<ConfigStore>,
+    cfg_rx: mpsc::Receiver<ConfigEvent>,
+    diag: Arc<Mutex<Value>>,
+    cmd_rx: mpsc::Receiver<Command>,
+}
+
+/// Synchronisation bidirectionnelle de config.toml : sauvegarde différée + surveillance du fichier.
+fn start_config_store(args: &RunArgs, wake: &WakeFn) -> (Option<ConfigStore>, mpsc::Receiver<ConfigEvent>) {
+    let (cfg_tx, cfg_rx) = mpsc::channel();
+    let store = match ConfigStore::start(args.config_path.clone(), args.config.clone(), cfg_tx, Arc::clone(wake)) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            tracing::warn!("rechargement à chaud de config.toml désactivé: {e}");
+            None
+        }
+    };
+    (store, cfg_rx)
+}
+
+/// Commandes IPC (CLI / agents MCP).
+fn serve_ipc(args: &RunArgs, model: &Arc<Mutex<DockModel>>, ctx: &egui::Context, diag: &Arc<Mutex<Value>>) -> std::io::Result<mpsc::Receiver<Command>> {
+    let (ctx_tx, cmd_rx) = mpsc::channel();
+    if let Some(path) = &args.socket_path {
+        let handler = Arc::new(IpcHandler { model: Arc::clone(model), index: Arc::clone(&args.index), tx: Mutex::new(ctx_tx), ctx: ctx.clone(), diag: Arc::clone(diag) });
+        // Socket Unix ou named pipe selon la plateforme : même appel (`dockcraft_platform::ipc_transport`).
+        match ipc_transport::serve(path, handler) {
+            Ok(_) => tracing::info!("IPC à l'écoute sur {}", path.display()),
+            // Une autre instance répond déjà : on s'arrête (le message est celui de `serve`).
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => return Err(e),
+            // Tout autre échec (dossier d'exécution absent, droits…) prive seulement le Dock de sa CLI / de MCP.
+            Err(e) => tracing::warn!("IPC indisponible sur {} : {e} (le Dock démarre sans)", path.display()),
+        }
+    }
+    Ok(cmd_rx)
 }
