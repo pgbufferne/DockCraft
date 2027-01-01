@@ -4,6 +4,20 @@ on:
   push:
     tags:
       - 'v*'
+  # Vérifie les paquets (dont le .msi) avant fusion ; rien n'est publié hors d'un tag.
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/dockcraft/**'
+      - 'locales/**'
+      - 'config/**'
+      - 'Gnome/**'
+      - 'tools/**'
+      - 'README.md'
+      - 'LICENSE'
+      - 'THIRD_PARTY_LICENSES.md'
   workflow_dispatch:
 
 # Lecture seule par défaut ; seule la publication de la release a besoin d'écrire (voir `publish-release`).
@@ -61,9 +75,42 @@ jobs:
           mkdir -p dist/dockcraft-linux-x86_64
           cp target/release/dockcraft LICENSE THIRD_PARTY_LICENSES.md README.md config/config.example.toml assets/dockcraft.png assets/dockcraft.desktop dist/dockcraft-linux-x86_64/
           cp -r locales dist/dockcraft-linux-x86_64/
+          mkdir -p dist/dockcraft-linux-x86_64/Gnome
+          cp Gnome/extension.js Gnome/metadata.json Gnome/install-gnome-bridge.sh dist/dockcraft-linux-x86_64/Gnome/
           tar -czvf dist/dockcraft-linux-x86_64.tar.gz -C dist dockcraft-linux-x86_64
           cp target/debian/*.deb dist/
           cp target/generate-rpm/*.rpm dist/
+
+      - name: Check package contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          ext=/usr/share/gnome-shell/extensions/dockcraft-bridge@dockcraft.local
+          expected=(
+            /usr/bin/dockcraft
+            /usr/share/doc/dockcraft/README.md
+            /usr/share/doc/dockcraft/config.example.toml
+            /usr/share/doc/dockcraft/THIRD_PARTY_LICENSES.md
+            "$ext/extension.js"
+            "$ext/metadata.json"
+          )
+          for f in locales/*.toml; do expected+=("/usr/share/dockcraft/$f"); done
+
+          dpkg-deb -c dist/*.deb | tee /tmp/deb.long
+          awk '{print $6}' /tmp/deb.long | sed 's#^\.##; s#^\([^/]\)#/\1#' > /tmp/deb.list
+          rpm -qlp dist/*.rpm | tee /tmp/rpm.list
+          tar -tzf dist/dockcraft-linux-x86_64.tar.gz | tee /tmp/tar.list
+
+          fail=0
+          need() { grep -qxF -- "$2" "$1" || { echo "::error::$2 absent ($1)"; fail=1; }; }
+          for f in "${expected[@]}"; do need /tmp/deb.list "$f"; need /tmp/rpm.list "$f"; done
+          need /tmp/deb.list /usr/share/doc/dockcraft/copyright
+          need /tmp/rpm.list /usr/share/licenses/dockcraft/LICENSE
+          for f in LICENSE THIRD_PARTY_LICENSES.md README.md config.example.toml locales/*.toml \
+                   Gnome/extension.js Gnome/metadata.json Gnome/install-gnome-bridge.sh; do
+            need /tmp/tar.list "dockcraft-linux-x86_64/$f"
+          done
+          exit $fail
 
       - uses: actions/upload-artifact@v4
         with:
@@ -93,6 +140,22 @@ jobs:
           Copy-Item -Recurse locales dist/dockcraft-windows-x86_64/
           Compress-Archive -Path dist/dockcraft-windows-x86_64/* -DestinationPath dist/dockcraft-windows-x86_64.zip
           Copy-Item target/wix/*.msi dist/
+
+      - name: Check MSI contents
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $msi = (Get-Item dist/*.msi).FullName
+          $out = Join-Path $env:RUNNER_TEMP "msi"
+          # Extraction administrative : déploie les fichiers sans installer le produit.
+          $p = Start-Process msiexec -ArgumentList "/a `"$msi`" /qn TARGETDIR=`"$out`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "msiexec /a a échoué ($($p.ExitCode))" }
+          $files = Get-ChildItem $out -Recurse -File | ForEach-Object { $_.FullName.Substring($out.Length) }
+          $files
+          $expected = @('bin\dockcraft.exe', 'README.md', 'config.example.toml', 'LICENSE.txt', 'THIRD_PARTY_LICENSES.txt')
+          $expected += Get-ChildItem locales/*.toml | ForEach-Object { "bin\locales\$($_.Name)" }
+          $missing = $expected | Where-Object { $e = $_; -not ($files | Where-Object { $_.EndsWith("\DockCraft\$e") }) }
+          if ($missing) { throw "Absent du .msi : $($missing -join ', ')" }
 
       - uses: actions/upload-artifact@v4
         with:
