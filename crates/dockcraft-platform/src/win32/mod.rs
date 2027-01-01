@@ -345,91 +345,104 @@ impl DesktopBackend for WindowsBackend {
     }
 
     fn window_thumbnail(&self, id: WindowId, max_w: u32, max_h: u32) -> Result<Option<IconImage>> {
-        use windows::Win32::{
-            Foundation::{HWND, RECT},
-            Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HDC, ReleaseDC, SelectObject},
-            UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindowVisible},
-        };
-        #[link(name = "user32")]
-        unsafe extern "system" {
-            fn PrintWindow(hwnd: HWND, hdcblt: HDC, nflags: u32) -> i32;
-        }
         let h = HWND(id.0 as usize as *mut _);
-        unsafe {
-            if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
-                return Ok(None);
-            }
-            let mut r = RECT::default();
-            if GetWindowRect(h, &mut r).is_err() {
-                return Ok(None);
-            }
-            let sw = (r.right - r.left).max(0) as usize;
-            let sh = (r.bottom - r.top).max(0) as usize;
-            if sw == 0 || sh == 0 {
-                return Ok(None);
-            }
-            let hdc_screen = GetDC(None);
-            let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
-            if hdc_mem.is_invalid() {
-                let _ = ReleaseDC(None, hdc_screen);
-                return Ok(None);
-            }
-            let hbmp = CreateCompatibleBitmap(hdc_screen, sw as i32, sh as i32);
+        let Some((sw, sh)) = capturable_size(h) else { return Ok(None) };
+        Ok(capture_bgra(h, sw, sh).map(|bgra| downscale_to_rgba(&bgra, (sw, sh), (max_w, max_h))))
+    }
+}
+
+/// Taille de la fenêtre `h`, ou `None` si elle n'est pas capturable (invisible, réduite ou vide).
+fn capturable_size(h: HWND) -> Option<(usize, usize)> {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindowVisible};
+    // SAFETY : `r` reste valide pendant `GetWindowRect`.
+    unsafe {
+        if !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() {
+            return None;
+        }
+        let mut r = RECT::default();
+        if GetWindowRect(h, &mut r).is_err() {
+            return None;
+        }
+        let sw = (r.right - r.left).max(0) as usize;
+        let sh = (r.bottom - r.top).max(0) as usize;
+        (sw != 0 && sh != 0).then_some((sw, sh))
+    }
+}
+
+/// Copie le contenu de la fenêtre dans un tampon BGRA de haut en bas ; libère tous les objets GDI créés.
+fn capture_bgra(h: HWND, sw: usize, sh: usize) -> Option<Vec<u8>> {
+    use windows::Win32::Graphics::Gdi::{
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, HDC, ReleaseDC, SelectObject,
+    };
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn PrintWindow(hwnd: HWND, hdcblt: HDC, nflags: u32) -> i32;
+    }
+    // SAFETY : les objets GDI sont créés et libérés ici ; `bgra` a la taille que décrit `bmi`.
+    unsafe {
+        let hdc_screen = GetDC(None);
+        let hdc_mem = CreateCompatibleDC(Some(hdc_screen));
+        if hdc_mem.is_invalid() {
             let _ = ReleaseDC(None, hdc_screen);
-            if hbmp.is_invalid() {
-                let _ = DeleteDC(hdc_mem);
-                return Ok(None);
-            }
+            return None;
+        }
+        let hbmp = CreateCompatibleBitmap(hdc_screen, sw as i32, sh as i32);
+        let _ = ReleaseDC(None, hdc_screen);
+        if hbmp.is_invalid() {
+            let _ = DeleteDC(hdc_mem);
+            return None;
+        }
 
-            let old = SelectObject(hdc_mem, hbmp.into());
-            // PW_RENDERFULLCONTENT (2) permet de capturer les fenêtres DirectComposition / Chrome / Electron.
-            let ok = PrintWindow(h, hdc_mem, 2) != 0 || PrintWindow(h, hdc_mem, 0) != 0;
+        let old = SelectObject(hdc_mem, hbmp.into());
+        // PW_RENDERFULLCONTENT (2) permet de capturer les fenêtres DirectComposition / Chrome / Electron.
+        let ok = PrintWindow(h, hdc_mem, 2) != 0 || PrintWindow(h, hdc_mem, 0) != 0;
 
-            if !ok {
-                SelectObject(hdc_mem, old);
-                let _ = DeleteObject(hbmp.into());
-                let _ = DeleteDC(hdc_mem);
-                return Ok(None);
-            }
-            let mut bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: sw as i32,
-                    biHeight: -(sh as i32), // top-down
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bgra = vec![0u8; sw * sh * 4];
-            let lines = GetDIBits(hdc_mem, hbmp, 0, sh as u32, Some(bgra.as_mut_ptr() as *mut _), &mut bmi, DIB_RGB_COLORS);
+        if !ok {
             SelectObject(hdc_mem, old);
             let _ = DeleteObject(hbmp.into());
             let _ = DeleteDC(hdc_mem);
-            if lines == 0 {
-                return Ok(None);
-            }
-            let scale = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32).min(1.0);
-            let dw = ((sw as f32 * scale).round() as usize).max(1);
-            let dh = ((sh as f32 * scale).round() as usize).max(1);
-            let mut rgba = vec![0u8; dw * dh * 4];
-            for y in 0..dh {
-                let sy = (y * sh / dh).min(sh - 1);
-                for x in 0..dw {
-                    let sx = (x * sw / dw).min(sw - 1);
-                    let si = (sy * sw + sx) * 4;
-                    let di = (y * dw + x) * 4;
-                    rgba[di] = bgra[si + 2];
-                    rgba[di + 1] = bgra[si + 1];
-                    rgba[di + 2] = bgra[si];
-                    rgba[di + 3] = 255;
-                }
-            }
-            Ok(Some(IconImage { width: dw as u32, height: dh as u32, rgba_premultiplied: rgba }))
+            return None;
+        }
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: sw as i32,
+                biHeight: -(sh as i32), // top-down
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bgra = vec![0u8; sw * sh * 4];
+        let lines = GetDIBits(hdc_mem, hbmp, 0, sh as u32, Some(bgra.as_mut_ptr() as *mut _), &mut bmi, DIB_RGB_COLORS);
+        SelectObject(hdc_mem, old);
+        let _ = DeleteObject(hbmp.into());
+        let _ = DeleteDC(hdc_mem);
+        (lines != 0).then_some(bgra)
+    }
+}
+
+/// Réduit (au plus proche voisin, sans jamais agrandir) vers `max_w` × `max_h` et convertit en RGBA opaque.
+fn downscale_to_rgba(bgra: &[u8], (sw, sh): (usize, usize), (max_w, max_h): (u32, u32)) -> IconImage {
+    let scale = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32).min(1.0);
+    let dw = ((sw as f32 * scale).round() as usize).max(1);
+    let dh = ((sh as f32 * scale).round() as usize).max(1);
+    let mut rgba = vec![0u8; dw * dh * 4];
+    for y in 0..dh {
+        let sy = (y * sh / dh).min(sh - 1);
+        for x in 0..dw {
+            let sx = (x * sw / dw).min(sw - 1);
+            let si = (sy * sw + sx) * 4;
+            let di = (y * dw + x) * 4;
+            rgba[di] = bgra[si + 2];
+            rgba[di + 1] = bgra[si + 1];
+            rgba[di + 2] = bgra[si];
+            rgba[di + 3] = 255;
         }
     }
+    IconImage { width: dw as u32, height: dh as u32, rgba_premultiplied: rgba }
 }
 
 #[cfg(test)]
