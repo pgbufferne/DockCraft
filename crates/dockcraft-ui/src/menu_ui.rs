@@ -244,63 +244,12 @@ impl MenuSession {
 
     /// À appeler à chaque image tant que le menu doit rester ouvert ; ne plus l'appeler le ferme.
     pub fn show(&mut self, ctx: &egui::Context, icons: &mut IconLoader, dark: bool, outside_click: bool) -> MenuOutcome {
-        let c = colors(dark);
-        let ppp = ctx.pixels_per_point();
-        let n = self.panels.len();
-        let mut hovers: Vec<Option<(usize, Rect)>> = vec![None; n];
-        let mut clicked_submenu: Option<(usize, usize, Rect)> = None;
-        let mut outcome = MenuOutcome::default();
-        let mut focused_any = false;
-        let mut hovered_any = false;
-        for k in 0..n {
-            let panel = &self.panels[k];
-            let items = items_at(&self.root, &panel.path);
-            let open_row = self.panels.get(k + 1).and_then(|p| p.via_row);
-            let builder = ViewportBuilder::default()
-                .with_title(format!("DockCraft menu {k}"))
-                .with_app_id("dockcraft-menu")
-                .with_decorations(false)
-                .with_transparent(true)
-                .with_resizable(false)
-                .with_taskbar(false)
-                .with_always_on_top()
-                .with_window_type(egui::X11WindowType::PopupMenu)
-                .with_inner_size(panel.size)
-                .with_position(panel.pos);
-
-            ctx.show_viewport_immediate(ViewportId::from_hash_of(("dockcraft-menu", &panel.path)), builder, |ui, _class| {
-                let vctx = ui.ctx().clone();
-                focused_any |= vctx.input(|i| i.viewport().focused) == Some(true);
-                hovered_any |= vctx.input(|i| i.pointer.hover_pos().is_some());
-
-                if vctx.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested()) {
-                    outcome.close = true;
-                }
-                let r = draw_panel(ui, items, open_row, &c, icons, ppp);
-                hovers[k] = r.hovered;
-                if let Some((i, rect)) = r.clicked {
-                    match &items[i] {
-                        MenuItem::Command { command, .. } => {
-                            outcome.command = Some(command.clone());
-                            outcome.close = true;
-                        }
-                        MenuItem::Submenu { .. } => clicked_submenu = Some((k, i, rect)),
-                        _ => {}
-                    }
-                }
-            });
-        }
+        let PanelsFrame { hovers, clicked_submenu, mut outcome, focused_any, hovered_any } = self.show_panels(ctx, icons, &colors(dark));
         // Fermeture : Échap, action choisie, clic hors des panneaux, ou perte du focus.
-        let now = Instant::now();
         if outside_click && !hovered_any && self.opened.elapsed() > Duration::from_millis(150) {
             outcome.close = true;
         }
-        if focused_any {
-            self.had_focus = true;
-            self.last_focus = now;
-        } else if self.had_focus && now.duration_since(self.last_focus) > Duration::from_millis(50) && self.opened.elapsed() > Duration::from_millis(300) {
-            outcome.close = true;
-        }
+        outcome.close |= self.track_focus(focused_any);
         if outcome.close {
             return outcome;
         }
@@ -308,46 +257,113 @@ impl MenuSession {
         ctx.request_repaint_after(Duration::from_millis(30));
 
         // Fermeture : Échap, action choisie, ou perte du focus par *tous* les panneaux (après l'avoir eu).
-        let now = Instant::now();
-        if focused_any {
-            self.had_focus = true;
-            self.last_focus = now;
-        } else if self.had_focus && now.duration_since(self.last_focus) > Duration::from_millis(50) && self.opened.elapsed() > Duration::from_millis(300) {
-            outcome.close = true;
-        }
+        outcome.close |= self.track_focus(focused_any);
         if outcome.close {
             return outcome;
         }
 
-        // Survol (ou clic) d'une ligne : ouvre son sous-menu, ou referme ceux qui sont plus profonds.
-        let target = clicked_submenu.or_else(|| hovers.iter().enumerate().find_map(|(k, h)| h.map(|(row, rect)| (k, row, rect))));
-        if let Some((k, row, rect)) = target {
-            let items = items_at(&self.root, &self.panels[k].path);
-            let child = match items.get(row) {
-                Some(MenuItem::Submenu { items: sub, enabled: true, .. }) => Some(sub.as_slice()),
-                _ => None,
-            };
-            let current = self.panels.get(k + 1).and_then(|p| p.via_row);
-            match child {
-                Some(sub) if current != Some(row) => {
-                    let mut path = self.panels[k].path.clone();
-                    path.push(row);
-                    let size = panel_size(sub);
-                    let parent = &self.panels[k];
-                    let pos = flyout_origin(parent.pos, parent.size, rect.min.y, size, self.monitor);
-                    self.panels.truncate(k + 1);
-                    self.panels.push(Panel { path, pos, size, via_row: Some(row) });
-                    ctx.request_repaint();
-                }
-                None if self.panels.len() > k + 1 => {
-                    self.panels.truncate(k + 1);
-                    ctx.request_repaint();
-                }
-                _ => {}
-            }
-        }
+        self.update_submenus(ctx, &hovers, clicked_submenu);
         outcome
     }
+
+    /// Affiche chaque panneau dans sa fenêtre et rassemble ce qui s'y est passé.
+    fn show_panels(&self, ctx: &egui::Context, icons: &mut IconLoader, c: &Colors) -> PanelsFrame {
+        let ppp = ctx.pixels_per_point();
+        let n = self.panels.len();
+        let mut frame = PanelsFrame { hovers: vec![None; n], clicked_submenu: None, outcome: MenuOutcome::default(), focused_any: false, hovered_any: false };
+        for k in 0..n {
+            let panel = &self.panels[k];
+            let items = items_at(&self.root, &panel.path);
+            let open_row = self.panels.get(k + 1).and_then(|p| p.via_row);
+            let builder = panel_viewport(k, panel);
+
+            ctx.show_viewport_immediate(ViewportId::from_hash_of(("dockcraft-menu", &panel.path)), builder, |ui, _class| {
+                let vctx = ui.ctx().clone();
+                frame.focused_any |= vctx.input(|i| i.viewport().focused) == Some(true);
+                frame.hovered_any |= vctx.input(|i| i.pointer.hover_pos().is_some());
+
+                if vctx.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested()) {
+                    frame.outcome.close = true;
+                }
+                let r = draw_panel(ui, items, open_row, c, icons, ppp);
+                frame.hovers[k] = r.hovered;
+                if let Some((i, rect)) = r.clicked {
+                    match &items[i] {
+                        MenuItem::Command { command, .. } => {
+                            frame.outcome.command = Some(command.clone());
+                            frame.outcome.close = true;
+                        }
+                        MenuItem::Submenu { .. } => frame.clicked_submenu = Some((k, i, rect)),
+                        _ => {}
+                    }
+                }
+            });
+        }
+        frame
+    }
+
+    /// Suit le focus des panneaux ; `true` si tous l'ont perdu après l'avoir eu.
+    fn track_focus(&mut self, focused_any: bool) -> bool {
+        let now = Instant::now();
+        if focused_any {
+            self.had_focus = true;
+            self.last_focus = now;
+            return false;
+        }
+        self.had_focus && now.duration_since(self.last_focus) > Duration::from_millis(50) && self.opened.elapsed() > Duration::from_millis(300)
+    }
+
+    /// Survol (ou clic) d'une ligne : ouvre son sous-menu, ou referme ceux qui sont plus profonds.
+    fn update_submenus(&mut self, ctx: &egui::Context, hovers: &[Option<(usize, Rect)>], clicked_submenu: Option<(usize, usize, Rect)>) {
+        let target = clicked_submenu.or_else(|| hovers.iter().enumerate().find_map(|(k, h)| h.map(|(row, rect)| (k, row, rect))));
+        let Some((k, row, rect)) = target else { return };
+        let items = items_at(&self.root, &self.panels[k].path);
+        let child = match items.get(row) {
+            Some(MenuItem::Submenu { items: sub, enabled: true, .. }) => Some(sub.as_slice()),
+            _ => None,
+        };
+        let current = self.panels.get(k + 1).and_then(|p| p.via_row);
+        match child {
+            Some(sub) if current != Some(row) => {
+                let mut path = self.panels[k].path.clone();
+                path.push(row);
+                let size = panel_size(sub);
+                let parent = &self.panels[k];
+                let pos = flyout_origin(parent.pos, parent.size, rect.min.y, size, self.monitor);
+                self.panels.truncate(k + 1);
+                self.panels.push(Panel { path, pos, size, via_row: Some(row) });
+                ctx.request_repaint();
+            }
+            None if self.panels.len() > k + 1 => {
+                self.panels.truncate(k + 1);
+                ctx.request_repaint();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Ce que les panneaux ont signalé pendant une image.
+struct PanelsFrame {
+    hovers: Vec<Option<(usize, Rect)>>,
+    clicked_submenu: Option<(usize, usize, Rect)>,
+    outcome: MenuOutcome,
+    focused_any: bool,
+    hovered_any: bool,
+}
+
+fn panel_viewport(k: usize, panel: &Panel) -> ViewportBuilder {
+    ViewportBuilder::default()
+        .with_title(format!("DockCraft menu {k}"))
+        .with_app_id("dockcraft-menu")
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_resizable(false)
+        .with_taskbar(false)
+        .with_always_on_top()
+        .with_window_type(egui::X11WindowType::PopupMenu)
+        .with_inner_size(panel.size)
+        .with_position(panel.pos)
 }
 
 // ───────────────────────────── dessin d'un panneau ─────────────────────────────
