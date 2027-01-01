@@ -76,6 +76,8 @@ pub struct Shared {
     /// Rectangle du dock déclaré au compositeur (`dockcraft_dock_v1`) et sa réponse.
     pub zone: Option<super::dodge::DockZone>,
     pub alive: bool,
+    /// Retraits successifs de la surface du dock sans `configure` entre-temps : espace les recréations.
+    pub reopen_attempts: u32,
 }
 
 /// Curseur demandé par l'hôte (traduction de `egui::CursorIcon`, `None` d'egui = `Hidden`).
@@ -198,8 +200,11 @@ pub enum HostEvent {
         y: f32,
         paths: Vec<PathBuf>,
     },
-    /// Le compositeur a fermé la surface (ex. écran débranché) : l'hôte doit s'arrêter ou se recréer.
+    /// Le compositeur a fermé la surface (ex. écran débranché). Pour le dock : libérer la surface GPU, puis attendre
+    /// [`HostEvent::Reopen`].
     Closed,
+    /// La surface du dock a été retirée et une sortie est disponible : rappeler `host_handles` pour la recréer.
+    Reopen,
     /// Position d'un popup, relative à son parent (géométrie), annoncée par le compositeur (`xdg_popup.configure`) : sert à
     /// poser un sous-menu sur son parent. Précède le `Configure` correspondant.
     Placed {
@@ -245,6 +250,8 @@ pub struct Fields {
 pub struct Toplevel {
     pub handle: ZwlrForeignToplevelHandleV1,
     pub id: u64,
+    /// Dernier rectangle d'icône transmis (physique, local au dock) : rejoué si la surface du dock est recréée.
+    pub icon_rect: Option<dockcraft_core::PxRect>,
     /// Double buffer du protocole : les événements écrivent ici, `done` copie vers `current`.
     pub pending: Fields,
     pub current: Fields,
@@ -305,6 +312,14 @@ impl Secondary {
 }
 
 pub struct Dock {
+    /// `NativeWindowId` exposé à l'UI : le pointeur de la **première** `wl_surface`, conservé quand elle est recréée.
+    pub id: u64,
+    /// Le compositeur a retiré la surface ; elle reste en vie jusqu'à ce que l'hôte la remplace (`host_handles`).
+    pub lost: bool,
+    /// Surface recréée : les rectangles d'icône sont à renvoyer à la prochaine `configure`.
+    pub replay_icons: bool,
+    /// Région d'entrée demandée (pixels physiques locaux) ; `None` : toute la surface.
+    pub input_region: Option<Vec<dockcraft_core::PxRect>>,
     pub layer: LayerSurface,
     pub surface: WlSurface,
     pub edge: Edge,
@@ -332,7 +347,7 @@ pub struct Dock {
 }
 
 impl Dock {
-    /// Identifiant natif exposé à l'UI : le pointeur `wl_surface`.
+    /// Clé de la surface actuelle (routage des événements) : le pointeur `wl_surface`.
     pub fn key(&self) -> u64 {
         self.surface.id().as_ptr() as usize as u64
     }

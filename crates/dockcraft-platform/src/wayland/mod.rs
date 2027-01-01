@@ -127,7 +127,11 @@ pub fn host_handles(output: Option<&str>) -> Result<WaylandHostHandles> {
     let inner = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade().ok_or_else(|| err_connection("backend Wayland non initialisé (appeler create_backend d'abord)"))?;
     let shell = inner.layer_shell.as_ref().ok_or_else(|| err_unsupported("wlr-layer-shell"))?;
     let mut g = inner.lock();
-    if g.dock.is_none() {
+    let lost = g.dock.as_ref().is_some_and(|d| d.lost);
+    if lost && g.outputs.is_empty() {
+        return Err(err_protocol("aucune sortie wl_output : surface du dock en attente"));
+    }
+    if g.dock.is_none() || lost {
         let out = output.and_then(|n| g.outputs.iter().find(|o| o.name == n)).map(|o| o.wl.clone());
         let surface = inner.compositor.create_surface(&inner.qh);
         // Échelle fractionnaire : `preferred_scale` (en 120ᵉ) + viewport pour décorréler taille logique et buffer.
@@ -142,7 +146,11 @@ pub fn host_handles(output: Option<&str>) -> Result<WaylandHostHandles> {
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         layer.commit();
         let surface = layer.wl_surface().clone();
-        g.dock = Some(Dock {
+        let mut dock = Dock {
+            id: surface.id().as_ptr() as usize as u64,
+            lost: false,
+            replay_icons: false,
+            input_region: None,
             layer,
             surface,
             edge: Edge::Bottom,
@@ -158,7 +166,11 @@ pub fn host_handles(output: Option<&str>) -> Result<WaylandHostHandles> {
             frac_obj,
             keyboard: HostKeyboard::None,
             dodge_rect: None,
-        });
+        };
+        if let Some(old) = g.dock.take() {
+            restore_dock(&mut dock, old);
+        }
+        g.dock = Some(dock);
     }
     let dock = g.dock.as_ref().expect("dock créé ci-dessus");
     let surface = NonNull::new(dock.surface.id().as_ptr() as *mut c_void).ok_or_else(|| err_protocol("wl_surface sans pointeur natif"))?;
@@ -301,8 +313,52 @@ fn set_margin(dock: &Dock) {
     }
 }
 
+/// Reporte sur la nouvelle surface ce que l'UI avait réglé sur l'ancienne, puis détruit celle-ci. L'hôte a déjà libéré
+/// sa surface GPU (il n'appelle `host_handles` qu'en réponse à `Reopen`).
+fn restore_dock(new: &mut Dock, old: Dock) {
+    new.id = old.id;
+    new.replay_icons = true;
+    new.edge = old.edge;
+    new.margin = old.margin;
+    new.requested = old.requested;
+    new.placed = old.placed;
+    new.reserve = old.reserve;
+    new.keyboard = old.keyboard;
+    new.dodge_rect = old.dodge_rect;
+    new.input_region = old.input_region;
+    if let Some(v) = &old.viewport {
+        v.destroy();
+    }
+    if let Some(f) = &old.frac_obj {
+        f.destroy();
+    }
+    drop(old.layer);
+
+    new.layer.set_anchor(anchor_for(new.edge));
+    new.layer.set_keyboard_interactivity(keyboard_interactivity(new.keyboard));
+    new.layer.set_size(new.requested.0 as u32, new.requested.1 as u32);
+    set_margin(new);
+    new.layer.set_exclusive_zone(new.zone());
+    new.layer.commit();
+}
+
+/// Pose sur la `wl_surface` du dock la région d'entrée mémorisée, à son échelle actuelle (sans `commit`).
+fn apply_input_region(dock: &Dock, compositor: &CompositorState) -> Result<()> {
+    match &dock.input_region {
+        None => dock.surface.set_input_region(None), // toute la fenêtre
+        Some(rects) => {
+            let reg = Region::new(compositor).map_err(err_protocol)?;
+            for l in rects.iter().filter_map(|r| layout::input_rect(compat::rect_from_px(*r), dock.scale)) {
+                reg.add(l.x, l.y, l.w, l.h);
+            }
+            dock.surface.set_input_region(Some(reg.wl_region()));
+        }
+    }
+    Ok(())
+}
+
 fn dock_mut(sh: &mut Shared, window: NativeWindowId) -> Result<&mut Dock> {
-    sh.dock.as_mut().filter(|d| d.key() == window).ok_or_else(|| err_no_window(window))
+    sh.dock.as_mut().filter(|d| d.id == window).ok_or_else(|| err_no_window(window))
 }
 
 impl DesktopBackend for WaylandBackend {
@@ -368,7 +424,7 @@ impl DesktopBackend for WaylandBackend {
 
     fn window_geometry(&self, window: NativeWindowId) -> Result<PxRect> {
         let g = self.inner.lock();
-        let dock = g.dock.as_ref().filter(|d| d.key() == window).ok_or_else(|| err_no_window(window))?;
+        let dock = g.dock.as_ref().filter(|d| d.id == window).ok_or_else(|| err_no_window(window))?;
         if dock.configured.is_none() {
             return Err(err_protocol("layer-surface pas encore configurée par le compositeur"));
         }
@@ -381,7 +437,7 @@ impl DesktopBackend for WaylandBackend {
         let mut g = self.inner.lock();
         let sh = &mut *g;
         let (out_logical, scale) = {
-            let dock = sh.dock.as_ref().filter(|d| d.key() == window).ok_or_else(|| err_no_window(window))?;
+            let dock = sh.dock.as_ref().filter(|d| d.id == window).ok_or_else(|| err_no_window(window))?;
             let out = sh.outputs.iter().find(|o| dock.output.as_ref() == Some(&o.wl)).or_else(|| sh.outputs.first()).ok_or_else(|| err_protocol("aucune sortie wl_output"))?;
             (out.logical, dock.scale)
         };
@@ -424,16 +480,8 @@ impl DesktopBackend for WaylandBackend {
     fn set_input_region(&self, window: NativeWindowId, region: Option<&[PxRect]>) -> Result<()> {
         let mut g = self.inner.lock();
         let dock = dock_mut(&mut g, window)?;
-        match region {
-            None => dock.surface.set_input_region(None), // toute la fenêtre
-            Some(rects) => {
-                let reg = Region::new(&self.inner.compositor).map_err(err_protocol)?;
-                for l in rects.iter().filter_map(|r| layout::input_rect(compat::rect_from_px(*r), dock.scale)) {
-                    reg.add(l.x, l.y, l.w, l.h);
-                }
-                dock.surface.set_input_region(Some(reg.wl_region()));
-            }
-        }
+        dock.input_region = region.map(<[PxRect]>::to_vec);
+        apply_input_region(dock, &self.inner.compositor)?;
         dock.surface.commit();
         dodge::sync(&mut g, &self.inner);
         drop(g);
@@ -516,10 +564,12 @@ impl DesktopBackend for WaylandBackend {
     }
 
     fn set_window_icon_geometry(&self, id: WindowId, dock_window: NativeWindowId, rect: PxRect) -> Result<()> {
-        let g = self.inner.lock();
-        let dock = g.dock.as_ref().filter(|d| d.key() == dock_window).ok_or_else(|| err_no_window(dock_window))?;
+        let mut g = self.inner.lock();
+        let sh = &mut *g;
+        let dock = sh.dock.as_ref().filter(|d| d.id == dock_window).ok_or_else(|| err_no_window(dock_window))?;
         let scale = dock.scale;
-        let t = g.toplevel(id.0).ok_or_else(|| err_no_window(id.0))?;
+        let t = sh.toplevels.iter_mut().find(|t| t.id == id.0).ok_or_else(|| err_no_window(id.0))?;
+        t.icon_rect = Some(rect);
         // Coordonnées locales à la surface du dock, en pixels logiques (contrat du protocole).
         let l = layout::to_logical(compat::rect_from_px(rect), scale);
         t.handle.set_rectangle(&dock.surface, l.x, l.y, l.w.max(0), l.h.max(0));

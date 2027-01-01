@@ -27,7 +27,8 @@ use std::{
 use dockcraft_platform::{
     WakeFn,
     wayland::{
-        CursorIcon, HostButton, HostCursor, HostEvent, HostModifiers, PopupSpec, ToplevelSpec, buffer_size, close_surface, dock_rect, open_overlay, open_popup, open_toplevel, set_surface_cursor,
+        CursorIcon, HostButton, HostCursor, HostEvent, HostModifiers, PopupSpec, ToplevelSpec, buffer_size, close_surface, dock_rect, host_handles, open_overlay, open_popup, open_toplevel,
+        set_surface_cursor,
     },
 };
 use egui::{ViewportId, ViewportIdPair};
@@ -38,6 +39,9 @@ use egui_wgpu::{
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 
 use crate::{FrameInfo, GpuApi, HostError, Msg, keys::Xkb};
+
+/// Cadence maximale des passes sans surface (dock en attente d'une sortie) : rien ne les cale sur un écran.
+const DETACHED_FRAME: Duration = Duration::from_millis(100);
 
 fn gpu<E: std::fmt::Display>(e: E) -> HostError {
     HostError::Gpu(e.to_string())
@@ -290,6 +294,8 @@ pub(crate) struct Init {
     pub key: u64,
     pub display: usize,
     pub surface: usize,
+    /// Sortie demandée (`HostOptions::output`), redemandée quand la surface est recréée.
+    pub output: Option<String>,
     pub rx_host: Receiver<HostEvent>,
     pub ui: UiFn,
 }
@@ -415,6 +421,10 @@ struct Surf {
     closed: bool,
     /// Fermée par le compositeur : l'UI doit l'apprendre (`ViewportEvent::Close`) au lieu de la voir rouverte.
     dismissed: bool,
+    /// Dock : surface retirée par le compositeur, en attente d'une nouvelle. L'UI continue de tourner, sans dessin.
+    lost: bool,
+    /// Dock : `Reopen` reçu, recréation à faire une fois les popups détruits.
+    reopen: bool,
     /// Création de la surface et 1re image présentée (mesure du délai d'affichage, journal `debug`).
     born: Instant,
     presented: bool,
@@ -473,9 +483,38 @@ impl Surf {
             last_cursor: None,
             closed: false,
             dismissed: false,
+            lost: false,
+            reopen: false,
             born: Instant::now(),
             presented: false,
         }
+    }
+
+    /// `true` si la surface peut donner lieu à une passe egui.
+    fn live(&self) -> bool {
+        (self.gpu.is_some() || self.lost) && !self.closed
+    }
+
+    /// Le compositeur a retiré la surface du dock : la swapchain part tout de suite, la `wl_surface` sera remplacée.
+    /// La taille est conservée pour que l'UI continue de traiter ses commandes (`--quit`…) en attendant.
+    fn detach(&mut self) {
+        self.gpu = None;
+        self.lost = true;
+        self.presented = false;
+        self.last_cursor = None;
+        self.kb_focused = false;
+        self.hovered.clear();
+        self.events.push(egui::Event::PointerGone);
+    }
+
+    /// Adopte la nouvelle `wl_surface` du dock ; la surface GPU sera créée à sa 1re `configure`.
+    fn attach(&mut self, key: u64, native: (usize, usize)) {
+        self.key = key;
+        (self.display, self.surface_ptr) = native;
+        self.lost = false;
+        self.size_pts = egui::Vec2::ZERO;
+        self.scale = 1.0;
+        self.born = Instant::now();
     }
 
     fn due(&self) -> bool {
@@ -483,6 +522,7 @@ impl Surf {
     }
 
     fn request_repaint(&mut self, delay: Duration) {
+        let delay = if self.lost { delay.max(DETACHED_FRAME) } else { delay };
         let at = Instant::now() + delay;
         self.repaint_at = Some(self.repaint_at.map_or(at, |cur| cur.min(at)));
     }
@@ -559,6 +599,8 @@ impl Surf {
     fn drain(&mut self, rt: &mut Rt) -> Result<(), HostError> {
         while let Ok(ev) = self.rx_host.try_recv() {
             match ev {
+                // Une `configure` restée en file pour une surface déjà retirée est ignorée.
+                HostEvent::Configure { .. } if self.lost => {}
                 HostEvent::Configure { size, scale } => self.configure(rt, size, scale)?,
                 HostEvent::Placed { x, y } => self.placed = Some((x, y)),
                 HostEvent::PointerMoved { x, y } => {
@@ -627,10 +669,17 @@ impl Surf {
                     self.hovered.clear();
                     self.dropped = paths.into_iter().map(|p| Arc::new(NativeFile(p)) as egui::DroppedFileHandle).collect();
                 }
+                HostEvent::Closed if self.role == Role::Dock => {
+                    if rt.repeat.as_ref().is_some_and(|r| r.key == self.key) {
+                        rt.repeat = None;
+                    }
+                    self.detach();
+                }
                 HostEvent::Closed => {
                     self.closed = true;
                     self.dismissed = true;
                 }
+                HostEvent::Reopen => self.reopen = self.lost,
             }
             self.dirty = true;
         }
@@ -661,6 +710,8 @@ struct Host {
     ctx: egui::Context,
     rt: Rt,
     surfs: Vec<Surf>,
+    /// Sortie voulue pour le dock.
+    output: Option<String>,
     /// Callback du dock, rendu à sa place après chaque passe (il est « prêté » à `run_ui`).
     main_ui: Option<UiFn>,
     start: Instant,
@@ -688,6 +739,7 @@ impl Host {
             ctx,
             rt,
             surfs: vec![main],
+            output: first.output,
             main_ui: Some(first.ui),
             start: Instant::now(),
             tx_self,
@@ -705,13 +757,13 @@ impl Host {
 
     /// Prochaine échéance : redessin demandé par une surface prête ou répétition de touche.
     fn next_deadline(&self) -> Option<Instant> {
-        self.surfs.iter().filter(|s| s.gpu.is_some() && !s.closed).filter_map(|s| s.repaint_at).chain(self.rt.repeat.as_ref().map(|r| r.next)).min()
+        self.surfs.iter().filter(|s| s.live()).filter_map(|s| s.repaint_at).chain(self.rt.repeat.as_ref().map(|r| r.next)).min()
     }
 
     /// Une passe du dock est-elle nécessaire ? Les viewports sont pilotés par l'UI du dock : un événement sur un popup
     /// passe donc aussi par elle.
     fn needs_frame(&self) -> bool {
-        self.surfs.iter().any(|s| s.gpu.is_some() && !s.closed && (s.dirty || s.due()))
+        self.surfs.iter().any(|s| s.live() && (s.dirty || s.due()))
     }
 
     fn request_repaint(&mut self, viewport: ViewportId, delay: Duration) {
@@ -729,6 +781,33 @@ impl Host {
         if let Some(s) = self.surfs.iter_mut().find(|s| s.key == key) {
             s.events.extend(self.rt.xkb.key_events(evdev, true, true));
             s.dirty = true;
+        }
+    }
+
+    /// Après le retrait de la surface du dock : ferme les popups qu'elle portait, puis la recrée dès que le backend le
+    /// propose. Les popups doivent être détruits avant leur parent.
+    fn recover_dock(&mut self) {
+        let Some(i) = self.main_index().filter(|&i| self.surfs[i].lost) else { return };
+        let mut popups = false;
+        for s in &mut self.surfs {
+            if s.role == Role::Popup && !s.closed {
+                s.closed = true;
+                self.dismissed.insert(s.viewport);
+                popups = true;
+            }
+        }
+        if popups {
+            self.surfs[i].dirty = true;
+            self.reap();
+        }
+        let Some(i) = self.main_index().filter(|&i| std::mem::take(&mut self.surfs[i].reopen)) else { return };
+        match host_handles(self.output.as_deref()) {
+            Ok(h) => {
+                self.surfs[i].attach(h.native_window_id(), (h.display.as_ptr() as usize, h.surface.as_ptr() as usize));
+                tracing::info!("surface du dock recréée");
+            }
+            // La sortie vient de repartir : le backend reproposera à la prochaine.
+            Err(e) => tracing::info!("surface du dock en attente : {e}"),
         }
     }
 
@@ -824,7 +903,7 @@ impl Host {
         let idx = self.main_index()?;
         let ready = {
             let m = &self.surfs[idx];
-            m.gpu.is_some() && m.size_pts.x >= 1.0 && m.size_pts.y >= 1.0 && self.rt.renderer.is_some()
+            (m.gpu.is_some() || m.lost) && m.size_pts.x >= 1.0 && m.size_pts.y >= 1.0 && self.rt.renderer.is_some()
         };
         if !ready {
             return None;
@@ -834,7 +913,7 @@ impl Host {
         let viewports = self.viewport_infos();
         let time = self.start.elapsed().as_secs_f64();
         let m = &mut self.surfs[idx];
-        self.root_paint = m.dirty || m.due();
+        self.root_paint = !m.lost && (m.dirty || m.due());
         m.dirty = false;
         m.repaint_at = None;
         let raw = egui::RawInput {
@@ -953,6 +1032,9 @@ impl Host {
         let kind = classify(b);
         let (handles, role, parent_key) = match kind {
             Kind::Popup { grab } => {
+                if self.main_index().is_some_and(|i| self.surfs[i].lost) {
+                    return Err(gpu("pas de popup tant que le dock attend une sortie"));
+                }
                 self.clear_stale_popups();
                 // Un popup se pose sur le popup le plus récent encore ouvert (cascade des sous-menus), sinon sur le dock.
                 let parent_key = self.surfs.iter().filter(|s| s.role == Role::Popup && !s.closed).max_by_key(|s| s.seq).map(|s| s.key);
@@ -1241,6 +1323,7 @@ pub(crate) fn run(rx: Receiver<Msg>, tx_self: Sender<Msg>, first: Init, api: Gpu
                 break 'main;
             }
         }
+        host.borrow_mut().recover_dock();
         let needs_frame = host.borrow().needs_frame();
         if needs_frame {
             let started = Instant::now();
@@ -1341,7 +1424,7 @@ mod tests {
 
     fn host_with_popups(grabs: &[bool]) -> Host {
         let (_, rx_host) = mpsc::channel();
-        let first = Init { key: 1, display: 0, surface: 0, rx_host, ui: Box::new(|_, _| {}) };
+        let first = Init { key: 1, display: 0, surface: 0, output: None, rx_host, ui: Box::new(|_, _| {}) };
         let mut host = Host::new(first, mpsc::channel().0, GpuApi::Auto);
         for (seq, &grab) in (1..).zip(grabs) {
             let id = ViewportId::from_hash_of(seq);
@@ -1394,6 +1477,18 @@ mod tests {
         assert!(result.is_err());
         assert!(host.borrow().surfs.is_empty());
         assert_eq!(Rc::strong_count(&host), 1, "egui ne retient plus l'hôte");
+    }
+
+    #[test]
+    fn a_withdrawn_dock_surface_keeps_the_host_alive() {
+        let mut host = host_with_popups(&[true]);
+        let (tx, rx) = mpsc::channel();
+        host.surfs[0].rx_host = rx;
+        tx.send(HostEvent::Closed).unwrap();
+        host.drain_all().unwrap();
+        host.recover_dock();
+        assert!(!host.reap(), "le dock n'est pas détruit : il attend une nouvelle surface");
+        assert!(host.surfs[0].lost && host.surfs.len() == 1, "le popup qu'il portait est fermé");
     }
 
     #[test]

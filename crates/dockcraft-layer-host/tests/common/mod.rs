@@ -38,7 +38,10 @@ impl Dispatch<ZwlrVirtualPointerV1, ()> for VpState {
 }
 impl Vp {
     pub fn new(ext: (u32, u32)) -> Self {
-        let conn = Connection::connect_to_env().expect("connexion pointeur virtuel");
+        Self::on(Connection::connect_to_env().expect("connexion pointeur virtuel"), ext)
+    }
+    /// Pointeur virtuel sur une connexion donnée (compositeur lancé par le test lui-même).
+    pub fn on(conn: Connection, ext: (u32, u32)) -> Self {
         let (globals, mut q) = registry_queue_init::<VpState>(&conn).unwrap();
         let qh = q.handle();
         let mgr = globals.bind::<ZwlrVirtualPointerManagerV1, _, _>(&qh, 1..=2, ()).expect("zwlr_virtual_pointer_manager_v1");
@@ -61,6 +64,14 @@ impl Vp {
         let st = if pressed { wl_pointer::ButtonState::Pressed } else { wl_pointer::ButtonState::Released };
         self.ptr.button(t, 0x110, st);
         self.ptr.frame();
+        self.conn.flush().unwrap();
+    }
+    pub fn right_click(&mut self) {
+        for st in [wl_pointer::ButtonState::Pressed, wl_pointer::ButtonState::Released] {
+            let t = self.tick();
+            self.ptr.button(t, 0x111, st);
+            self.ptr.frame();
+        }
         self.conn.flush().unwrap();
     }
     pub fn scroll_down(&mut self, v: f64) {

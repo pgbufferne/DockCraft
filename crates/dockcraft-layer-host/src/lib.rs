@@ -18,6 +18,9 @@
 //! Chaque surface attend sa 1re `configure` avant de créer sa surface wgpu (attacher un buffer avant est une erreur de
 //! protocole), puis ne redessine que sur événement (pointeur, clavier, `configure`, `request_repaint`) ou à l'échéance
 //! demandée par egui.
+//!
+//! Si le compositeur retire la surface du dock (sortie débranchée), l'hôte la recrée sur une sortie restante ou attend
+//! qu'il en revienne une.
 
 mod keys;
 mod render;
@@ -113,7 +116,7 @@ impl LayerHost {
             }),
         )?;
 
-        let first = Init { key: native_id, display, surface, rx_host, ui: Box::new(ui) };
+        let first = Init { key: native_id, display, surface, output: opts.output, rx_host, ui: Box::new(ui) };
         let tx_self = tx.clone();
         let gpu_api = opts.gpu_api;
         let thread = std::thread::Builder::new()

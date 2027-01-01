@@ -1,12 +1,14 @@
 //! État propriétaire de la file d'événements Wayland (thread `dockcraft-wayland`) : handlers sctk
 //! (sorties, seat, layer-shell, compositeur) et `Dispatch` de `zwlr_foreign_toplevel_management_v1`.
 
+use super::apply_input_region;
+use super::compat;
 use super::dnd;
 use super::dodge;
-use super::layout::Rect;
+use super::layout::{self, Rect};
 use super::shared::{self, Fields, HostButton, HostEvent, HostModifiers, Inner, OutputRec, Role, Secondary, Toplevel};
 use crate::backend::BackendEvent;
-use smithay_client_toolkit::compositor::CompositorHandler;
+use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
 use smithay_client_toolkit::data_device_manager::DataDeviceManagerState;
 use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
 use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
@@ -78,8 +80,13 @@ fn key_of(surface: &wl_surface::WlSurface) -> u64 {
 impl State {
     /// Reconstruit `shared.outputs` depuis sctk (noms, rectangle logique, échelle).
     pub fn refresh_outputs(&mut self) {
+        self.refresh_outputs_except(None);
+    }
+
+    /// `gone` : sortie en cours de destruction, que sctk liste encore pendant `output_destroyed`.
+    fn refresh_outputs_except(&mut self, gone: Option<&wl_output::WlOutput>) {
         let mut recs = Vec::new();
-        for wl in self.outputs.outputs() {
+        for wl in self.outputs.outputs().filter(|o| Some(o) != gone) {
             let Some(info) = self.outputs.info(&wl) else { continue };
             let scale = info.scale_factor.max(1);
             let scale_f = scale as f32;
@@ -87,9 +94,36 @@ impl State {
             let (lw, lh) = info.logical_size.unwrap_or_else(|| info.modes.iter().find(|m| m.current).map(|m| (m.dimensions.0 / scale, m.dimensions.1 / scale)).unwrap_or((0, 0)));
             recs.push(OutputRec { name: info.name.clone().unwrap_or_else(|| format!("output-{}", wl.id().protocol_id())), wl, logical: Rect::new(lx, ly, lw, lh), scale: scale_f });
         }
-        self.inner.lock().outputs = recs;
+        let lost = {
+            let mut sh = self.inner.lock();
+            sh.outputs = recs;
+            sh.dock.as_ref().is_some_and(|d| d.lost)
+        };
         self.screen_dirty = true;
         self.schedule_flush();
+        if lost {
+            self.schedule_reopen();
+        }
+    }
+
+    /// Propose à l'hôte de recréer la surface du dock, après un délai qui laisse arriver le retrait des sorties et
+    /// croît si le compositeur retire aussitôt les surfaces recréées.
+    fn schedule_reopen(&mut self) {
+        let Some(handle) = self.loop_handle.clone() else { return };
+        let delay = COALESCE * (1 << self.inner.lock().reopen_attempts.min(6));
+        let res = handle.insert_source(Timer::from_duration(delay), |_, _, st: &mut State| {
+            let ready = {
+                let sh = st.inner.lock();
+                sh.dock.as_ref().is_some_and(|d| d.lost) && !sh.outputs.is_empty()
+            };
+            if ready {
+                st.emit_host(HostEvent::Reopen);
+            }
+            TimeoutAction::Drop
+        });
+        if res.is_err() {
+            tracing::error!("recréation de la surface du dock impossible à planifier");
+        }
     }
 
     pub fn schedule_flush(&mut self) {
@@ -208,7 +242,12 @@ fn sync_surface(surface: &wl_surface::WlSurface, viewport: &Option<WpViewport>, 
     Some(HostEvent::Configure { size: (w as u32, h as u32), scale })
 }
 
-fn sync_dock(d: &mut shared::Dock) -> Option<HostEvent> {
+fn sync_dock(d: &mut shared::Dock, compositor: &CompositorState) -> Option<HostEvent> {
+    // La zone exclusive et la région d'entrée dépendent de l'échelle, qui peut changer avec la sortie.
+    d.layer.set_exclusive_zone(d.zone());
+    if let Err(e) = apply_input_region(d, compositor) {
+        tracing::warn!("région d'entrée du dock : {e}");
+    }
     sync_surface(&d.surface, &d.viewport, d.fractional, d.scale, d.configured)
 }
 
@@ -222,9 +261,10 @@ impl State {
     fn with_surface_scale(&mut self, surface: &wl_surface::WlSurface, f: impl FnOnce(&mut f32, &mut bool) -> bool) {
         let key = key_of(surface);
         let ev = {
-            let mut sh = self.inner.lock();
+            let inner = self.inner.clone();
+            let mut sh = inner.lock();
             if let Some(d) = sh.dock.as_mut().filter(|d| &d.surface == surface) {
-                f(&mut d.scale, &mut d.fractional).then(|| sync_dock(d)).flatten()
+                f(&mut d.scale, &mut d.fractional).then(|| sync_dock(d, &inner.compositor)).flatten()
             } else if let Some(sec) = sh.secondary.iter_mut().find(|x| &x.surface == surface) {
                 f(&mut sec.scale, &mut sec.fractional).then(|| sync_secondary(sec)).flatten()
             } else {
@@ -280,8 +320,8 @@ impl OutputHandler for State {
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
         self.refresh_outputs();
     }
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
-        self.refresh_outputs();
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.refresh_outputs_except(Some(&output));
     }
 }
 
@@ -344,26 +384,44 @@ impl LayerShellHandler for State {
             self.emit_to(key, HostEvent::Closed);
             return;
         }
-        // Le compositeur retire la surface du dock (ex. écran débranché) : l'UI devra rappeler `setup_dock_window`.
-        let mut sh = self.inner.lock();
-        if sh.dock.as_ref().is_some_and(|d| d.layer.wl_surface() == layer.wl_surface()) {
-            sh.dock = None;
+        // Le compositeur retire la surface du dock (ex. écran débranché). On la garde en vie tant que l'hôte n'a pas
+        // libéré sa surface GPU : il la remplacera en répondant à `Reopen`.
+        {
+            let mut sh = self.inner.lock();
+            let Some(d) = sh.dock.as_mut().filter(|d| d.layer.wl_surface() == layer.wl_surface()) else { return };
+            d.lost = true;
+            d.configured = None;
+            let key = d.key();
+            sh.pointer_on = sh.pointer_on.filter(|k| *k != key);
+            sh.kb_focus = sh.kb_focus.filter(|k| *k != key);
+            sh.reopen_attempts = sh.reopen_attempts.saturating_add(1);
         }
-        drop(sh);
         self.emit_host(HostEvent::Closed);
         self.screen_dirty = true;
         self.schedule_flush();
+        self.schedule_reopen();
     }
 
     fn configure(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface, configure: LayerSurfaceConfigure, _: u32) {
         let (w, h) = configure.new_size;
-        let mut sh = self.inner.lock();
+        let inner = self.inner.clone();
+        let mut guard = inner.lock();
+        let sh = &mut *guard;
         if let Some(d) = sh.dock.as_mut().filter(|d| d.layer.wl_surface() == layer.wl_surface()) {
             // (0, 0) = « choisis toi-même » : on garde la taille demandée.
             let size = if w > 0 && h > 0 { (w as i32, h as i32) } else { d.requested };
             d.configured = Some(size);
-            let ev = sync_dock(d);
-            drop(sh);
+            let ev = sync_dock(d, &inner.compositor);
+            if std::mem::take(&mut d.replay_icons) {
+                for t in &sh.toplevels {
+                    if let Some(rect) = t.icon_rect {
+                        let l = layout::to_logical(compat::rect_from_px(rect), d.scale);
+                        t.handle.set_rectangle(&d.surface, l.x, l.y, l.w.max(0), l.h.max(0));
+                    }
+                }
+            }
+            sh.reopen_attempts = 0;
+            drop(guard);
             if let Some(ev) = ev {
                 self.emit_host(ev);
             }
@@ -373,7 +431,7 @@ impl LayerShellHandler for State {
             let size = if w > 0 && h > 0 { (w as i32, h as i32) } else { sec.requested };
             sec.configured = Some(size);
             let (key, ev) = (sec.key, sync_secondary(sec));
-            drop(sh);
+            drop(guard);
             if let Some(ev) = ev {
                 self.emit_to(key, ev);
             }
@@ -580,7 +638,7 @@ impl Dispatch<ZwlrForeignToplevelManagerV1, Marker> for State {
         match event {
             manager_proto::Event::Toplevel { toplevel } => {
                 let id = toplevel.id().protocol_id() as u64;
-                state.inner.lock().toplevels.push(Toplevel { handle: toplevel, id, pending: Fields::default(), current: Fields::default(), ready: false });
+                state.inner.lock().toplevels.push(Toplevel { handle: toplevel, id, icon_rect: None, pending: Fields::default(), current: Fields::default(), ready: false });
             }
             manager_proto::Event::Finished => {
                 let mut sh = state.inner.lock();
