@@ -264,6 +264,25 @@ mod tests {
     }
 
     #[test]
+    fn german_and_spanish_have_every_key_and_marker() {
+        // `lang_de` / `lang_es` ne sont lues par aucun champ de `Strings` : tolérées.
+        const UNUSED: [&str; 2] = ["lang_de", "lang_es"];
+        let en = parse_locale(EMBEDDED_EN).expect("en.toml valide");
+        for (code, text) in [("de", include_str!("../../../locales/de.toml")), ("es", include_str!("../../../locales/es.toml"))] {
+            let locale = parse_locale(text).unwrap_or_else(|e| panic!("{code}.toml invalide : {e}"));
+            let missing: Vec<_> = KEYS.iter().filter(|k| !locale.strings.contains_key(**k)).collect();
+            assert!(missing.is_empty(), "absentes ou vides dans {code}.toml : {missing:?}");
+            let unknown: Vec<_> = locale.strings.keys().filter(|k| !KEYS.contains(&k.as_str()) && !UNUSED.contains(&k.as_str())).collect();
+            assert!(unknown.is_empty(), "inconnues dans {code}.toml : {unknown:?}");
+            for key in KEYS {
+                for marker in ["{n}", "{value}", "{backend}", "{msg}"] {
+                    assert_eq!(locale.strings[*key].contains(marker), en.strings[*key].contains(marker), "{code}.toml : marqueur {marker} de {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn external_files_are_layered_over_the_embedded_english() {
         let root = std::env::temp_dir().join(format!("dockcraft-i18n-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
