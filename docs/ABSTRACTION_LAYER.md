@@ -9,7 +9,7 @@ Source of truth, in case this document drifts: `crates/dockcraft-platform/src/ba
 
 ## 1. `DesktopBackend` — window-manager integration
 
-Implemented by `X11Backend`, `WindowsBackend`, `WaylandBackend` (foreign-toplevel window list + layer-shell docking, wlroots-like compositors). Created once, at startup:
+Implemented by `X11Backend`, `WindowsBackend`, `WaylandBackend` (foreign-toplevel window list + layer-shell docking, wlroots-like compositors), `GnomeBackend` (window list from the GNOME Shell bridge, docking delegated to X11 / XWayland). Created once, at startup:
 
 ```rust
 let index: Arc<AppIndex> = AppIndex::load();
@@ -18,11 +18,12 @@ let backend: Arc<dyn DesktopBackend> = dockcraft_platform::create_backend(index.
 
 `create_backend(index)` is `create_backend_with(index, BackendChoice::Auto)`. Selection rule (Linux), in order:
 
-1. **Explicit choice**: `--backend x11|wayland`, else `DOCKCRAFT_BACKEND=x11|wayland` (the CLI wins; an unknown value is an error). No silent fallback: a forced `wayland` fails with `Unsupported` when the compositor lacks `zwlr_layer_shell_v1` (a missing `zwlr_foreign_toplevel_management_v1` only removes the window list, with a warning).
+1. **Explicit choice**: `--backend x11|wayland|gnome`, else `DOCKCRAFT_BACKEND=x11|wayland|gnome` (the CLI wins; an unknown value is an error). No silent fallback: a forced `wayland` fails with `Unsupported` when the compositor lacks `zwlr_layer_shell_v1` (a missing `zwlr_foreign_toplevel_management_v1` only removes the window list, with a warning).
 2. **Wayland**, only if `WAYLAND_DISPLAY` is set **and** the compositor advertises both `zwlr_layer_shell_v1` and `zwlr_foreign_toplevel_management_v1` (read from `Capabilities`: `struts` and `window_list`).
-3. **X11** otherwise (XWayland included). Without `DISPLAY` this is an explicit `Connection` error. If a Wayland session is present, the UI also forces winit onto X11 (`EventLoopBuilderExtX11::with_x11`).
+3. **GNOME bridge** otherwise, if `WAYLAND_DISPLAY` is set and `org.dockcraft.Shell1` answers with API version 2.
+4. **X11** otherwise (XWayland included). Without `DISPLAY` this is an explicit `Connection` error. winit is compiled with its X11 platform only, so the `eframe` window is an X11 / XWayland window.
 
-On Windows only `Auto` is accepted (`x11` / `wayland` → `Unsupported`).
+On Windows only `Auto` is accepted (`x11` / `wayland` / `gnome` → `Unsupported`).
 
 ```rust
 pub trait DesktopBackend: Send + Sync {
@@ -31,6 +32,12 @@ pub trait DesktopBackend: Send + Sync {
 
     fn screen_info(&self) -> Result<ScreenInfo>;                  // monitors + virtual screen size, physical px
     fn setup_dock_window(&self, window: NativeWindowId, edge: DockPosition) -> Result<()>;
+    /// Provided method (no-op): removes the native borders and rounded corners of a secondary window (Windows).
+    fn setup_popup_window(&self, window: NativeWindowId) -> Result<()>;
+    /// Provided method (`Ok(false)`): same, looking the window up by title. `true`: found and set up.
+    fn setup_popup_window_by_title(&self, title: &str) -> Result<bool>;
+    /// Provided method (no-op): the resting bar, in physical pixels local to the dock surface, for intelligent hiding (Wayland, `dockcraft_dock_v1`).
+    fn set_dodge_rect(&self, window: NativeWindowId, rect: Option<PxRect>) -> Result<()>;
     fn window_geometry(&self, window: NativeWindowId) -> Result<PxRect>;   // what the WM really applied (only meaningful if `positioning`)
     fn place_window(&self, window: NativeWindowId, rect: PxRect) -> Result<()>;
     fn reserve_space(&self, window: NativeWindowId, strut: Option<StrutReservation>) -> Result<()>; // None = release
@@ -44,17 +51,18 @@ pub trait DesktopBackend: Send + Sync {
     fn close_window(&self, id: WindowId) -> Result<()>;           // polite close (X11: _NET_CLOSE_WINDOW)
 
     /// Visible normal windows, bottom to top, without the dock. Provided method: empty when the platform does not expose stacking.
+    /// Treat the result as opaque: under `dockcraft-wm` it is a sentinel (see "Stacking order" below).
     fn stacking_order(&self) -> Result<Vec<WindowId>>;
     /// Puts the still-existing windows back in that order (bottom to top) without moving focus. Provided method: no-op.
     fn restore_stacking(&self, order: &[WindowId]) -> Result<()>;
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>>;
 
-    /// Hint: absolute physical-pixel rectangle of the dock icon that stands for window `id`, as drawn on the `dock_window` surface.
+    /// Hint: rectangle, in physical pixels local to the `dock_window` surface, of the dock icon that stands for window `id`.
     /// The compositor uses it as the target of the minimise animation (Wayland: `zwlr_foreign_toplevel_handle_v1.set_rectangle`).
     /// Provided method: defaults to `Ok(())` — a mere hint must never make a backend that ignores it fail.
     fn set_window_icon_geometry(&self, id: WindowId, dock_window: NativeWindowId, rect: PxRect) -> Result<()>;
 
-    /// Snapshot of a window's content, scaled to fit `max_w` x `max_h` (X11: `GetImage` on the client window / Windows: `PrintWindow`).
+    /// Snapshot of a window's content, scaled to fit `max_w` x `max_h` (X11: `GetImage` on the client window / Windows: `PrintWindow` / Wayland: `ext-image-copy-capture-v1`).
     /// Provided method: defaults to `Ok(None)` for backends without thumbnails. Also `None` when the window is gone or not capturable (minimized, hidden).
     fn window_thumbnail(&self, id: WindowId, max_w: u32, max_h: u32) -> Result<Option<IconImage>>;
 
@@ -68,14 +76,14 @@ pub trait DesktopBackend: Send + Sync {
 
 | Type | Notes |
 |------|-------|
-| `NativeWindowId = u64` | The **dock's own** window: XID (X11) or `HWND as usize` (Windows). The UI gets it from `raw-window-handle` (`Xcb` / `Xlib` / `Win32`). |
+| `NativeWindowId = u64` | The **dock's own** window: XID (X11, and GNOME through XWayland), `HWND as usize` (Windows) or the layer-shell surface id (Wayland). The UI gets it from `raw-window-handle` (`Xcb` / `Xlib` / `Win32`) or from `LayerHost::native_window_id()`. |
 | `WakeFn = Arc<dyn Fn() + Send + Sync>` | Called by the event thread after pushing an event, to request a repaint. |
 | `ScreenInfo { size, monitors }` | `monitors: Vec<MonitorInfo { name, rect: PxRect, primary }>`; `.primary()`. |
 | `StrutReservation` | Build with `StrutReservation::for_edge(edge, thickness, monitor, screen)` — values are measured from the **virtual-screen** edge, not the monitor's. |
 | `DesktopSnapshot` | `{ windows: Vec<WindowInfo>, active: Option<WindowId>, active_geometry: Option<PxRect>, background_apps: Vec<String> }`. `active_geometry` feeds the `IntelligentDodge` hide mode; `background_apps` lists **application ids** (the same strings as `WindowInfo.app_id`, see §2) of applications that are running without any visible window (systray / tray-only apps such as Discord, Steam, Spotify, Teams, Claude…). The UI uses it to keep their icons in the "running" zone with a subdued dot. |
 | `BackendEvent` | `Snapshot(DesktopSnapshot)` · `ActiveGeometry(Option<PxRect>)` (light path: the active window moved/resized) · `ScreenChanged`. |
-| `Capabilities` | `{ struts, input_region, window_list, minimize, positioning }` — lets the UI degrade gracefully. `positioning`: the dock chooses its window position and can read back where it landed (`place_window` + `window_geometry`): `true` on X11 and Windows, `false` on Wayland. On Wayland, `struts` means `zwlr_layer_shell_v1` (exclusive zone), `input_region` is always `true`, and `window_list` / `minimize` need `zwlr_foreign_toplevel_management_v1`. |
-| `BackendChoice` | `Auto` (default) · `X11` · `Wayland`; `FromStr` accepts `auto`/`x11`/`wayland`. Pass it to `create_backend_with`. |
+| `Capabilities` | `{ struts, input_region, window_list, minimize, positioning }` — lets the UI degrade gracefully. `positioning`: the dock chooses its window position and can read back where it landed (`place_window` + `window_geometry`): `true` on X11 and Windows, `false` on GNOME. On Wayland it is `true` when `struts` holds and the overlap with the active window can be known (`dockcraft_dock_v1`, or failing that the foreign-toplevel manager: maximized / fullscreen). On Wayland, `struts` means `zwlr_layer_shell_v1` (exclusive zone), `input_region` is always `true`, and `window_list` / `minimize` need `zwlr_foreign_toplevel_management_v1`. On GNOME: `struts = false`, `input_region` follows the XWayland backend, `window_list` / `minimize` are `true`. |
+| `BackendChoice` | `Auto` (default) · `X11` · `Wayland` · `Gnome`; `FromStr` accepts `auto`/`x11`/`wayland`/`gnome`. Pass it to `create_backend_with`. |
 | `IconImage` | RGBA 8-bit, **premultiplied alpha**. |
 | `BackendError` | `Connection` · `Protocol` · `Unsupported { backend, feature }` · `NoSuchWindow` · `Io`. |
 
@@ -84,17 +92,17 @@ pub trait DesktopBackend: Send + Sync {
 
 ### Backend contract (what the UI relies on)
 
-- All coordinates are **physical pixels**, absolute (virtual screen). The UI converts from egui points.
+- Coordinates are **physical pixels**, absolute (virtual screen), except `set_input_region`, `set_dodge_rect` and `set_window_icon_geometry`, which are local to the dock surface. The UI converts from egui points.
 - `snapshot()` / events list only "normal" top-level windows, in mapping order, and **must exclude the dock's own windows**
   (menus, launcher, preferences) — X11 does it by `_NET_WM_PID == our pid`.
 - `background_apps` only contains application ids the backend can positively identify as tray-only / background apps: a live process, no visible window, and a catalog entry it can relaunch (on Windows: an application with a Start Menu shortcut, plus Teams). It never invents ids.
 - Windows backend: a window is only reported if the dock can draw an icon for it. Windows whose id comes from a Start Menu shortcut are always kept; the others need a UWP / packaged-app identity, an icon embedded in the executable, or an icon set on the window itself (`toplevel::has_own_icon`). This keeps console tools and helpers without an icon out of the dock.
 - `start_event_stream` coalesces bursts (≈25 ms) and sends a `Snapshot` only if it differs from the previous one.
-- When `capabilities().positioning` is `false` (Wayland layer-surface) the compositor places the surface from anchor and margin: the UI still calls `place_window` and `reserve_space` once, but skips the measure/re-ask loop and takes the requested rectangle as the actual one.
+- When `capabilities().positioning` is `false` (GNOME, or a Wayland compositor that cannot report overlap) the UI still calls `place_window` and `reserve_space`, but skips the measure/re-ask loop and takes the requested rectangle as the actual one. It also replaces `IntelligentDodge` with auto-hide and live thumbnails with the window list.
 - `place_window` is a *request*: the WM may move or resize the window. The UI therefore measures `window_geometry` for a few
   seconds after each placement, re-asks if needed, and centres the strip on the monitor from the **measured** position.
-- `set_window_icon_geometry` is called by the Wayland host path once the icon layout has settled (no magnification or hide animation in flight); rectangles are physical pixels, absolute (virtual screen). It returns `NoSuchWindow` while the backend does not know the window yet; the UI simply retries.
-- `any_pointer_button_down` must be **non-blocking** and side-effect free; the UI calls it at frame rate while a magnification animation is in flight. On Wayland (stub) it returns `false`.
+- `set_window_icon_geometry` takes a rectangle in physical pixels **local to the dock surface**. It is called by the Wayland host path once the icon layout has settled, and returns `NoSuchWindow` while the backend does not know the window yet; the UI simply retries. **Known gap:** `sync_icon_geometry` (`dockcraft-ui/src/app/hosted.rs`) currently adds the window origin and therefore passes absolute coordinates.
+- `any_pointer_button_down` must be **non-blocking** and side-effect free; the UI calls it at frame rate while a magnification animation is in flight. On Wayland and GNOME (provided method) it returns `false`.
 - `window_thumbnail` is best-effort: it returns `Ok(None)` rather than an error when the window disappeared between the snapshot and the call. The UI caches the last good thumbnail and shows a placeholder if the call fails twice in a row.
 - Methods are cheap and may be called from any thread (`Send + Sync`); the UI calls them from its main thread and from the icon/thumbnail worker (`window_icon`, `window_thumbnail`).
 
@@ -111,9 +119,13 @@ The UI records `stacking_order()` before the first preview activation and calls 
 
 ### Linux / GNOME (Mutter)
 
-GNOME implements neither `zwlr_layer_shell_v1` nor `zwlr_foreign_toplevel_management_v1`, so on a GNOME session `BackendChoice::Auto` falls back to X11 / XWayland (see the selection rule above) and `WaylandBackend` cannot list windows there.
+GNOME implements neither `zwlr_layer_shell_v1` nor `zwlr_foreign_toplevel_management_v1`. `GnomeBackend` (feature `gnome`, on by default) talks to the GNOME Shell extension `dockcraft-bridge@dockcraft.local`, whose sources are in [`Gnome/`](../Gnome/), over the session bus (`org.dockcraft.Shell1`, API version 2). The mapping is described in [`GNOME-BRIDGE.md`](GNOME-BRIDGE.md).
 
-The GNOME Shell extension `dockcraft-bridge@dockcraft.local` exists in `extensions/gnome-shell/`: it republishes the window list and the window actions (activate, minimize, close) on the session bus (`org.dockcraft.Shell1`). **No Rust client exists yet** in `dockcraft-platform`; the client is specified in [`GNOME-BRIDGE.md`](GNOME-BRIDGE.md), which maps the bridge exactly onto `DesktopBackend`, `DesktopSnapshot`, `BackendEvent` and `dockcraft_core::WindowInfo`. The bridge gives window information and actions only (no docking, struts, icons or thumbnails): a future GNOME backend would report `window_list` / `minimize` accordingly and keep the other capabilities honest.
+- The bridge provides the window list, the active window geometry and the actions `activate` / `minimize` / `close`. Icons are resolved from the application catalog.
+- `screen_info`, `setup_dock_window`, `window_geometry`, `place_window` and `set_input_region` are delegated to an X11 backend (XWayland). Without it they return `Unsupported`.
+- `reserve_space(None)` succeeds; `reserve_space(Some(..))` returns `Unsupported`.
+- No thumbnails, stacking order or pointer probe (provided methods).
+- When the bridge disappears (screen lock), `snapshot()` keeps the last known state.
 
 ---
 
@@ -216,9 +228,9 @@ Implementation notes:
 - **Other targets** (neither Linux nor Windows): all functions are present; `enable` / `disable` return `io::ErrorKind::Unsupported` and `is_enabled` returns `false`, so the Preferences toggle is disabled with a tooltip.
 - Calls are idempotent and safe to run from the UI thread (they touch the filesystem/registry once per call).
 
-**Windows-only stubs** (so shared UI code compiles without `#[cfg]`): `desktop_entry::split_exec` (returns `[]` — call `split_command` instead),
-`trash::is_empty() -> bool` (`true`), `trash::empty() -> Result<(), String>` (no-op).
-On Linux `trash::empty()` returns `io::Result<()>`: callers must only rely on `Display` of the error.
+**`trash` module**: `trash::is_empty() -> bool` and `trash::empty()`. Linux works on the Freedesktop trash and returns `io::Result<()>`; Windows works on the Recycle Bin of all drives (`SHQueryRecycleBinW` / `SHEmptyRecycleBinW`, blocking, no confirmation) and returns `Result<(), String>`. Callers must only rely on `Display` of the error.
+
+**Windows-only stub** (so shared UI code compiles without `#[cfg]`): `desktop_entry::split_exec` (returns `[]` — call `split_command` instead).
 
 ---
 
@@ -264,10 +276,10 @@ std::process::Command::new("xdg-open")                      // bypasses launch::
 
 ## 6. Adding a platform — checklist
 
-1. Implement `DesktopBackend` (whole trait, including `window_geometry`, `place_window`, `reserve_space`, `set_input_region`, `snapshot`, `window_icon`, `window_thumbnail`, `any_pointer_button_down`) in `src/<platform>/mod.rs`; report honest `capabilities()` (including `positioning`).
+1. Implement `DesktopBackend` (every required method of §1, and the provided ones the platform supports) in `src/<platform>/mod.rs`; report honest `capabilities()` (including `positioning`).
 2. Implement `AppCatalog` and the inherent methods of §2 on your catalog; define a `MainCategory` with `label()`.
 3. Add `pub mod <platform>;` in `lib.rs` under `#[cfg(..)]`; extend `create_backend`.
-4. Re-export the catalog as `AppIndex` and the entry as `AppEntry`; provide `launch`, `icons`, `split_command`, `trash`, `autostart` with the signatures of §4 (stubs are fine — `Unsupported` is the expected error kind for `autostart` on Wayland).
+4. Re-export the catalog as `AppIndex` and the entry as `AppEntry`; provide `launch`, `icons`, `split_command`, `trash`, `autostart` with the signatures of §4 (stubs are fine — `Unsupported` is the expected error kind for `autostart` on an unsupported target).
 5. Provide `ipc_transport` with the signatures of §3.
 6. Ensure windows of the dock's own process are excluded from `snapshot()` / events, and that `background_apps` only contains application ids the backend can positively identify.
 7. `cargo check --workspace` on every supported target, and run the backend smoke test (`tests/x11_smoke.rs` is the model: a fake WM + assertions on what the backend sends, including `background_apps` population and `any_pointer_button_down` toggling).
@@ -277,5 +289,6 @@ std::process::Command::new("xdg-open")                      // bypasses launch::
 | Feature | Crate | Effect |
 |---------|-------|--------|
 | `x11` (default) | `dockcraft-platform` | `x11` module, Linux. |
+| `gnome` (default) | `dockcraft-platform` | `gnome` module (D-Bus bridge client, `zbus`), Linux. |
 | `wayland` | `dockcraft-platform` (+ `dockcraft`) | `wayland` module (foreign-toplevel) and, in the `dockcraft` binary, the `dockcraft-layer-host` surface that docks the bar with `wlr-layer-shell`. Build with `cargo build --release --features wayland`. |
 | `wgpu` + `glow` (both on by default) | `dockcraft-ui` | Renderers for `eframe`. The one used at run time is `render.backend` in `config.toml` (default `glow`, much lighter; `--renderer glow\|wgpu` overrides it for one run). If glow fails at startup (error, panic or a start that never completes), the `dockcraft` binary records `wgpu` in `config.toml` and relaunches (`renderer.rs`). |
