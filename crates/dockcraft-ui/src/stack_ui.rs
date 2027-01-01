@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use dockcraft_core::{DockPosition, IconRef, config::StackDisplay};
+use dockcraft_core::{DockPosition, IconRef, config::StackDisplay, i18n::Strings};
 use dockcraft_platform::{DesktopBackend, files};
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
@@ -38,6 +38,37 @@ pub struct StackPopup {
     focus_requested: bool,
     styled: bool,
     lang: Option<String>,
+}
+
+struct StackColors {
+    bg: Color32,
+    line: Color32,
+    hover_bg: Color32,
+    fg: Color32,
+    sub_fg: Color32,
+}
+
+impl StackColors {
+    fn new(dark: bool) -> Self {
+        let (bg, line, hover_bg, fg, sub_fg) = if dark {
+            (
+                Color32::from_rgba_unmultiplied(28, 30, 36, 238),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 32),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 24),
+                Color32::from_rgb(242, 244, 248),
+                Color32::from_rgb(165, 172, 184),
+            )
+        } else {
+            (
+                Color32::from_rgba_unmultiplied(248, 249, 252, 242),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 28),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 16),
+                Color32::from_rgb(24, 26, 32),
+                Color32::from_rgb(105, 112, 124),
+            )
+        };
+        Self { bg, line, hover_bg, fg, sub_fg }
+    }
 }
 
 impl StackPopup {
@@ -102,38 +133,17 @@ impl StackPopup {
     }
 
     fn draw(&self, ui: &mut egui::Ui, icons: &mut IconLoader, dark: bool, ppp: f32) -> Option<PathBuf> {
-        let (bg, line, hover_bg, fg, sub_fg) = if dark {
-            (
-                Color32::from_rgba_unmultiplied(28, 30, 36, 238),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 32),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 24),
-                Color32::from_rgb(242, 244, 248),
-                Color32::from_rgb(165, 172, 184),
-            )
-        } else {
-            (
-                Color32::from_rgba_unmultiplied(248, 249, 252, 242),
-                Color32::from_rgba_unmultiplied(0, 0, 0, 28),
-                Color32::from_rgba_unmultiplied(0, 0, 0, 16),
-                Color32::from_rgb(24, 26, 32),
-                Color32::from_rgb(105, 112, 124),
-            )
-        };
+        let colors = StackColors::new(dark);
 
         let panel_rect = ui.max_rect();
-        ui.painter().rect(panel_rect, CornerRadius::from(12.0), bg, Stroke::new(1.0, line), StrokeKind::Inside);
+        ui.painter().rect(panel_rect, CornerRadius::from(12.0), colors.bg, Stroke::new(1.0, colors.line), StrokeKind::Inside);
 
         let mut chosen: Option<PathBuf> = None;
         let tex_px = (40.0 * ppp).ceil() as u32;
 
         egui::Frame::NONE.inner_margin(Margin::same(10)).show(ui, |ui| {
             let s = dockcraft_core::i18n::strings(&self.lang);
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(&self.title).strong().size(13.5).color(fg));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new((s.items_count)(self.entries.len())).size(11.5).color(sub_fg));
-                });
-            });
+            self.draw_header(ui, s, &colors);
             ui.add_space(6.0);
 
             let footer_h = 34.0;
@@ -147,72 +157,91 @@ impl StackPopup {
                 if self.entries.is_empty() {
                     ui.add_space(24.0);
                     ui.centered_and_justified(|ui| {
-                        ui.label(egui::RichText::new(s.stack_empty).color(sub_fg));
+                        ui.label(egui::RichText::new(s.stack_empty).color(colors.sub_fg));
                     });
                     return;
                 }
 
                 match self.display {
-                    StackDisplay::Grid => {
-                        let cols = 4usize;
-                        let cell_w = (ui.available_width() / cols as f32).floor();
-                        let cell_h = 78.0;
-                        for chunk in self.entries.chunks(cols) {
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                                for entry in chunk {
-                                    let (rect, resp) = ui.allocate_exact_size(vec2(cell_w, cell_h), Sense::click());
-                                    if resp.hovered() {
-                                        ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::from(8.0), hover_bg);
-                                    }
-                                    let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 26.0), vec2(38.0, 38.0));
-                                    draw_entry_icon(ui.painter(), icons, entry, icon_rect, tex_px, fg);
-
-                                    let short = truncate_label(&entry.name, 12);
-                                    ui.painter().text(pos2(rect.center().x, rect.bottom() - 14.0), Align2::CENTER_CENTER, short, FontId::proportional(11.0), fg);
-                                    if resp.clicked() {
-                                        chosen = Some(entry.path.clone());
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    StackDisplay::List | StackDisplay::Fan => {
-                        let is_fan = self.display == StackDisplay::Fan;
-                        let max_items = if is_fan { 8 } else { self.entries.len() };
-                        let row_h = if is_fan { 40.0 } else { 30.0 };
-                        let icon_sz = if is_fan { 32.0 } else { 20.0 };
-                        let text_x = if is_fan { 46.0 } else { 38.0 };
-                        for entry in self.entries.iter().take(max_items) {
-                            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
-                            if resp.hovered() {
-                                ui.painter().rect_filled(rect, CornerRadius::from(7.0), hover_bg);
-                            }
-                            let icon_rect = Rect::from_center_size(pos2(rect.left() + icon_sz / 2.0 + 6.0, rect.center().y), vec2(icon_sz, icon_sz));
-                            draw_entry_icon(ui.painter(), icons, entry, icon_rect, tex_px, fg);
-
-                            let short = truncate_label(&entry.name, 32);
-                            ui.painter().text(pos2(rect.left() + text_x, rect.center().y), Align2::LEFT_CENTER, short, FontId::proportional(12.5), fg);
-                            if resp.clicked() {
-                                chosen = Some(entry.path.clone());
-                            }
-                        }
-                    }
+                    StackDisplay::Grid => self.draw_grid(ui, icons, tex_px, &colors, &mut chosen),
+                    StackDisplay::List | StackDisplay::Fan => self.draw_rows(ui, icons, tex_px, &colors, &mut chosen),
                 }
             });
 
             ui.add_space(4.0);
-
-            let (btn_rect, btn_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-            ui.painter().rect_filled(btn_rect, CornerRadius::from(7.0), hover_bg);
-            let footer_label = if self.display == StackDisplay::Fan && self.entries.len() > 8 { (s.view_items_in_fm)(self.entries.len()) } else { s.menu_open_fm.to_owned() };
-
-            ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, footer_label, FontId::proportional(12.0), fg);
-            if btn_resp.clicked() {
-                chosen = Some(self.folder.clone());
-            }
+            self.draw_footer(ui, s, &colors, &mut chosen);
         });
         chosen
+    }
+
+    fn draw_header(&self, ui: &mut egui::Ui, s: &Strings, colors: &StackColors) {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(&self.title).strong().size(13.5).color(colors.fg));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new((s.items_count)(self.entries.len())).size(11.5).color(colors.sub_fg));
+            });
+        });
+    }
+
+    /// Disposition en grille : icône et nom court, 4 colonnes.
+    fn draw_grid(&self, ui: &mut egui::Ui, icons: &mut IconLoader, tex_px: u32, colors: &StackColors, chosen: &mut Option<PathBuf>) {
+        let cols = 4usize;
+        let cell_w = (ui.available_width() / cols as f32).floor();
+        let cell_h = 78.0;
+        for chunk in self.entries.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                for entry in chunk {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(cell_w, cell_h), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect.shrink(2.0), CornerRadius::from(8.0), colors.hover_bg);
+                    }
+                    let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + 26.0), vec2(38.0, 38.0));
+                    draw_entry_icon(ui.painter(), icons, entry, icon_rect, tex_px, colors.fg);
+
+                    let short = truncate_label(&entry.name, 12);
+                    ui.painter().text(pos2(rect.center().x, rect.bottom() - 14.0), Align2::CENTER_CENTER, short, FontId::proportional(11.0), colors.fg);
+                    if resp.clicked() {
+                        *chosen = Some(entry.path.clone());
+                    }
+                }
+            });
+        }
+    }
+
+    /// Dispositions en liste et en éventail : une entrée par ligne.
+    fn draw_rows(&self, ui: &mut egui::Ui, icons: &mut IconLoader, tex_px: u32, colors: &StackColors, chosen: &mut Option<PathBuf>) {
+        let is_fan = self.display == StackDisplay::Fan;
+        let max_items = if is_fan { 8 } else { self.entries.len() };
+        let row_h = if is_fan { 40.0 } else { 30.0 };
+        let icon_sz = if is_fan { 32.0 } else { 20.0 };
+        let text_x = if is_fan { 46.0 } else { 38.0 };
+        for entry in self.entries.iter().take(max_items) {
+            let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::from(7.0), colors.hover_bg);
+            }
+            let icon_rect = Rect::from_center_size(pos2(rect.left() + icon_sz / 2.0 + 6.0, rect.center().y), vec2(icon_sz, icon_sz));
+            draw_entry_icon(ui.painter(), icons, entry, icon_rect, tex_px, colors.fg);
+
+            let short = truncate_label(&entry.name, 32);
+            ui.painter().text(pos2(rect.left() + text_x, rect.center().y), Align2::LEFT_CENTER, short, FontId::proportional(12.5), colors.fg);
+            if resp.clicked() {
+                *chosen = Some(entry.path.clone());
+            }
+        }
+    }
+
+    /// Bouton « ouvrir le dossier » sous la liste.
+    fn draw_footer(&self, ui: &mut egui::Ui, s: &Strings, colors: &StackColors, chosen: &mut Option<PathBuf>) {
+        let (btn_rect, btn_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+        ui.painter().rect_filled(btn_rect, CornerRadius::from(7.0), colors.hover_bg);
+        let footer_label = if self.display == StackDisplay::Fan && self.entries.len() > 8 { (s.view_items_in_fm)(self.entries.len()) } else { s.menu_open_fm.to_owned() };
+
+        ui.painter().text(btn_rect.center(), Align2::CENTER_CENTER, footer_label, FontId::proportional(12.0), colors.fg);
+        if btn_resp.clicked() {
+            *chosen = Some(self.folder.clone());
+        }
     }
 }
 fn draw_entry_icon(painter: &egui::Painter, icons: &mut IconLoader, entry: &StackEntry, rect: Rect, tex_px: u32, fg: Color32) {
