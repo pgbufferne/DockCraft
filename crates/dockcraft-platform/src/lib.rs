@@ -29,6 +29,7 @@ pub mod trash;
 pub mod wayland;
 #[cfg(windows)]
 pub mod win32;
+pub mod window;
 #[cfg(all(target_os = "linux", feature = "x11"))]
 pub mod x11;
 

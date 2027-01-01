@@ -4,7 +4,7 @@
 use std::{sync::Arc, time::Instant};
 
 use dockcraft_core::{IconRef, PxRect};
-use dockcraft_platform::{AppEntry, AppIndex, DesktopBackend};
+use dockcraft_platform::{AppEntry, AppIndex, DesktopBackend, window};
 use egui::{Color32, CornerRadius, FontId, Key, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::icons::IconLoader;
@@ -78,11 +78,7 @@ impl Launcher {
             let ctx = ui.ctx().clone();
             launcher_hovered = ctx.input(|i| i.pointer.hover_pos().is_some());
             if !self.styled {
-                #[cfg(target_os = "windows")]
-                {
-                    let title = s.applications.to_owned() + " — DockCraft";
-                    let _ = backend.setup_popup_window_by_title(&title);
-                }
+                window::style_launcher_popup(backend, &(s.applications.to_owned() + " — DockCraft"));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 self.styled = true;
             }
