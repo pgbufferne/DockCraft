@@ -57,7 +57,28 @@
                                 Source='$(var.CargoTargetBinDir)\dockcraft.exe'
                                 KeyPath='yes'/>
                         </Component>
+                        <!-- Traductions a cote de l'executable (bin\locales). Ajouter ici toute nouvelle langue. -->
+                        <Directory Id='Locales' Name='locales'>
+                            <Component Id='Locale_de' Guid='*'>
+                                <File Id='Locale_de_toml' Name='de.toml' DiskId='1' Source='..\..\locales\de.toml' KeyPath='yes'/>
+                            </Component>
+                            <Component Id='Locale_en' Guid='*'>
+                                <File Id='Locale_en_toml' Name='en.toml' DiskId='1' Source='..\..\locales\en.toml' KeyPath='yes'/>
+                            </Component>
+                            <Component Id='Locale_es' Guid='*'>
+                                <File Id='Locale_es_toml' Name='es.toml' DiskId='1' Source='..\..\locales\es.toml' KeyPath='yes'/>
+                            </Component>
+                            <Component Id='Locale_fr' Guid='*'>
+                                <File Id='Locale_fr_toml' Name='fr.toml' DiskId='1' Source='..\..\locales\fr.toml' KeyPath='yes'/>
+                            </Component>
+                        </Directory>
                     </Directory>
+                    <Component Id='Readme' Guid='*'>
+                        <File Id='ReadmeMd' Name='README.md' DiskId='1' Source='..\..\README.md' KeyPath='yes'/>
+                    </Component>
+                    <Component Id='ConfigExample' Guid='*'>
+                        <File Id='ConfigExampleToml' Name='config.example.toml' DiskId='1' Source='..\..\config\config.example.toml' KeyPath='yes'/>
+                    </Component>
                     <!-- Textes de licence : la GPL v3 de DockCraft et les licences des bibliotheques embarquees
                          (generees par tools/gen-third-party-licenses.py). -->
                     <Component Id='Licenses' Guid='*'>
@@ -96,7 +117,7 @@
         <Feature
             Id='Binaries'
             Title='Application'
-            Description='Installs DockCraft, its license texts and the Start Menu shortcut.'
+            Description='Installs DockCraft, its translations, documentation, license texts and the Start Menu shortcut.'
             Level='1'
             ConfigurableDirectory='APPLICATIONFOLDER'
             AllowAdvertise='no'
@@ -105,6 +126,12 @@
 
             <ComponentRef Id='binary0'/>
             <ComponentRef Id='Licenses'/>
+            <ComponentRef Id='Readme'/>
+            <ComponentRef Id='ConfigExample'/>
+            <ComponentRef Id='Locale_de'/>
+            <ComponentRef Id='Locale_en'/>
+            <ComponentRef Id='Locale_es'/>
+            <ComponentRef Id='Locale_fr'/>
             <ComponentRef Id='ApplicationShortcut'/>
 
             <Feature

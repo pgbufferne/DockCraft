@@ -50,6 +50,12 @@ assets = [
     ["../../assets/dockcraft.png", "usr/share/icons/hicolor/256x256/apps/dockcraft.png", "644"],
     ["../../assets/dockcraft.desktop", "usr/share/applications/dockcraft.desktop", "644"],
     ["../../THIRD_PARTY_LICENSES.md", "usr/share/doc/dockcraft/", "644"],
+    ["../../README.md", "usr/share/doc/dockcraft/", "644"],
+    ["../../config/config.example.toml", "usr/share/doc/dockcraft/", "644"],
+    ["../../locales/*.toml", "usr/share/dockcraft/locales/", "644"],
+    # Pont GNOME : installé pour tout le système, jamais activé automatiquement.
+    ["../../Gnome/extension.js", "usr/share/gnome-shell/extensions/dockcraft-bridge@dockcraft.local/", "644"],
+    ["../../Gnome/metadata.json", "usr/share/gnome-shell/extensions/dockcraft-bridge@dockcraft.local/", "644"],
 ]
 [package.metadata.generate-rpm.requires]
 "libEGL.so.1()(64bit)" = "*"
@@ -76,4 +82,10 @@ assets = [
     { source = "../../assets/dockcraft.desktop", dest = "/usr/share/applications/dockcraft.desktop", mode = "644" },
     { source = "../../THIRD_PARTY_LICENSES.md", dest = "/usr/share/doc/dockcraft/THIRD_PARTY_LICENSES.md", mode = "644" },
     { source = "../../LICENSE", dest = "/usr/share/licenses/dockcraft/LICENSE", mode = "644" },
+    { source = "../../README.md", dest = "/usr/share/doc/dockcraft/README.md", mode = "644", doc = true },
+    { source = "../../config/config.example.toml", dest = "/usr/share/doc/dockcraft/config.example.toml", mode = "644", doc = true },
+    { source = "../../locales/*.toml", dest = "/usr/share/dockcraft/locales/", mode = "644" },
+    # Pont GNOME : installé pour tout le système, jamais activé automatiquement.
+    { source = "../../Gnome/extension.js", dest = "/usr/share/gnome-shell/extensions/dockcraft-bridge@dockcraft.local/extension.js", mode = "644" },
+    { source = "../../Gnome/metadata.json", dest = "/usr/share/gnome-shell/extensions/dockcraft-bridge@dockcraft.local/metadata.json", mode = "644" },
 ]
