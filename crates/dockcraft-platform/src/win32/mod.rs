@@ -48,13 +48,15 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::{
     Foundation::{HWND, RECT},
     Graphics::Dwm::{DWMWINDOWATTRIBUTE, DwmSetWindowAttribute},
+    System::Threading::GetCurrentProcessId,
     UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNOACTIVATE,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WS_BORDER, WS_CAPTION, WS_DLGFRAME,
-        WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
-        WS_THICKFRAME,
+        FindWindowExW, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, PostMessageW, SW_HIDE, SW_MINIMIZE,
+        SW_RESTORE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WS_BORDER,
+        WS_CAPTION, WS_DLGFRAME, WS_EX_APPWINDOW, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME, WS_EX_NOACTIVATE, WS_EX_STATICEDGE, WS_EX_TOOLWINDOW, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+        WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
     },
 };
+use windows::core::PCWSTR;
 
 use input::Shared;
 
@@ -138,6 +140,24 @@ impl Drop for Inner {
         if let Some(w) = self.appbar.get_mut().unwrap_or_else(|e| e.into_inner()).take_registered() {
             appbar::remove(hwnd(w));
         }
+    }
+}
+
+/// Fenêtre de premier niveau **de ce processus** portant ce titre : un autre processus peut avoir le même.
+fn find_own_window(title: &str) -> Option<HWND> {
+    let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut after = None;
+    loop {
+        // SAFETY : `wide` est une chaîne UTF-16 terminée par un zéro, valide pendant l'appel.
+        let h = unsafe { FindWindowExW(None, after, PCWSTR::null(), PCWSTR(wide.as_ptr())) }.ok()?;
+        let mut pid = 0u32;
+        // SAFETY : `pid` est valide pour l'écriture pendant l'appel.
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        // SAFETY : sans paramètre.
+        if pid == unsafe { GetCurrentProcessId() } {
+            return Some(h);
+        }
+        after = Some(h);
     }
 }
 
@@ -246,15 +266,7 @@ impl DesktopBackend for WindowsBackend {
         Ok(())
     }
     fn setup_popup_window_by_title(&self, title: &str) -> Result<bool> {
-        use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
-        use windows::core::PCWSTR;
-
-        let wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY : `wide` est une chaîne UTF-16 terminée par un zéro valide.
-        let h = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(wide.as_ptr())) }?;
-        if h.is_invalid() {
-            return Ok(false);
-        }
+        let Some(h) = find_own_window(title) else { return Ok(false) };
         self.setup_popup_window(id_of(h))?;
         Ok(true)
     }
@@ -417,5 +429,26 @@ impl DesktopBackend for WindowsBackend {
             }
             Ok(Some(IconImage { width: dw as u32, height: dh as u32, rgba_premultiplied: rgba }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::{
+        Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WINDOW_EX_STYLE, WS_POPUP},
+        core::{HSTRING, w},
+    };
+
+    use super::*;
+
+    #[test]
+    fn finds_only_existing_windows_of_this_process() {
+        let title = format!("dockcraft-test-{}", std::process::id());
+        assert!(find_own_window(&title).is_none());
+        // SAFETY : classe système « STATIC », chaînes valides pendant l'appel.
+        let h = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), &HSTRING::from(&title), WS_POPUP, 0, 0, 1, 1, None, None, None, None) }.unwrap();
+        assert_eq!(find_own_window(&title), Some(h));
+        // SAFETY : fenêtre créée ci-dessus par ce thread.
+        unsafe { DestroyWindow(h) }.unwrap();
     }
 }
