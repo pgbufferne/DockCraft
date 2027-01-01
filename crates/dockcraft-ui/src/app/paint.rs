@@ -262,12 +262,9 @@ impl DockApp {
         self.schedule_wakes(&ctx, now);
     }
 
-    /// Transmet au backend Wayland la bande exacte au repos (identique à `active_overlaps_dock`) pour `dockcraft_dock_v1`.
+    /// Transmet au backend la bande exacte au repos (identique à `active_overlaps_dock`). Seul Wayland s'en sert
+    /// (`dockcraft_dock_v1`) ; ailleurs, `set_dodge_rect` ne fait rien (implémentation par défaut du trait).
     fn sync_wayland_dodge_band(&mut self, ppp: f32, base: &Frame, extent: (f32, f32)) {
-        if self.backend.name() != "wayland" {
-            return;
-        }
-
         let win = self.native.unwrap_or(0);
         let w = (base.win.width() * ppp).round() as i32;
         let h = (base.win.height() * ppp).round() as i32;

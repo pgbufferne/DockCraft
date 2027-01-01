@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dockcraft_core::{Config, ThemeMode};
-use dockcraft_platform::{AppIndex, BackendChoice, ScreenInfo, create_backend_with};
+use dockcraft_platform::{AppIndex, BackendChoice, Capabilities, ScreenInfo, create_backend_with};
 
 use crate::{
     UiError,
@@ -33,20 +33,19 @@ struct PrefsApp {
 }
 
 impl PrefsApp {
-    fn new(cc: &eframe::CreationContext<'_>, args: PrefsArgs, desktop: Option<(ScreenInfo, &'static str)>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, args: PrefsArgs, desktop: Option<(ScreenInfo, &'static str, Capabilities)>) -> Self {
         let dark = match args.config.dock.theme {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
             ThemeMode::Auto => cc.egui_ctx.theme() == egui::Theme::Dark,
         };
         // Écrans et nom du backend si le bureau a pu être interrogé ; sinon liste vide (l'onglet Position garde l'index saisi).
-        let (screen, backend) = match desktop {
-            Some((screen, backend)) => (Some(screen), backend),
-            None => (None, "?"),
+        let (screen, backend, positioning) = match desktop {
+            Some((screen, backend, caps)) => (Some(screen), backend, caps.positioning),
+            None => (None, "?", true),
         };
         let monitors = screen.as_ref().map(|s| crate::app::monitor_labels(s, &args.config.dock.language)).unwrap_or_default();
-        let env =
-            PrefsEnv { config_path: args.config_path.clone(), socket_path: args.socket_path, monitors, dark, backend, config_error: None, center: egui::Pos2::ZERO, positioning: backend != "wayland" };
+        let env = PrefsEnv { config_path: args.config_path.clone(), socket_path: args.socket_path, monitors, dark, backend, config_error: None, center: egui::Pos2::ZERO, positioning };
         let tab = args.tab.as_deref().and_then(Tab::from_name).unwrap_or(Tab::Appearance);
         Self { prefs: PrefsWindow::new(&args.config, env.clone(), tab), config_path: args.config_path, env, screen }
     }
@@ -76,11 +75,11 @@ impl eframe::App for PrefsApp {
 /// Interroge le bureau (sélection de backend habituelle, `Auto` ou `DOCKCRAFT_BACKEND`) pour lister les écrans : ce
 /// processus n'est pas le Dock et n'a pas de backend à lui. Index d'applications vide : seul `screen_info` sert ici.
 /// Toute indisponibilité (pas de session, protocoles absents…) donne `None`, sans bruit.
-fn probe_desktop() -> Option<(ScreenInfo, &'static str)> {
+fn probe_desktop() -> Option<(ScreenInfo, &'static str, Capabilities)> {
     let index = Arc::new(AppIndex::from_dirs(Vec::new()));
     let backend = create_backend_with(index, BackendChoice::Auto).ok()?;
     let screen = backend.screen_info().ok()?;
-    Some((screen, backend.name()))
+    Some((screen, backend.name(), backend.capabilities()))
 }
 
 /// Ouvre la fenêtre de préférences et bloque jusqu'à sa fermeture.
