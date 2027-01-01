@@ -29,10 +29,8 @@ jobs:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
 
-      # À passer en bloquant (supprimer `continue-on-error`) une fois `cargo fmt --all` lancé et commité une fois.
       - name: Formatting (rustfmt.toml)
         run: cargo fmt --all -- --check
-        continue-on-error: true
 
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -54,6 +52,49 @@ jobs:
           cp THIRD_PARTY_LICENSES.md /tmp/THIRD_PARTY_LICENSES.expected
           python3 tools/gen-third-party-licenses.py
           cmp THIRD_PARTY_LICENSES.md /tmp/THIRD_PARTY_LICENSES.expected || { echo "::error::Lancez « python3 tools/gen-third-party-licenses.py » et commitez le résultat."; exit 1; }
+
+  wayland:
+    name: Wayland (sway headless)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev libvulkan-dev libwayland-dev sway foot grim wtype mesa-vulkan-drivers
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Backend smoke test
+        run: bash scripts/wayland-smoke.sh
+
+      - name: Layer-shell host smoke test
+        run: bash scripts/host-smoke.sh
+
+      - name: Compositor logs
+        if: failure()
+        run: tail -n 100 /tmp/wl-smoke-comp.log /tmp/sway-host.log || true
+
+  msrv:
+    name: MSRV (Rust 1.95)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev libvulkan-dev libwayland-dev
+
+      # Doit suivre `rust-version` dans Cargo.toml.
+      - uses: dtolnay/rust-toolchain@1.95
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check
+        run: cargo check --locked --workspace --all-targets --features wayland
 
   windows:
     name: Windows (clippy, tests)
