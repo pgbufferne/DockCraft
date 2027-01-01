@@ -619,99 +619,115 @@ impl ConfigStore {
 
         // ── Surveillance du dossier ──
         let (ping_tx, ping_rx) = mpsc::channel::<()>();
+        let watcher = Self::watch_dir(&dir, &path, ping_tx)?;
+        Self::spawn_reload_thread(path.clone(), Arc::clone(&known), ping_rx, events.clone(), Arc::clone(&wake))?;
+
+        // ── Sauvegarde différée ──
+        let (save_tx, save_rx) = mpsc::channel::<SaveMsg>();
+        let saver = Self::spawn_save_thread(path.clone(), known, save_rx, events, wake)?;
+
+        Ok(Self { path, save_tx: Some(save_tx), saver: Some(saver), _watcher: watcher })
+    }
+
+    /// Surveille `dir` et signale sur `ping` tout événement (hors simple accès) touchant le fichier de `path`.
+    fn watch_dir(dir: &Path, path: &Path, ping: mpsc::Sender<()>) -> Result<notify::RecommendedWatcher, ConfigError> {
         let file_name = path.file_name().map(ToOwned::to_owned);
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(ev) = res {
                 let ours = ev.paths.iter().any(|p| p.file_name() == file_name.as_deref());
                 if ours && !matches!(ev.kind, EventKind::Access(_)) {
-                    let _ = ping_tx.send(());
+                    let _ = ping.send(());
                 }
             }
         })
         .map_err(|e| ConfigError::Watch(e.to_string()))?;
-        watcher.watch(&dir, RecursiveMode::NonRecursive).map_err(|e| ConfigError::Watch(e.to_string()))?;
+        watcher.watch(dir, RecursiveMode::NonRecursive).map_err(|e| ConfigError::Watch(e.to_string()))?;
+        Ok(watcher)
+    }
 
-        {
-            let (path, known, events, wake) = (path.clone(), Arc::clone(&known), events.clone(), Arc::clone(&wake));
-            thread::Builder::new()
-                .name("dockcraft-config-watch".into())
-                .spawn(move || {
-                    let mut last_error: Option<String> = None;
-                    while ping_rx.recv().is_ok() {
-                        while ping_rx.recv_timeout(Self::WATCH_DEBOUNCE).is_ok() {} // rafale d'événements → un seul rechargement
-                        let outcome = match fs::read_to_string(&path) {
-                            Ok(text) => Config::parse(&text).map_err(|e| e.to_string()),
-                            Err(e) if e.kind() == io::ErrorKind::NotFound => continue, // fichier supprimé : on garde la config
-                            Err(e) => Err(e.to_string()),
-                        };
-                        let event = match outcome {
-                            Ok(cfg) => {
-                                last_error = None;
-                                let mut k = known.lock().unwrap_or_else(|e| e.into_inner());
-                                if *k == cfg {
-                                    continue; // écho de notre propre écriture, ou modification sans effet
-                                }
-                                *k = cfg.clone();
-                                ConfigEvent::Reloaded(cfg)
-                            }
-                            Err(msg) if last_error.as_ref() == Some(&msg) => continue,
-                            Err(msg) => {
-                                last_error = Some(msg.clone());
-                                ConfigEvent::Invalid(msg)
-                            }
-                        };
-                        if events.send(event).is_err() {
-                            return;
-                        }
+    fn spawn_reload_thread(path: PathBuf, known: Arc<Mutex<Config>>, ping_rx: mpsc::Receiver<()>, events: mpsc::Sender<ConfigEvent>, wake: Wake) -> Result<(), ConfigError> {
+        thread::Builder::new().name("dockcraft-config-watch".into()).spawn(move || Self::reload_loop(&path, &known, &ping_rx, &events, &wake)).map_err(|e| ConfigError::Watch(e.to_string()))?;
+        Ok(())
+    }
+
+    fn reload_loop(path: &Path, known: &Mutex<Config>, ping_rx: &mpsc::Receiver<()>, events: &mpsc::Sender<ConfigEvent>, wake: &Wake) {
+        let mut last_error: Option<String> = None;
+        while ping_rx.recv().is_ok() {
+            while ping_rx.recv_timeout(Self::WATCH_DEBOUNCE).is_ok() {} // rafale d'événements → un seul rechargement
+            let outcome = match fs::read_to_string(path) {
+                Ok(text) => Config::parse(&text).map_err(|e| e.to_string()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue, // fichier supprimé : on garde la config
+                Err(e) => Err(e.to_string()),
+            };
+            let Some(event) = Self::reload_event(outcome, known, &mut last_error) else { continue };
+            if events.send(event).is_err() {
+                return;
+            }
+            wake();
+        }
+    }
+
+    /// `None` s'il n'y a rien à signaler : configuration inchangée, ou erreur déjà rapportée.
+    fn reload_event(outcome: Result<Config, String>, known: &Mutex<Config>, last_error: &mut Option<String>) -> Option<ConfigEvent> {
+        match outcome {
+            Ok(cfg) => {
+                *last_error = None;
+                let mut k = known.lock().unwrap_or_else(|e| e.into_inner());
+                if *k == cfg {
+                    return None; // écho de notre propre écriture, ou modification sans effet
+                }
+                *k = cfg.clone();
+                Some(ConfigEvent::Reloaded(cfg))
+            }
+            Err(msg) if last_error.as_ref() == Some(&msg) => None,
+            Err(msg) => {
+                *last_error = Some(msg.clone());
+                Some(ConfigEvent::Invalid(msg))
+            }
+        }
+    }
+
+    fn spawn_save_thread(path: PathBuf, known: Arc<Mutex<Config>>, save_rx: mpsc::Receiver<SaveMsg>, events: mpsc::Sender<ConfigEvent>, wake: Wake) -> Result<thread::JoinHandle<()>, ConfigError> {
+        thread::Builder::new()
+            .name("dockcraft-config-save".into())
+            .spawn(move || {
+                let write = |cfg: Config| {
+                    // `known` est mis à jour *avant* l'écriture : l'événement du watcher qui suit sera reconnu comme un écho.
+                    *known.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
+                    if let Err(e) = cfg.save_atomic(&path) {
+                        let _ = events.send(ConfigEvent::SaveFailed(e.to_string()));
                         wake();
                     }
-                })
-                .map_err(|e| ConfigError::Watch(e.to_string()))?;
-        }
+                };
+                Self::save_loop(&save_rx, write);
+            })
+            .map_err(|e| ConfigError::Watch(e.to_string()))
+    }
 
-        // ── Sauvegarde différée ──
-        let (save_tx, save_rx) = mpsc::channel::<SaveMsg>();
-        let saver = {
-            let path = path.clone();
-            thread::Builder::new()
-                .name("dockcraft-config-save".into())
-                .spawn(move || {
-                    let write = |cfg: Config| {
-                        // `known` est mis à jour *avant* l'écriture : l'événement du watcher qui suit sera reconnu comme un écho.
-                        *known.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
-                        if let Err(e) = cfg.save_atomic(&path) {
-                            let _ = events.send(ConfigEvent::SaveFailed(e.to_string()));
-                            wake();
-                        }
-                    };
-                    while let Ok(first) = save_rx.recv() {
-                        let (mut pending, mut acks) = (None, Vec::new());
-                        match first {
-                            SaveMsg::Save(c) => pending = Some(c),
-                            SaveMsg::Flush(ack) => acks.push(ack),
-                        }
-                        // Debounce « trailing » : on écrit 200 ms après le *dernier* changement.
-                        while acks.is_empty() {
-                            match save_rx.recv_timeout(Self::SAVE_DEBOUNCE) {
-                                Ok(SaveMsg::Save(c)) => pending = Some(c),
-                                Ok(SaveMsg::Flush(ack)) => acks.push(ack),
-                                Err(mpsc::RecvTimeoutError::Timeout) => break,
-                                Err(mpsc::RecvTimeoutError::Disconnected) => {
-                                    pending.take().map(write);
-                                    return;
-                                }
-                            }
-                        }
-                        pending.take().map(write);
-                        for ack in acks {
-                            let _ = ack.send(());
-                        }
+    fn save_loop(save_rx: &mpsc::Receiver<SaveMsg>, write: impl Fn(Config)) {
+        while let Ok(first) = save_rx.recv() {
+            let (mut pending, mut acks) = (None, Vec::new());
+            match first {
+                SaveMsg::Save(c) => pending = Some(c),
+                SaveMsg::Flush(ack) => acks.push(ack),
+            }
+            // Debounce « trailing » : on écrit 200 ms après le *dernier* changement.
+            while acks.is_empty() {
+                match save_rx.recv_timeout(Self::SAVE_DEBOUNCE) {
+                    Ok(SaveMsg::Save(c)) => pending = Some(c),
+                    Ok(SaveMsg::Flush(ack)) => acks.push(ack),
+                    Err(mpsc::RecvTimeoutError::Timeout) => break,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        pending.take().map(&write);
+                        return;
                     }
-                })
-                .map_err(|e| ConfigError::Watch(e.to_string()))?
-        };
-
-        Ok(Self { path, save_tx: Some(save_tx), saver: Some(saver), _watcher: watcher })
+                }
+            }
+            pending.take().map(&write);
+            for ack in acks {
+                let _ = ack.send(());
+            }
+        }
     }
 
     pub fn path(&self) -> &Path {
