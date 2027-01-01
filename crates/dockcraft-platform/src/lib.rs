@@ -4,8 +4,12 @@
 //! |---------------------------|-------------|-------------|
 //! | Linux X11 (Xorg/Muffin)   | [`x11`]     | **complet** |
 //! | Linux Wayland (wlroots-like) | `wayland` | fenêtres (foreign-toplevel) + dock (layer-shell, via `dockcraft-layer-host`) |
-//! | Linux Wayland (GNOME)     | `gnome`     | fenêtres via l'extension D-Bus `org.dockcraft.Shell1` |
+//! | Linux Wayland (GNOME)     | `gnome`     | fenêtres via l'extension D-Bus `org.dockcraft.Shell1`, placement via XWayland |
 //! | Windows 10/11             | `win32`     | fenêtres, AppBar, icônes, catalogue `.lnk` (phase 3, à tester) |
+//!
+//! Contrat commun ([`DesktopBackend`]) : pixels physiques, absolus, sauf `set_input_region`, `set_dodge_rect` et
+//! `set_window_icon_geometry` (locaux à la surface du Dock). `stacking_order` rend une valeur opaque : sous Wayland avec
+//! `dockcraft_dock_v1` v2, la sentinelle `[WindowId(u64::MAX)]`.
 
 pub mod autostart;
 pub mod backend;
@@ -217,7 +221,7 @@ pub fn create_backend(index: std::sync::Arc<AppIndex>) -> Result<std::sync::Arc<
     create_backend_with(index, BackendChoice::Auto)
 }
 
-/// Sous Windows, seul `Auto` a un sens (`x11` / `wayland` : `Unsupported`).
+/// Sous Windows, seul `Auto` a un sens (`x11` / `wayland` / `gnome` : `Unsupported`).
 #[cfg(windows)]
 pub fn create_backend_with(index: std::sync::Arc<AppIndex>, choice: BackendChoice) -> Result<std::sync::Arc<dyn DesktopBackend>> {
     match BackendChoice::resolve(choice)? {

@@ -20,7 +20,7 @@ pub enum BackendError {
 
 pub type Result<T> = std::result::Result<T, BackendError>;
 
-/// Identifiant natif de la fenêtre du Dock (XID sous X11, HWND sous Windows).
+/// Identifiant natif de la fenêtre du Dock (XID sous X11 et GNOME/XWayland, HWND sous Windows, surface layer-shell sous Wayland).
 pub type NativeWindowId = u64;
 
 /// Fonction appelée par le thread d'événements pour réveiller la boucle UI.
@@ -171,10 +171,14 @@ pub struct Capabilities {
     /// Le Dock place sa fenêtre et peut relire sa géométrie (`place_window` + `window_geometry`). L'UI s'en sert aussi pour
     /// proposer le masquage intelligent et l'aperçu en miniatures. Sous Wayland : `true` seulement si le compositeur permet
     /// de savoir quand la fenêtre active recouvre le Dock (`dockcraft_dock_v1`, ou à défaut maximisée / plein écran).
+    /// Sous GNOME : toujours `false` (le pont ne place pas le Dock lui-même).
     pub positioning: bool,
 }
 
 /// Opérations dont le Dock a besoin ; toutes prennent `&self` (backend partagé entre threads).
+///
+/// Les coordonnées sont en pixels physiques, absolues (écran virtuel), sauf pour `set_input_region`, `set_dodge_rect` et
+/// `set_window_icon_geometry`, qui les prennent locales à la surface du Dock.
 pub trait DesktopBackend: Send + Sync {
     fn name(&self) -> &'static str;
     fn capabilities(&self) -> Capabilities;
@@ -217,7 +221,10 @@ pub trait DesktopBackend: Send + Sync {
     fn minimize_window(&self, id: WindowId) -> Result<()>;
     fn close_window(&self, id: WindowId) -> Result<()>;
     /// Fenêtres normales visibles (ni minimisées, ni le Dock), de la plus basse à la plus haute.
-    /// Vide si la plateforme n'expose pas l'empilement (Wayland).
+    /// Vide si la plateforme n'expose pas l'empilement (GNOME, Wayland générique).
+    ///
+    /// Le résultat est opaque, à rendre tel quel à `restore_stacking` : sous Wayland avec `dockcraft_dock_v1` v2, c'est la
+    /// sentinelle `[WindowId(u64::MAX)]` (la pile est mémorisée par le compositeur) et non une liste de fenêtres.
     fn stacking_order(&self) -> Result<Vec<WindowId>> {
         Ok(Vec::new())
     }
@@ -234,11 +241,12 @@ pub trait DesktopBackend: Send + Sync {
         Ok(None)
     }
     /// Indique si un bouton de la souris est actuellement enfoncé (pour fermer les menus au clic extérieur).
+    /// Sondé sous X11 et Windows ; `false` ailleurs.
     fn any_pointer_button_down(&self) -> bool {
         false
     }
-    /// Indice optionnel : rectangle (pixels physiques, absolu) de l'icône du Dock qui représente la
-    /// fenêtre `id`, exprimé dans la surface `dock_window`. Le compositeur s'en sert comme cible de
+    /// Indice optionnel : rectangle (pixels physiques, **local à la surface** `dock_window`, origine en haut à gauche)
+    /// de l'icône du Dock qui représente la fenêtre `id`. Le compositeur s'en sert comme cible de
     /// l'animation de minimisation (Wayland : `zwlr_foreign_toplevel_handle_v1.set_rectangle`).
     /// Par défaut : sans effet — un simple indice ne doit jamais faire échouer un backend qui l'ignore.
     fn set_window_icon_geometry(&self, _id: WindowId, _dock_window: NativeWindowId, _rect: PxRect) -> Result<()> {
