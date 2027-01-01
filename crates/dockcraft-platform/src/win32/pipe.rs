@@ -17,7 +17,11 @@ use std::{
         io::{AsRawHandle, FromRawHandle, RawHandle},
     },
     path::{Path, PathBuf},
-    sync::{Arc, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -40,6 +44,17 @@ use windows::{
 };
 
 const BUFFER: u32 = 64 * 1024;
+/// Connexions simultanées acceptées, comme le transport Unix.
+const MAX_CONNECTIONS: usize = 64;
+
+/// Décrémente le compteur de connexions à la fin du thread, quelle que soit la sortie.
+struct ConnectionSlot(Arc<AtomicUsize>);
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// `\\.\pipe\dockcraft-<nom d'utilisateur>` (caractères restreints à `[A-Za-z0-9_-]`).
 pub fn default_socket_path() -> PathBuf {
@@ -126,19 +141,36 @@ pub fn serve<H: Handler>(path: &Path, handler: Arc<H>) -> io::Result<JoinHandle<
         }
         Err(e) => return Err(e),
     };
+    let active = Arc::new(AtomicUsize::new(0));
     thread::Builder::new().name("dockcraft-ipc".into()).spawn(move || {
         loop {
             if let Err(e) = wait_for_client(&next) {
                 tracing::warn!("connexion IPC refusée: {e}");
             } else {
-                let connected = next;
-                let h = Arc::clone(&handler);
-                let _ = thread::Builder::new().name("dockcraft-ipc-conn".into()).spawn(move || serve_connection(connected, &*h));
-                // L'instance suivante est créée tout de suite pour ne jamais laisser le pipe sans écoute.
-                next = match create_instance(&name, &sd, false) {
-                    Ok(f) => f,
-                    Err(e) => return tracing::error!("IPC arrêtée, création du pipe impossible: {e}"),
+                // L'instance suivante est créée avant tout refus, pour ne jamais libérer le nom du pipe.
+                let following = match create_instance(&name, &sd, false) {
+                    Ok(f) => Some(f),
+                    Err(e) => {
+                        tracing::error!("IPC arrêtée, création du pipe impossible: {e}");
+                        None
+                    }
                 };
+                // Seul ce thread incrémente : le test puis l'ajout ne peuvent pas dépasser le plafond.
+                if active.load(Ordering::SeqCst) >= MAX_CONNECTIONS {
+                    tracing::warn!("connexion IPC refusée : {MAX_CONNECTIONS} connexions déjà ouvertes");
+                    drop(next);
+                } else {
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let slot = ConnectionSlot(Arc::clone(&active));
+                    let h = Arc::clone(&handler);
+                    let connected = next;
+                    let _ = thread::Builder::new().name("dockcraft-ipc-conn".into()).spawn(move || {
+                        let _slot = slot;
+                        serve_connection(connected, &*h);
+                    });
+                }
+                let Some(following) = following else { return };
+                next = following;
                 continue;
             }
             // Échec de `ConnectNamedPipe` : on garde la même instance et on réessaie après une pause.
@@ -201,5 +233,37 @@ mod tests {
         assert_eq!(r["echo"], "dock.state");
         let again = serve(&path, Arc::new(Echo));
         assert_eq!(again.unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    }
+
+    /// Ouvre une connexion et envoie une requête ; `None` si le serveur la ferme sans répondre.
+    fn connect(path: &Path) -> Option<BufReader<File>> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut pipe = loop {
+            match OpenOptions::new().read(true).write(true).open(path) {
+                Ok(f) => break f,
+                Err(e) => assert!(Instant::now() < deadline, "connexion impossible: {e}"),
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        writeln!(pipe, r#"{{"jsonrpc":"2.0","id":1,"method":"dock.state"}}"#).ok()?;
+        let mut reader = BufReader::new(pipe);
+        let mut line = String::new();
+        (reader.read_line(&mut line).ok()? > 0).then_some(reader)
+    }
+
+    #[test]
+    fn simultaneous_connections_are_capped() {
+        let path = PathBuf::from(format!(r"\\.\pipe\dockcraft-test-cap-{}", std::process::id()));
+        serve(&path, Arc::new(Echo)).unwrap();
+        let mut open: Vec<_> = (0..MAX_CONNECTIONS).map(|_| connect(&path).expect("sous le plafond")).collect();
+        assert!(connect(&path).is_none(), "la 65e connexion doit être refusée");
+
+        // Une place libérée redevient disponible.
+        open.pop();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while connect(&path).is_none() {
+            assert!(Instant::now() < deadline, "place jamais libérée");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
