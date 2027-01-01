@@ -40,7 +40,7 @@ pub use catalog::{APP_ID_SUFFIX, AppAction, AppEntry, WindowsCatalog};
 use std::{
     ffi::c_void,
     mem::size_of,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::AtomicBool, mpsc::Sender},
+    sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc::Sender},
 };
 
 use dockcraft_core::{DockPosition, PxRect, WindowId};
@@ -123,14 +123,13 @@ pub(crate) struct Inner {
     appbar: Mutex<appbar::State>,
     /// Zone cliquable courante (fenêtre, rectangles relatifs à la fenêtre).
     input: input::Shared,
-    input_thread_started: AtomicBool,
     /// Dernière région appliquée par `SetWindowRgn` (évite de la réappliquer à l'identique).
     region: Mutex<Option<(u64, Option<Vec<PxRect>>)>>,
 }
 
 impl Inner {
     fn new(index: Arc<WindowsCatalog>) -> Self {
-        Self { index, seen: Mutex::default(), appbar: Mutex::default(), input: Shared::default(), input_thread_started: AtomicBool::new(false), region: Mutex::default() }
+        Self { index, seen: Mutex::default(), appbar: Mutex::default(), input: Shared::default(), region: Mutex::default() }
     }
 }
 

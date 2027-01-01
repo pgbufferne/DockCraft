@@ -10,7 +10,8 @@
 //! * `off` : toute la fenêtre reste cliquable.
 
 use std::{
-    sync::{Arc, Mutex, OnceLock, atomic::Ordering},
+    io,
+    sync::{Arc, Mutex, OnceLock},
     thread,
     time::Duration,
 };
@@ -26,7 +27,17 @@ use super::{Inner, hwnd, lock};
 use crate::backend::Result;
 
 /// (fenêtre, rectangles cliquables relatifs à la fenêtre, en pixels).
-pub(super) type Shared = Arc<Mutex<Option<(u64, Vec<PxRect>)>>>;
+type Target = Option<(u64, Vec<PxRect>)>;
+
+/// Cible et état du thread sous le même verrou : il ne peut pas s'arrêter entre la publication d'une
+/// cible et la décision d'en démarrer un autre.
+#[derive(Default)]
+pub(super) struct Poller {
+    target: Target,
+    running: bool,
+}
+
+pub(super) type Shared = Arc<Mutex<Poller>>;
 
 const POLL: Duration = Duration::from_millis(16);
 
@@ -105,30 +116,49 @@ fn cursor_in_region(window: u64, rects: &[PxRect]) -> bool {
 }
 
 fn run(shared: Shared) {
-    let mut passthrough = false;
     let mut window = 0u64;
     loop {
         thread::sleep(POLL);
         if Arc::strong_count(&shared) == 1 {
             return; // le backend a disparu
         }
-        let state = lock(&shared).clone();
-        let want = match &state {
-            Some((w, rects)) => {
-                window = *w;
+        let target = {
+            let mut poller = lock(&shared);
+            match &poller.target {
                 // SAFETY : `IsWindow` accepte n'importe quelle valeur.
-                if !unsafe { IsWindow(Some(hwnd(window))) }.as_bool() {
+                Some((w, _)) if !unsafe { IsWindow(Some(hwnd(*w))) }.as_bool() => {
+                    // Fenêtre détruite : on s'arrête ; la prochaine publication relancera un thread.
+                    *poller = Poller::default();
                     return;
                 }
-                !cursor_in_region(window, rects)
+                target => target.clone(),
+            }
+        };
+        let want = match target {
+            Some((w, rects)) => {
+                window = w;
+                !cursor_in_region(w, &rects)
             }
             None => false,
         };
-        if want != passthrough && window != 0 {
+        if window != 0 {
+            // Sans effet si le style est déjà le bon ; ne pas le mémoriser ici, l'UI le modifie aussi.
             set_passthrough(window, want);
-            passthrough = want;
         }
     }
+}
+
+/// Publie la cible et (re)démarre le thread s'il ne tourne pas. Rend `true` si un thread a été lancé.
+fn publish(shared: &Shared, target: Target) -> io::Result<bool> {
+    let mut poller = lock(shared);
+    poller.target = target;
+    if poller.running || poller.target.is_none() {
+        return Ok(false);
+    }
+    let thread_shared = Arc::clone(shared);
+    thread::Builder::new().name("dockcraft-win32-input".into()).spawn(move || run(thread_shared))?;
+    poller.running = true;
+    Ok(true)
 }
 
 impl Inner {
@@ -148,16 +178,38 @@ impl Inner {
                 }
             }
             Mode::Layered => {
-                *lock(&self.input) = region.map(|r| (window, r.to_vec()));
+                publish(&self.input, region.map(|r| (window, r.to_vec())))?;
                 if region.is_none() {
                     set_passthrough(window, false);
-                }
-                if !self.input_thread_started.swap(true, Ordering::AcqRel) {
-                    let shared = Arc::clone(&self.input);
-                    thread::Builder::new().name("dockcraft-win32-input".into()).spawn(move || run(shared))?;
                 }
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    fn wait_until_stopped(shared: &Shared) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while lock(shared).running {
+            assert!(Instant::now() < deadline, "le thread ne s'est pas arrêté");
+            thread::sleep(POLL);
+        }
+    }
+
+    #[test]
+    fn thread_restarts_after_its_window_is_destroyed() {
+        let shared = Shared::default();
+        // Cet identifiant n’est pas une fenêtre : le thread s’arrête de lui-même.
+        let dead = Some((u64::MAX - 1, Vec::new()));
+        assert!(publish(&shared, dead.clone()).unwrap());
+        wait_until_stopped(&shared);
+        assert!(publish(&shared, dead).unwrap());
+        wait_until_stopped(&shared);
     }
 }
