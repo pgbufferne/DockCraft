@@ -38,8 +38,11 @@ pub fn run(args: RunArgs) -> Result<()> {
     host.request_repaint();
 
     // Bloque jusqu'à `dockcraft --quit` / « Quitter », ou jusqu'à l'arrêt du thread de rendu (le callback, et avec lui
-    // tous les émetteurs, est alors détruit : `recv` échoue).
-    let _ = quit_rx.recv();
-    host.stop();
-    Ok(())
+    // tous les émetteurs, est alors détruit : `recv` échoue). Dans ce second cas c'est une panne : code de sortie non nul.
+    // La fin du processus ferme le socket IPC ; le fichier orphelin est remplacé au lancement suivant.
+    if quit_rx.recv().is_ok() {
+        host.stop();
+        return Ok(());
+    }
+    host.wait().context("rendu du Dock interrompu")
 }

@@ -1,4 +1,4 @@
-//! Cycle de vie du binaire `dockcraft` sous Wayland : sortie débranchée.
+//! Cycle de vie du binaire `dockcraft` sous Wayland : sortie débranchée, compositeur tué, GPU inutilisable.
 //! Chaque test lance son propre sway headless (dossier d'exécution privé) : aucun script n'est nécessaire.
 //! Ignoré sans `sway`, `swaymsg`, `grim` et Vulkan logiciel (lavapipe).
 mod common;
@@ -110,6 +110,10 @@ impl Session {
             display.is_some() && ipc.is_some()
         });
         (sway, display.unwrap(), dir.join(ipc.unwrap()))
+    }
+
+    fn restart_sway(&mut self) {
+        (self.sway, self.display, self.swaysock) = Self::start_sway(&self.dir);
     }
 
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -243,4 +247,40 @@ fn the_dock_waits_for_an_output() {
     assert_alive(&s, &mut dock);
     assert!(s.request(&ipc::Command::Quit));
     assert!(s.wait_exit(&mut dock).success(), "{}", s.log());
+}
+
+fn killed_compositor(api: &str) {
+    let Some(_serial) = prerequisites() else { return };
+    let mut s = Session::new(&format!("kill-{api}"));
+    let mut dock = s.dock(&[("DOCKCRAFT_WGPU_BACKEND", api)]);
+    s.wait_running();
+    s.sway.0.kill().unwrap();
+    s.sway.0.wait().unwrap();
+    let status = s.wait_exit(&mut dock);
+    assert_eq!(status.code(), Some(1), "{status}\n{}", s.log());
+    assert!(UnixStream::connect(s.socket()).is_err(), "socket IPC encore tenu");
+    // La relance n'est pas bloquée par le fichier orphelin.
+    s.restart_sway();
+    let _again = s.dock(&[("DOCKCRAFT_WGPU_BACKEND", api)]);
+    s.wait_running();
+}
+
+#[test]
+fn a_killed_compositor_is_an_error_with_vulkan() {
+    killed_compositor("vulkan");
+}
+
+#[test]
+fn a_killed_compositor_is_an_error_with_opengl() {
+    killed_compositor("gl");
+}
+
+#[test]
+fn a_fatal_gpu_error_is_not_a_success() {
+    let Some(_serial) = prerequisites() else { return };
+    let s = Session::new("gpu");
+    let none = "/nonexistent.json";
+    let mut dock = s.dock(&[("VK_ICD_FILENAMES", none), ("VK_DRIVER_FILES", none), ("__EGL_VENDOR_LIBRARY_FILENAMES", none)]);
+    let status = s.wait_exit(&mut dock);
+    assert_eq!(status.code(), Some(1), "{status}\n{}", s.log());
 }

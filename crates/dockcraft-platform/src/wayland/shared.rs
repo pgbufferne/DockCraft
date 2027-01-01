@@ -75,6 +75,7 @@ pub struct Shared {
     pub last_sent: Option<DesktopSnapshot>,
     /// Rectangle du dock déclaré au compositeur (`dockcraft_dock_v1`) et sa réponse.
     pub zone: Option<super::dodge::DockZone>,
+    /// `false` dès que la connexion au compositeur est perdue (définitif).
     pub alive: bool,
     /// Retraits successifs de la surface du dock sans `configure` entre-temps : espace les recréations.
     pub reopen_attempts: u32,
@@ -205,6 +206,8 @@ pub enum HostEvent {
     Closed,
     /// La surface du dock a été retirée et une sortie est disponible : rappeler `host_handles` pour la recréer.
     Reopen,
+    /// La connexion au compositeur est perdue : l'hôte doit s'arrêter en erreur, sans rien redessiner.
+    Disconnected,
     /// Position d'un popup, relative à son parent (géométrie), annoncée par le compositeur (`xdg_popup.configure`) : sert à
     /// poser un sous-menu sur son parent. Précède le `Configure` correspondant.
     Placed {

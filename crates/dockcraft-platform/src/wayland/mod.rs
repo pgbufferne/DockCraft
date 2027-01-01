@@ -82,6 +82,11 @@ pub fn set_host_cursor(cursor: HostCursor) {
     }
 }
 
+/// `true` si la connexion au compositeur est perdue : l'hôte ne doit plus rien dessiner ni détruire côté GPU.
+pub fn connection_lost() -> bool {
+    current_inner().is_some_and(|i| !i.lock().alive)
+}
+
 /// Instance courante (`None` avant `connect`), pour les fonctions libres du module.
 pub(crate) fn current_inner() -> Option<Arc<Inner>> {
     CURRENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade()
@@ -95,6 +100,9 @@ pub fn host_events(tx: std::sync::mpsc::Sender<HostEvent>, wake: crate::backend:
     if let Some(d) = g.dock.as_ref().filter(|d| d.configured.is_some()) {
         let (w, h) = d.size();
         let _ = tx.send(HostEvent::Configure { size: (w as u32, h as u32), scale: d.scale });
+    }
+    if !g.alive {
+        let _ = tx.send(HostEvent::Disconnected); // perdue avant l'abonnement
     }
     g.host = Some(HostSink { tx, wake: wake.clone() });
     drop(g);
@@ -127,6 +135,9 @@ pub fn host_handles(output: Option<&str>) -> Result<WaylandHostHandles> {
     let inner = CURRENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade().ok_or_else(|| err_connection("backend Wayland non initialisé (appeler create_backend d'abord)"))?;
     let shell = inner.layer_shell.as_ref().ok_or_else(|| err_unsupported("wlr-layer-shell"))?;
     let mut g = inner.lock();
+    if !g.alive {
+        return Err(err_connection("connexion au compositeur perdue"));
+    }
     let lost = g.dock.as_ref().is_some_and(|d| d.lost);
     if lost && g.outputs.is_empty() {
         return Err(err_protocol("aucune sortie wl_output : surface du dock en attente"));
@@ -241,7 +252,17 @@ fn run_worker(index: Arc<DesktopIndex>, ready_tx: std::sync::mpsc::Sender<Result
             break;
         }
     }
-    inner.lock().alive = false;
+    // Compositeur disparu : sans ce signal, l'hôte attendrait des événements qui n'arriveront plus.
+    let host = {
+        let mut g = inner.lock();
+        g.alive = false;
+        g.host.clone()
+    };
+    if let Some(host) = host
+        && host.tx.send(HostEvent::Disconnected).is_ok()
+    {
+        (host.wake)();
+    }
 }
 
 fn init(index: Arc<DesktopIndex>, loop_handle: LoopHandle<'static, State>) -> Result<(State, EventQueue<State>, Connection)> {

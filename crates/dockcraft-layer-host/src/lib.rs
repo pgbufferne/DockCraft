@@ -20,7 +20,7 @@
 //! demandée par egui.
 //!
 //! Si le compositeur retire la surface du dock (sortie débranchée), l'hôte la recrée sur une sortie restante ou attend
-//! qu'il en revienne une.
+//! qu'il en revienne une. Si la connexion est perdue ou le GPU en échec, le thread s'arrête : voir [`LayerHost::wait`].
 
 mod keys;
 mod render;
@@ -43,8 +43,12 @@ use render::Init;
 pub enum HostError {
     #[error(transparent)]
     Backend(#[from] dockcraft_platform::BackendError),
-    #[error("initialisation GPU: {0}")]
+    #[error("erreur GPU: {0}")]
     Gpu(String),
+    #[error("connexion au compositeur perdue")]
+    Disconnected,
+    #[error("le thread de rendu a paniqué")]
+    Panicked,
 }
 
 /// API graphique sur laquelle wgpu s'appuie (le moteur reste egui-wgpu dans tous les cas).
@@ -85,13 +89,15 @@ pub(crate) enum Msg {
     Wake,
     /// egui demande un redessin du viewport `.0` dans `.1`.
     Repaint(egui::ViewportId, Duration),
+    /// Erreur irrécupérable signalée hors du thread de rendu (périphérique GPU perdu).
+    Fatal(String),
     Stop,
 }
 
 pub struct LayerHost {
     native_id: NativeWindowId,
     tx: Sender<Msg>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<Result<(), HostError>>>,
 }
 
 impl LayerHost {
@@ -121,11 +127,7 @@ impl LayerHost {
         let gpu_api = opts.gpu_api;
         let thread = std::thread::Builder::new()
             .name("dockcraft-layer-host".into())
-            .spawn(move || {
-                if let Err(e) = render::run(rx, tx_self, first, gpu_api) {
-                    tracing::error!("hôte layer-shell arrêté: {e}");
-                }
-            })
+            .spawn(move || render::run(rx, tx_self, first, gpu_api).inspect_err(|e| tracing::error!("hôte layer-shell arrêté: {e}")))
             .map_err(|e| HostError::Gpu(e.to_string()))?;
         Ok(Self { native_id, tx, thread: Some(thread) })
     }
@@ -142,19 +144,27 @@ impl LayerHost {
 
     /// Arrête le rendu (ferme aussi les surfaces secondaires) et attend la fin du thread.
     pub fn stop(mut self) {
-        self.shutdown();
+        let _ = self.shutdown();
     }
 
-    fn shutdown(&mut self) {
+    /// Attend que le rendu s'arrête **de lui-même** et en donne la cause : connexion au compositeur perdue, erreur GPU
+    /// fatale ou panique. À appeler quand le callback d'interface a été libéré ; pour arrêter l'hôte, voir [`Self::stop`].
+    pub fn wait(mut self) -> Result<(), HostError> {
+        self.join()
+    }
+
+    fn join(&mut self) -> Result<(), HostError> {
+        self.thread.take().map_or(Ok(()), |t| t.join().unwrap_or(Err(HostError::Panicked)))
+    }
+
+    fn shutdown(&mut self) -> Result<(), HostError> {
         let _ = self.tx.send(Msg::Stop);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
+        self.join()
     }
 }
 
 impl Drop for LayerHost {
     fn drop(&mut self) {
-        self.shutdown();
+        let _ = self.shutdown();
     }
 }

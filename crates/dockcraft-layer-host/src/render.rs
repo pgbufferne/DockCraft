@@ -27,8 +27,8 @@ use std::{
 use dockcraft_platform::{
     WakeFn,
     wayland::{
-        CursorIcon, HostButton, HostCursor, HostEvent, HostModifiers, PopupSpec, ToplevelSpec, buffer_size, close_surface, dock_rect, host_handles, open_overlay, open_popup, open_toplevel,
-        set_surface_cursor,
+        CursorIcon, HostButton, HostCursor, HostEvent, HostModifiers, PopupSpec, ToplevelSpec, buffer_size, close_surface, connection_lost, dock_rect, host_handles, open_overlay, open_popup,
+        open_toplevel, set_surface_cursor,
     },
 };
 use egui::{ViewportId, ViewportIdPair};
@@ -451,6 +451,8 @@ struct Rt {
     repeat: Option<Repeat>,
     /// Textures à libérer après une image réellement présentée (elles survivent à une image sautée).
     pending_free: Vec<egui::TextureId>,
+    /// Vers la boucle : perte du périphérique GPU.
+    tx: Sender<Msg>,
 }
 
 impl Surf {
@@ -573,6 +575,12 @@ impl Surf {
                     )?,
                     None => {
                         let (g, surf) = init_gpu(display, surface, rt.api)?;
+                        let tx = rt.tx.clone();
+                        g.device.set_device_lost_callback(move |reason, message| {
+                            if reason != wgpu::DeviceLostReason::Destroyed {
+                                let _ = tx.send(Msg::Fatal(format!("périphérique GPU perdu : {message}")));
+                            }
+                        });
                         rt.gpu = Some(g);
                         surf
                     }
@@ -680,6 +688,7 @@ impl Surf {
                     self.dismissed = true;
                 }
                 HostEvent::Reopen => self.reopen = self.lost,
+                HostEvent::Disconnected => return Err(HostError::Disconnected),
             }
             self.dirty = true;
         }
@@ -732,7 +741,7 @@ impl Host {
         let ctx = egui::Context::default();
         // Sans cela, `show_viewport_immediate` incruste le viewport dans la surface du dock (donc rogné).
         ctx.set_embed_viewports(false);
-        let rt = Rt { gpu: None, api, renderer: None, format: None, xkb: Xkb::new(), repeat_cfg: (0, 0), repeat: None, pending_free: Vec::new() };
+        let rt = Rt { gpu: None, api, renderer: None, format: None, xkb: Xkb::new(), repeat_cfg: (0, 0), repeat: None, pending_free: Vec::new(), tx: tx_self.clone() };
         let mut main = Surf::new(first.key, ViewportId::ROOT, Role::Dock, 0, (first.display, first.surface), first.rx_host, egui::Vec2::ZERO);
         main.repaint_at = Some(Instant::now());
         Self {
@@ -887,8 +896,18 @@ impl Host {
         self.main_ui = None;
         let mut surfs = std::mem::take(&mut self.surfs);
         surfs.sort_by_key(|s| std::cmp::Reverse(s.seq));
-        for s in surfs {
+        // Connexion perdue : les pilotes peuvent planter en détruisant une swapchain orpheline. Le processus va
+        // s'arrêter, le noyau et le système reprennent tout.
+        let abandon = connection_lost();
+        for mut s in surfs {
+            if abandon {
+                std::mem::forget(s.gpu.take());
+            }
             s.finish();
+        }
+        if abandon {
+            std::mem::forget(self.rt.renderer.take());
+            std::mem::forget(self.rt.gpu.take());
         }
         self.rt.renderer = None;
         self.rt.gpu = None;
@@ -1118,6 +1137,10 @@ impl Host {
         let (Some(shared), Some(renderer)) = (shared.as_ref(), renderer.as_mut()) else { return Ok(()) };
         let s = &mut self.surfs[idx];
         let Some(g) = s.gpu.as_mut() else { return Ok(()) };
+        // Dessiner sur une connexion morte fait échouer (voire planter) les pilotes.
+        if connection_lost() {
+            return Err(HostError::Disconnected);
+        }
         let frame_started = Instant::now();
 
         // wgpu 30 : get_current_texture retourne un enum CurrentSurfaceTexture, plus un Result.
@@ -1306,6 +1329,10 @@ pub(crate) fn run(rx: Receiver<Msg>, tx_self: Sender<Msg>, first: Init, api: Gpu
             handled += 1;
             match m {
                 Msg::Stop => break 'main,
+                Msg::Fatal(e) => {
+                    result = Err(gpu(e));
+                    break 'main;
+                }
                 Msg::Repaint(viewport, delay) => host.borrow_mut().request_repaint(viewport, delay),
                 Msg::Wake => {}
             }
@@ -1489,6 +1516,15 @@ mod tests {
         host.recover_dock();
         assert!(!host.reap(), "le dock n'est pas détruit : il attend une nouvelle surface");
         assert!(host.surfs[0].lost && host.surfs.len() == 1, "le popup qu'il portait est fermé");
+    }
+
+    #[test]
+    fn a_lost_connection_stops_the_host_with_an_error() {
+        let mut host = host_with_popups(&[]);
+        let (tx, rx) = mpsc::channel();
+        host.surfs[0].rx_host = rx;
+        tx.send(HostEvent::Disconnected).unwrap();
+        assert!(matches!(host.drain_all(), Err(HostError::Disconnected)));
     }
 
     #[test]
