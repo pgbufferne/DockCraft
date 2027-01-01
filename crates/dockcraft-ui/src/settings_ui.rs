@@ -14,7 +14,7 @@ use std::{
 use dockcraft_core::{
     Config, DockPosition, HideMode, ThemeMode,
     config::{ICON_SIZE_RANGE, MAGNIFICATION_RANGE, MAX_RECENT_APPS, OPACITY_RANGE, REVEAL_DELAY_RANGE, RenderBackend},
-    i18n::{self, LocaleMeta},
+    i18n::{self, LocaleMeta, Strings},
     ipc::Command,
 };
 use dockcraft_platform::{autostart, ipc_transport, launch};
@@ -603,6 +603,15 @@ fn tab_windows(ui: &mut Ui, c: &Colors, cfg: &mut Config, positioning: bool) {
 fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset_confirm: &mut bool, ipc_alive: &mut (Instant, bool)) {
     let s = dockcraft_core::i18n::strings(&cfg.dock.language);
 
+    startup_section(ui, c, s);
+    render_section(ui, c, s, cfg);
+    config_file_section(ui, c, s, cfg, env);
+    remote_section(ui, c, s, env, ipc_alive);
+    reset_section(ui, c, s, cfg, reset_confirm);
+    about_section(ui, c, s, cfg, env);
+}
+
+fn startup_section(ui: &mut Ui, c: &Colors, s: &Strings) {
     section_title(ui, c, s.section_startup);
     card(ui, c, |ui| {
         let mut enabled = autostart::is_enabled();
@@ -614,7 +623,9 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             tracing::warn!("démarrage automatique: {e}");
         }
     });
+}
 
+fn render_section(ui: &mut Ui, c: &Colors, s: &Strings, cfg: &mut Config) {
     section_title(ui, c, s.section_render);
     card(ui, c, |ui| {
         row(ui, c, s.label_render, Some(s.hint_render), |ui| {
@@ -625,7 +636,9 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             warning(ui, c, s.warn_render_wgpu);
         }
     });
+}
 
+fn config_file_section(ui: &mut Ui, c: &Colors, s: &Strings, cfg: &Config, env: &PrefsEnv) {
     section_title(ui, c, s.section_config_file);
     card(ui, c, |ui| {
         ui.add(egui::Label::new(RichText::new(env.config_path.display().to_string()).monospace().size(12.5).color(c.text)).selectable(true));
@@ -647,7 +660,9 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             warning(ui, c, err);
         }
     });
+}
 
+fn remote_section(ui: &mut Ui, c: &Colors, s: &Strings, env: &PrefsEnv, ipc_alive: &mut (Instant, bool)) {
     section_title(ui, c, s.section_remote);
     card(ui, c, |ui| {
         if ipc_alive.0.elapsed() > Duration::from_secs(1) {
@@ -667,7 +682,9 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
         ui.add(egui::Label::new(RichText::new("dockcraft --state | --pin <app> | --badge <app> <n> | --bounce <app> | --prefs | --reload").monospace().size(11.5).color(c.dim)).selectable(true));
         ui.label(RichText::new(s.backend_line.replace("{backend}", env.backend)).size(11.5).color(c.dim));
     });
+}
 
+fn reset_section(ui: &mut Ui, c: &Colors, s: &Strings, cfg: &mut Config, reset_confirm: &mut bool) {
     section_title(ui, c, s.section_reset);
     card(ui, c, |ui| {
         if *reset_confirm {
@@ -685,6 +702,9 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
             *reset_confirm = true;
         }
     });
+}
+
+fn about_section(ui: &mut Ui, c: &Colors, s: &Strings, cfg: &Config, env: &PrefsEnv) {
     section_title(ui, c, s.section_about);
     card(ui, c, |ui| {
         ui.horizontal(|ui| {
