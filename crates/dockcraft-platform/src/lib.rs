@@ -16,6 +16,7 @@ pub mod backend;
 #[cfg(unix)]
 pub mod desktop_entry;
 pub mod dialog;
+pub mod files;
 #[cfg(all(target_os = "linux", feature = "gnome"))]
 pub mod gnome;
 #[cfg(unix)]

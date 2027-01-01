@@ -7,7 +7,7 @@ use std::{
 };
 
 use dockcraft_core::{DockPosition, IconRef, config::StackDisplay};
-use dockcraft_platform::DesktopBackend;
+use dockcraft_platform::{DesktopBackend, files};
 use egui::{Align2, Color32, CornerRadius, FontId, Key, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportBuilder, ViewportId, pos2, vec2};
 
 use crate::icons::IconLoader;
@@ -243,23 +243,14 @@ fn read_entries(folder: &Path) -> Vec<StackEntry> {
             }
             let path = e.path();
             let link_meta = fs::symlink_metadata(&path).ok()?;
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                if link_meta.file_attributes() & (0x2 | 0x4) != 0 {
-                    return None;
-                }
+            if files::has_hidden_attribute(&link_meta) {
+                return None;
             }
-            #[cfg(not(windows))]
-            let _ = link_meta; // Windows seul lit les attributs « caché » / « système »
             let meta = fs::metadata(&path).ok()?;
             let is_dir = meta.is_dir();
             let modified = meta.modified().ok().unwrap_or(SystemTime::UNIX_EPOCH);
             let fallback_icon = IconRef::Named(icon_name_for(&path, is_dir).to_owned());
-            #[cfg(windows)]
-            let native_icon = IconRef::Named(path.to_string_lossy().into_owned());
-            #[cfg(not(windows))]
-            let native_icon = fallback_icon.clone();
+            let native_icon = files::native_icon(&path, &fallback_icon);
             let name = strip_shortcut_ext(&raw_name);
             Some(StackEntry { name, path, native_icon, fallback_icon, is_dir, modified })
         })
