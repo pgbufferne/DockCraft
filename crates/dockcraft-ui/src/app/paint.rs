@@ -7,8 +7,8 @@
 mod finish;
 mod hidden;
 mod hover;
-mod intent;
 mod icon;
+mod intent;
 mod strip;
 
 use std::{
@@ -25,8 +25,8 @@ use crate::{
     visibility::{Inputs, Zone},
 };
 
-use self::{hover::draw_label_bubble, strip::Fit};
 pub(super) use self::intent::HoverIntent;
+use self::{hover::draw_label_bubble, strip::Fit};
 use super::{BOUNCE_SECONDS, DockApp, menus::MenuTarget};
 
 impl DockApp {
