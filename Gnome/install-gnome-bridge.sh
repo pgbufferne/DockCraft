@@ -2,12 +2,12 @@
 # Installe et active l'extension GNOME Shell « DockCraft Bridge » pour l'utilisateur courant.
 # Installs and enables the "DockCraft Bridge" GNOME Shell extension for the current user.
 #
-#   scripts/install-gnome-bridge.sh [--no-enable] [--uninstall] [-h|--help]
+#   Gnome/install-gnome-bridge.sh [--no-enable] [--uninstall] [-h|--help]
 set -euo pipefail
 
 UUID="dockcraft-bridge@dockcraft.local"
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SRC="$ROOT/extensions/gnome-shell/$UUID"
+# extension.js et metadata.json sont à côté de ce script (dépôt et archive .tar.gz).
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEST="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/$UUID"
 TESTED_MAJORS="46 47 48"
 
