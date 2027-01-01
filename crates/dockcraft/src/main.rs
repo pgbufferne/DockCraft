@@ -20,7 +20,7 @@ use dockcraft_ui::{PrefsArgs, RunArgs};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
-#[command(name = "dockcraft", version, about = "Dock de bureau en Rust pur (Linux X11 et Windows)")]
+#[command(name = "dockcraft", version, about = "Dock de bureau en Rust pur (Linux X11 et Wayland, Windows)")]
 struct Cli {
     /// Épingle une application (ex. `firefox` ou `firefox.desktop` sous Linux, `Firefox.lnk` sous Windows).
     #[arg(long, value_name = "APP")]
@@ -53,11 +53,11 @@ struct Cli {
     #[arg(long, value_name = "FICHIER")]
     config: Option<PathBuf>,
     /// Backend de bureau : `auto` (défaut : Wayland si le compositeur annonce layer-shell et foreign-toplevel, sinon X11),
-    /// `x11` ou `wayland`. Sans cette option, la variable `DOCKCRAFT_BACKEND` est lue.
-    #[arg(long, value_name = "AUTO|X11|WAYLAND", value_parser = parse_backend)]
+    /// `x11`, `wayland` ou `gnome` (pont GNOME Shell). Sans cette option, la variable `DOCKCRAFT_BACKEND` est lue.
+    #[arg(long, value_name = "AUTO|X11|WAYLAND|GNOME", value_parser = parse_backend)]
     backend: Option<BackendChoice>,
     /// Moteur de rendu pour cette exécution : `glow` (léger) ou `wgpu` (dépannage). Sans cette option, celui de
-    /// config.toml est utilisé.
+    /// config.toml est utilisé. Sous Wayland, choisit l'API de wgpu : `glow` → OpenGL ES, `wgpu` → Vulkan, sans repli.
     #[arg(long, value_name = "MOTEUR")]
     renderer: Option<String>,
 }
@@ -101,6 +101,29 @@ impl Cli {
             _ => bail!("une seule commande à la fois (--pin, --unpin, --badge, --bounce, --reload, --state, --prefs, --quit)"),
         }
     }
+}
+
+/// Sous Wayland, `--renderer` choisit l'API graphique par `DOCKCRAFT_WGPU_BACKEND`, lue par l'hôte layer-shell : modifier
+/// `config.render.backend` le figerait dans config.toml à la première sauvegarde du Dock. La variable ne pouvant pas être
+/// modifiée dans ce processus sans `unsafe`, on le remplace par une copie de lui-même qui la reçoit.
+/// Ne retourne `Ok` que si la variable a déjà la bonne valeur (donc dans le processus relancé).
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+fn force_wayland_api(renderer: RenderBackend) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+
+    const VAR: &str = "DOCKCRAFT_WGPU_BACKEND";
+    let api = match renderer {
+        RenderBackend::Glow => "gl",
+        RenderBackend::Wgpu => "vulkan",
+    };
+    if std::env::var_os(VAR).is_some_and(|v| v == api) {
+        tracing::info!("API graphique imposée par --renderer : {VAR}={api} (prime sur render.backend)");
+        return Ok(());
+    }
+    let exe = std::env::current_exe().context("chemin de l'exécutable")?;
+    // `exec` ne retourne qu'en cas d'échec.
+    let error = std::process::Command::new(exe).args(std::env::args_os().skip(1)).env(VAR, api).exec();
+    Err(error).context("relance du Dock pour appliquer --renderer")
 }
 
 /// Un Dock répond-il déjà sur ce socket ? Évite de démarrer une seconde instance (autostart + lancement manuel, par exemple).
@@ -163,9 +186,12 @@ fn main() -> Result<()> {
     let backend = create_backend_with(index.clone(), backend_choice).context("connexion au serveur d'affichage")?;
 
     // Session Wayland : le Dock est dessiné par `dockcraft-layer-host` (egui + wgpu dans une surface layer-shell), sans
-    // eframe ni winit. Le moteur de rendu (glow / wgpu) et son repli ne s'appliquent donc pas.
+    // eframe ni winit. Le repli automatique de glow vers wgpu ne s'applique donc pas.
     #[cfg(all(target_os = "linux", feature = "wayland"))]
     if backend.name() == "wayland" {
+        if let Some(forced) = forced_renderer {
+            force_wayland_api(forced)?;
+        }
         tracing::info!("backend « wayland », rendu wgpu (layer-shell), configuration {}", config_path.display());
         return wayland_host::run(RunArgs { config_path, config, backend, index, socket_path: Some(socket) });
     }
