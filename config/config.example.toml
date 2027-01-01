@@ -10,7 +10,7 @@
 #    (seule exception : hover_window_preview, qui retombe sur "off") ; les noms s'écrivent en minuscules ;
 #  - un fichier invalide est ignoré : la configuration courante est conservée et l'erreur est signalée.
 #
-# Le choix du backend de fenêtres (X11 ou Wayland) n'est pas dans ce fichier : option --backend auto|x11|wayland
+# Le choix du backend de fenêtres (X11, Wayland ou GNOME) n'est pas dans ce fichier : option --backend auto|x11|wayland|gnome
 # ou variable DOCKCRAFT_BACKEND. Le moteur de rendu, lui, se règle ci-dessous dans [render].
 
 # Applications épinglées (identifiants .desktop), dans l'ordre. Les absentes du système sont ignorées.
@@ -38,7 +38,9 @@ position = "bottom"              # top | bottom | left | right
 monitor_index = 0                # 0 = écran principal ; puis les autres écrans
 hide_mode = "always_visible"     # always_visible | auto_hide | intelligent_dodge
 reveal_delay_ms = 150            # 0 – 2000 : contact du bord avant réapparition
-language = "auto"                # auto | fr | en   (auto : langue du système, anglais par défaut)
+language = "auto"                # auto | fr | en | de | es   (auto : langue du système, anglais par défaut)
+                                 # de et es demandent leur fichier locales/<code>.toml (fourni dans les archives
+                                 # .tar.gz / .zip ; sinon à copier dans ~/.config/dockcraft/locales/)
 
 # ── Fenêtres & zones ──
 active_click_action = "none"     # none | minimize_active | minimize_all : clic sur l'icône d'une app déjà active
