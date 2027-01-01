@@ -320,31 +320,12 @@ impl DesktopBackend for WindowsBackend {
         Ok(())
     }
 
+    /// `WM_CLOSE` seulement. Windows le refuse pour une fenêtre plus privilégiée (UIPI) : on rend l'erreur sans
+    /// contourner cette protection.
     fn close_window(&self, id: WindowId) -> Result<()> {
-        let h = hwnd(id.0);
-        // SAFETY : `h` est un HWND obtenu via EnumWindows.
-        unsafe {
-            if !IsWindow(Some(h)).as_bool() {
-                return Err(BackendError::NoSuchWindow(id.0));
-            }
-            if PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)).is_err() {
-                // Repli dynamique via user32.dll!EndTask pour les fenêtres élevées (ex. Gestionnaire des tâches).
-                unsafe extern "system" {
-                    fn GetModuleHandleA(lp_module_name: *const u8) -> *mut std::ffi::c_void;
-                    fn GetProcAddress(h_module: *mut std::ffi::c_void, lp_proc_name: *const u8) -> *mut std::ffi::c_void;
-                }
-                let user32 = GetModuleHandleA(c"user32.dll".as_ptr().cast());
-                let proc = if user32.is_null() { std::ptr::null_mut() } else { GetProcAddress(user32, c"EndTask".as_ptr().cast()) };
-                if proc.is_null() {
-                    return Err(BackendError::Protocol("EndTask introuvable".into()));
-                }
-                let end_task: unsafe extern "system" fn(HWND, windows::core::BOOL, windows::core::BOOL) -> windows::core::BOOL = std::mem::transmute(proc);
-                if !end_task(h, false.into(), false.into()).as_bool() {
-                    return Err(BackendError::Protocol("EndTask refusé".into()));
-                }
-            }
-        }
-        Ok(())
+        let h = self.live(id)?;
+        // SAFETY : appel Win32 sans pointeur.
+        unsafe { PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0)) }.map_err(|e| BackendError::Protocol(format!("WM_CLOSE refusé (fenêtre élevée ?) : {e}")))
     }
 
     fn window_icon(&self, id: WindowId, min_size: u32) -> Result<Option<IconImage>> {
