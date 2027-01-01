@@ -269,202 +269,130 @@ impl DockModel {
     /// d'une même application en Zone 3 sont automatiquement regroupées sous une seule icône avec badge.
     pub fn build_layout_with_capacity(&self, cfg: &Config, catalog: &dyn AppCatalog, max_items: Option<usize>, lang: &Option<String>) -> DockLayout {
         let active_key = self.active.and_then(|id| self.windows.iter().find(|w| w.id == id)).map(group_key);
-        let mut by_group: Vec<(String, Vec<&WindowInfo>)> = Vec::new();
-        for w in &self.windows {
-            let k = group_key(w);
-            match by_group.iter_mut().find(|(gk, _v)| *gk == k) {
-                Some((_gk, v)) => v.push(w),
-                None => by_group.push((k, vec![w])),
-            }
-        }
-        let group_of = |key: &str| by_group.iter().find(|(k, _v)| k == key).map(|(_k, v)| v);
-        let ids = |v: &Vec<&WindowInfo>| v.iter().map(|w| w.id).collect::<Vec<WindowId>>();
-
+        let by_group = group_windows(&self.windows);
         let s = crate::i18n::strings(lang);
         let mut layout = DockLayout::default();
 
         // Zone 1 : lanceur + épinglées.
-        layout.zone1.push(DockItem {
-            key: "launcher".into(),
-            kind: ItemKind::Launcher,
-            label: s.applications.to_owned(),
-            app_id: None,
-            icon: IconRef::Named("view-app-grid-symbolic".into()),
-            running: false,
-            active: false,
-            badge: 0,
-            windows: vec![],
-            folder: None,
-            stack_display: None,
-        });
+        layout.zone1.push(launcher_item(s.applications.to_owned()));
+        self.push_pinned_apps(&mut layout.zone1, catalog, &by_group, active_key.as_deref());
+        // Zone 2 : toutes les applications actives non épinglées, suivies de max 3 récentes fermées.
+        let pinned: HashSet<&str> = self.pinned.iter().map(String::as_str).collect();
+        self.push_running_apps(&mut layout.zone2, catalog, &by_group, &pinned, active_key.as_deref());
+        self.push_background_apps(&mut layout.zone2, catalog, &pinned);
+        if cfg.dock.show_recent_apps {
+            self.push_closed_recent_apps(&mut layout.zone2, catalog, &pinned);
+        }
+        // Zone 3 : piles, fenêtres minimisées (regroupées par appli si manque de place), corbeille.
+        push_stacks(&mut layout.zone3, cfg);
+        self.push_minimized(&mut layout, cfg, catalog, max_items);
+        layout.zone3.push(self.trash_item(s.trash.to_owned()));
+        layout
+    }
+
+    fn push_pinned_apps(&self, zone: &mut Vec<DockItem>, catalog: &dyn AppCatalog, by_group: &WindowGroups<'_>, active_key: Option<&str>) {
         for app in &self.pinned {
             if !catalog.is_installed(app) {
                 continue;
             }
-            let wins = group_of(app).map(ids).unwrap_or_default();
+            let wins = by_group.iter().find(|(k, _v)| k == app).map(|(_k, v)| window_ids(v)).unwrap_or_default();
             let is_bg = self.background_apps.contains(app);
-            layout.zone1.push(DockItem {
+            zone.push(DockItem {
                 key: format!("app:{app}"),
                 kind: ItemKind::App,
-                label: catalog.label(app).unwrap_or_else(|| app.trim_end_matches(".desktop").to_owned()),
+                label: catalog_label(catalog, app),
                 app_id: Some(app.clone()),
-                icon: IconRef::Named(catalog.icon_name(app).unwrap_or_else(|| "application-x-executable".into())),
+                icon: catalog_icon(catalog, app),
                 running: !wins.is_empty() || is_bg,
-                active: active_key.as_deref() == Some(app.as_str()),
+                active: active_key == Some(app.as_str()),
                 badge: self.badges.get(app).copied().unwrap_or(0),
                 windows: wins,
                 folder: None,
                 stack_display: None,
             });
         }
-        // Zone 2 : toutes les applications actives non épinglées, suivies de max 3 récentes fermées.
-        let pinned: HashSet<&str> = self.pinned.iter().map(String::as_str).collect();
+    }
+
+    /// Applications non épinglées ayant au moins une fenêtre, dans l'ordre de `recent`.
+    fn push_running_apps(&self, zone: &mut Vec<DockItem>, catalog: &dyn AppCatalog, by_group: &WindowGroups<'_>, pinned: &HashSet<&str>, active_key: Option<&str>) {
         for key in &self.recent {
             if pinned.contains(key.as_str()) {
                 continue;
             }
-            let Some(group) = group_of(key) else { continue };
+            let Some((_k, group)) = by_group.iter().find(|(k, _v)| k == key) else { continue };
             let Some(&first) = group.first() else { continue };
             let app_id = first.app_id.clone();
-            let label = app_id.as_deref().and_then(|a| catalog.label(a)).or_else(|| first.wm_class.clone()).unwrap_or_else(|| first.title.clone());
-            let icon = app_id.as_deref().and_then(|a| catalog.icon_name(a)).map(IconRef::Named).unwrap_or(IconRef::Window(first.id));
-            layout.zone2.push(DockItem {
+            zone.push(DockItem {
                 key: format!("run:{key}"),
                 kind: ItemKind::App,
-                label,
+                label: window_app_label(catalog, first),
                 badge: app_id.as_ref().and_then(|a| self.badges.get(a)).copied().unwrap_or(0),
                 app_id,
-                icon,
+                icon: window_icon(catalog, first),
                 running: true,
-                active: active_key.as_deref() == Some(key.as_str()),
-                windows: ids(group),
+                active: active_key == Some(key.as_str()),
+                windows: window_ids(group),
                 folder: None,
                 stack_display: None,
             });
         }
-        // Applications en arrière-plan / systray (sans fenêtre visible) : zone 2,
-        // ni épinglées ni déjà présentes via une fenêtre. Cliquer dessus relancera
-        // (ou ramènera) l'application.
+    }
+
+    /// Applications en arrière-plan / systray (sans fenêtre visible) : zone 2,
+    /// ni épinglées ni déjà présentes via une fenêtre. Cliquer dessus relancera
+    /// (ou ramènera) l'application.
+    fn push_background_apps(&self, zone: &mut Vec<DockItem>, catalog: &dyn AppCatalog, pinned: &HashSet<&str>) {
         let mut bg_sorted: Vec<&AppId> = self.background_apps.iter().filter(|a| !pinned.contains(a.as_str()) && catalog.is_installed(a)).collect();
         bg_sorted.sort();
         for app in bg_sorted {
-            layout.zone2.push(DockItem {
-                key: format!("bg:{app}"),
-                kind: ItemKind::App,
-                label: catalog.label(app).unwrap_or_else(|| app.trim_end_matches(".desktop").to_owned()),
-                app_id: Some(app.clone()),
-                icon: IconRef::Named(catalog.icon_name(app).unwrap_or_else(|| "application-x-executable".into())),
-                running: true,
-                active: false,
-                badge: self.badges.get(app).copied().unwrap_or(0),
-                windows: vec![],
-                folder: None,
-                stack_display: None,
-            });
+            zone.push(self.windowless_app_item(catalog, app, format!("bg:{app}"), true));
         }
-        if cfg.dock.show_recent_apps {
-            for app in self.closed_recent.iter().filter(|a| !pinned.contains(a.as_str()) && catalog.is_installed(a)).take(MAX_RECENT_APPS) {
-                layout.zone2.push(DockItem {
-                    key: format!("recent:{app}"),
-                    kind: ItemKind::App,
-                    label: catalog.label(app).unwrap_or_else(|| app.trim_end_matches(".desktop").to_owned()),
-                    app_id: Some(app.clone()),
-                    icon: IconRef::Named(catalog.icon_name(app).unwrap_or_else(|| "application-x-executable".into())),
-                    running: false,
-                    active: false,
-                    badge: self.badges.get(app).copied().unwrap_or(0),
-                    windows: vec![],
-                    folder: None,
-                    stack_display: None,
-                });
-            }
+    }
+
+    fn push_closed_recent_apps(&self, zone: &mut Vec<DockItem>, catalog: &dyn AppCatalog, pinned: &HashSet<&str>) {
+        for app in self.closed_recent.iter().filter(|a| !pinned.contains(a.as_str()) && catalog.is_installed(a)).take(MAX_RECENT_APPS) {
+            zone.push(self.windowless_app_item(catalog, app, format!("recent:{app}"), false));
         }
-        // Zone 3 : piles, fenêtres minimisées (regroupées par appli si manque de place), corbeille.
-        for s in &cfg.stacks {
-            let path = expand_tilde(&s.path);
-            let label = s.label.clone().or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| s.path.clone());
-            layout.zone3.push(DockItem {
-                key: format!("stack:{}", s.path),
-                kind: ItemKind::Stack,
-                label,
-                app_id: None,
-                icon: IconRef::Named("folder".into()),
-                running: false,
-                active: false,
-                badge: 0,
-                windows: vec![],
-                folder: Some(path),
-                stack_display: Some(s.display),
-            });
+    }
+
+    fn windowless_app_item(&self, catalog: &dyn AppCatalog, app: &AppId, key: String, running: bool) -> DockItem {
+        DockItem {
+            key,
+            kind: ItemKind::App,
+            label: catalog_label(catalog, app),
+            app_id: Some(app.clone()),
+            icon: catalog_icon(catalog, app),
+            running,
+            active: false,
+            badge: self.badges.get(app).copied().unwrap_or(0),
+            windows: vec![],
+            folder: None,
+            stack_display: None,
         }
+    }
+
+    /// Fenêtres réduites en zone 3 ; à appeler après les piles, pour que la capacité restante soit juste.
+    fn push_minimized(&self, layout: &mut DockLayout, cfg: &Config, catalog: &dyn AppCatalog, max_items: Option<usize>) {
         let min_windows: Vec<&WindowInfo> = self.windows.iter().filter(|w| w.minimized && !cfg.dock.minimize_to_app_icon).collect();
+        // +1 : la corbeille, ajoutée ensuite.
         let ungrouped_total = layout.zone1.len() + layout.zone2.len() + layout.zone3.len() + min_windows.len() + 1;
         let should_group_minimized = max_items.is_some_and(|cap| ungrouped_total > cap);
         if should_group_minimized {
-            let mut min_groups: Vec<(String, Vec<&WindowInfo>)> = Vec::new();
-            for w in min_windows {
-                let k = group_key(w);
-                match min_groups.iter_mut().find(|(gk, _v)| *gk == k) {
-                    Some((_gk, v)) => v.push(w),
-                    None => min_groups.push((k, vec![w])),
-                }
-            }
-            for (k, group) in min_groups {
+            for (k, group) in group_windows(min_windows) {
                 let Some(&first) = group.first() else { continue };
-                let icon = first.app_id.as_deref().and_then(|a| catalog.icon_name(a)).map(IconRef::Named).unwrap_or(IconRef::Window(first.id));
-                if group.len() == 1 {
-                    layout.zone3.push(DockItem {
-                        key: format!("min:{}", first.id.0),
-                        kind: ItemKind::Minimized,
-                        label: first.title.clone(),
-                        app_id: first.app_id.clone(),
-                        icon,
-                        running: false,
-                        active: false,
-                        badge: 0,
-                        windows: vec![first.id],
-                        folder: None,
-                        stack_display: None,
-                    });
-                } else {
-                    let app_label = first.app_id.as_deref().and_then(|a| catalog.label(a)).or_else(|| first.wm_class.clone()).unwrap_or_else(|| first.title.clone());
-                    layout.zone3.push(DockItem {
-                        key: format!("min-group:{k}"),
-                        kind: ItemKind::Minimized,
-                        label: format!("{app_label} ({})", group.len()),
-                        app_id: first.app_id.clone(),
-                        icon,
-                        running: false,
-                        active: false,
-                        badge: group.len() as u32,
-                        windows: ids(&group),
-                        folder: None,
-                        stack_display: None,
-                    });
-                }
+                let item = if group.len() == 1 { minimized_item(catalog, first) } else { minimized_group_item(catalog, &k, first, &group) };
+                layout.zone3.push(item);
             }
         } else {
-            for w in min_windows {
-                let icon = w.app_id.as_deref().and_then(|a| catalog.icon_name(a)).map(IconRef::Named).unwrap_or(IconRef::Window(w.id));
-                layout.zone3.push(DockItem {
-                    key: format!("min:{}", w.id.0),
-                    kind: ItemKind::Minimized,
-                    label: w.title.clone(),
-                    app_id: w.app_id.clone(),
-                    icon,
-                    running: false,
-                    active: false,
-                    badge: 0,
-                    windows: vec![w.id],
-                    folder: None,
-                    stack_display: None,
-                });
-            }
+            layout.zone3.extend(min_windows.into_iter().map(|w| minimized_item(catalog, w)));
         }
-        layout.zone3.push(DockItem {
+    }
+
+    fn trash_item(&self, label: String) -> DockItem {
+        DockItem {
             key: "trash".into(),
             kind: ItemKind::Trash,
-            label: s.trash.to_owned(),
+            label,
             app_id: None,
             icon: IconRef::Named(if self.trash_full { "user-trash-full" } else { "user-trash" }.into()),
             running: false,
@@ -473,10 +401,116 @@ impl DockModel {
             windows: vec![],
             folder: None,
             stack_display: None,
-        });
-        layout
+        }
     }
 }
+
+/// Fenêtres regroupées par application, dans l'ordre de première apparition.
+type WindowGroups<'a> = Vec<(String, Vec<&'a WindowInfo>)>;
+
+fn group_windows<'a>(windows: impl IntoIterator<Item = &'a WindowInfo>) -> WindowGroups<'a> {
+    let mut groups: WindowGroups<'a> = Vec::new();
+    for w in windows {
+        let k = group_key(w);
+        match groups.iter_mut().find(|(gk, _v)| *gk == k) {
+            Some((_gk, v)) => v.push(w),
+            None => groups.push((k, vec![w])),
+        }
+    }
+    groups
+}
+
+fn window_ids(windows: &[&WindowInfo]) -> Vec<WindowId> {
+    windows.iter().map(|w| w.id).collect()
+}
+
+fn catalog_label(catalog: &dyn AppCatalog, app: &str) -> String {
+    catalog.label(app).unwrap_or_else(|| app.trim_end_matches(".desktop").to_owned())
+}
+
+fn catalog_icon(catalog: &dyn AppCatalog, app: &str) -> IconRef {
+    IconRef::Named(catalog.icon_name(app).unwrap_or_else(|| "application-x-executable".into()))
+}
+
+/// Nom de l'application d'une fenêtre : catalogue, sinon classe, sinon titre.
+fn window_app_label(catalog: &dyn AppCatalog, w: &WindowInfo) -> String {
+    w.app_id.as_deref().and_then(|a| catalog.label(a)).or_else(|| w.wm_class.clone()).unwrap_or_else(|| w.title.clone())
+}
+
+/// Icône de l'application d'une fenêtre, sinon celle de la fenêtre elle-même.
+fn window_icon(catalog: &dyn AppCatalog, w: &WindowInfo) -> IconRef {
+    w.app_id.as_deref().and_then(|a| catalog.icon_name(a)).map(IconRef::Named).unwrap_or(IconRef::Window(w.id))
+}
+
+fn launcher_item(label: String) -> DockItem {
+    DockItem {
+        key: "launcher".into(),
+        kind: ItemKind::Launcher,
+        label,
+        app_id: None,
+        icon: IconRef::Named("view-app-grid-symbolic".into()),
+        running: false,
+        active: false,
+        badge: 0,
+        windows: vec![],
+        folder: None,
+        stack_display: None,
+    }
+}
+
+fn push_stacks(zone: &mut Vec<DockItem>, cfg: &Config) {
+    for s in &cfg.stacks {
+        let path = expand_tilde(&s.path);
+        let label = s.label.clone().or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_else(|| s.path.clone());
+        zone.push(DockItem {
+            key: format!("stack:{}", s.path),
+            kind: ItemKind::Stack,
+            label,
+            app_id: None,
+            icon: IconRef::Named("folder".into()),
+            running: false,
+            active: false,
+            badge: 0,
+            windows: vec![],
+            folder: Some(path),
+            stack_display: Some(s.display),
+        });
+    }
+}
+
+fn minimized_item(catalog: &dyn AppCatalog, w: &WindowInfo) -> DockItem {
+    DockItem {
+        key: format!("min:{}", w.id.0),
+        kind: ItemKind::Minimized,
+        label: w.title.clone(),
+        app_id: w.app_id.clone(),
+        icon: window_icon(catalog, w),
+        running: false,
+        active: false,
+        badge: 0,
+        windows: vec![w.id],
+        folder: None,
+        stack_display: None,
+    }
+}
+
+/// Plusieurs fenêtres réduites d'une même application sous une seule icône avec badge.
+fn minimized_group_item(catalog: &dyn AppCatalog, key: &str, first: &WindowInfo, group: &[&WindowInfo]) -> DockItem {
+    DockItem {
+        key: format!("min-group:{key}"),
+        kind: ItemKind::Minimized,
+        label: format!("{} ({})", window_app_label(catalog, first), group.len()),
+        app_id: first.app_id.clone(),
+        icon: window_icon(catalog, first),
+        running: false,
+        active: false,
+        badge: group.len() as u32,
+        windows: window_ids(group),
+        folder: None,
+        stack_display: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
