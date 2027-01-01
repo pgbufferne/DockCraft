@@ -699,10 +699,10 @@ fn tab_advanced(ui: &mut Ui, c: &Colors, cfg: &mut Config, env: &PrefsEnv, reset
         divider(ui, c);
         ui.horizontal(|ui| {
             if ui.button(s.btn_github).clicked() {
-                let _ = launch::open_path(std::path::Path::new("https://github.com"));
+                let _ = launch::open_path(std::path::Path::new("https://github.com/pgbufferne/DockCraft"));
             }
             if ui.button(s.btn_report_bug).clicked() {
-                let _ = launch::open_path(std::path::Path::new("https://github.com/issues/new"));
+                let _ = launch::open_path(std::path::Path::new("https://github.com/pgbufferne/DockCraft/issues/new"));
             }
             if ui.button(s.btn_copy_sysinfo).clicked() {
                 let info =
