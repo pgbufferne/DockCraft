@@ -18,11 +18,7 @@ pub(super) struct Metrics {
     pub(super) extra: f32,
 }
 
-/// Épaisseur de la bande de contact avec le bord de l'écran quand le Dock est masqué.
-#[cfg(windows)]
-pub(super) const EDGE_PX: f32 = 6.0;
-#[cfg(not(windows))]
-pub(super) const EDGE_PX: f32 = 2.0;
+pub(super) use dockcraft_platform::window::EDGE_PX;
 
 impl Metrics {
     pub(super) fn new(cfg: &Config) -> Self {
