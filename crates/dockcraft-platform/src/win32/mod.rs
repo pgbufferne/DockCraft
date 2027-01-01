@@ -119,8 +119,8 @@ pub(crate) struct Inner {
     /// Identifiants de fenêtres dans l'ordre où elles ont été vues (ordre d'affichage stable :
     /// `EnumWindows` suit l'ordre Z, qui change à chaque changement de focus).
     seen: Mutex<Vec<u64>>,
-    /// Fenêtre enregistrée comme AppBar, le cas échéant.
-    appbar: Mutex<Option<u64>>,
+    /// Fenêtre enregistrée comme AppBar et demande en attente.
+    appbar: Mutex<appbar::State>,
     /// Zone cliquable courante (fenêtre, rectangles relatifs à la fenêtre).
     input: input::Shared,
     input_thread_started: AtomicBool,
@@ -136,7 +136,7 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        if let Some(w) = lock(&self.appbar).take() {
+        if let Some(w) = self.appbar.get_mut().unwrap_or_else(|e| e.into_inner()).take_registered() {
             appbar::remove(hwnd(w));
         }
     }
