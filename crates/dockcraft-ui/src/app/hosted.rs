@@ -4,16 +4,15 @@
 //! L'hôte appelle [`HostedDock::frame`] à chaque image, depuis son propre thread (`FnMut + Send + 'static`) ; le contexte
 //! egui n'existe qu'à ce moment-là, donc `DockApp` est créé **à la première image**.
 //!
-//! Limites de la première intégration : une seule surface, donc ni menu contextuel, ni lanceur, ni pile de dossier,
-//! ni aperçu des fenêtres (leurs demandes sont abandonnées dans `ui_step`) ; les préférences s'ouvrent dans un
-//! processus séparé (`dockcraft --prefs-window`).
+//! Menus, pile de dossier, aperçu, lanceur et préférences passent par les viewports egui, comme sous eframe :
+//! l'hôte donne à chacun la surface Wayland qui convient (popup, overlay ou fenêtre).
 
 use std::{
     path::PathBuf,
     sync::{Arc, OnceLock, mpsc},
 };
 
-use dockcraft_core::{Config, DockPosition};
+use dockcraft_core::{Config, DockPosition, PxRect};
 use dockcraft_platform::{BackendError, DesktopBackend};
 use egui::{Id, LayerId, Pos2, Rect, Ui, UiBuilder, Vec2};
 
@@ -86,6 +85,12 @@ impl HostedDock {
     }
 }
 
+/// Rectangle d'une icône (points, repère de la surface du Dock) → pixels physiques **dans le même repère**, celui
+/// qu'attend `set_window_icon_geometry` : l'origine de la fenêtre à l'écran n'intervient pas.
+fn icon_geometry(r: Rect, ppp: f32) -> PxRect {
+    PxRect::new((r.min.x * ppp).round() as i32, (r.min.y * ppp).round() as i32, (r.width() * ppp).round().max(0.0) as u32, (r.height() * ppp).round().max(0.0) as u32)
+}
+
 /// Placement initial de la surface, **avant** la première image : une layer-surface sans taille ne reçoit pas de
 /// `configure` utilisable, donc l'hôte ne dessine rien tant qu'elle n'est pas placée. Ppp supposé = 1, corrigé dès la
 /// première image par `apply_geometry`.
@@ -109,7 +114,7 @@ pub fn hosted_output(backend: &dyn DesktopBackend, config: &Config) -> Option<St
 
 impl DockApp {
     /// Indique au compositeur où se trouve l'icône de chaque fenêtre (cible de l'animation de minimisation ;
-    /// Wayland : `zwlr_foreign_toplevel_handle_v1.set_rectangle`). Rectangles en pixels physiques **absolus**.
+    /// Wayland : `zwlr_foreign_toplevel_handle_v1.set_rectangle`). Rectangles en pixels physiques, **locaux à la surface du Dock**.
     ///
     /// Seules les icônes de la disposition stabilisée comptent (cf. `settled` dans `paint`) ; un rectangle déjà
     /// transmis n'est pas renvoyé. Un indice qui échoue ne doit jamais gêner le Dock : on réessaie plus tard.
@@ -118,18 +123,13 @@ impl DockApp {
         if hints.is_empty() {
             return;
         }
-        let (Some(dock), Some(origin)) = (self.native, self.win_geom) else { return };
+        let Some(dock) = self.native else { return };
         let live: std::collections::HashSet<_> = self.model().windows.iter().map(|w| w.id).collect();
         self.sent_icon_rects.retain(|id, _| live.contains(id));
 
         let mut retry = false;
         for (id, r) in hints {
-            let px = dockcraft_core::PxRect::new(
-                origin.x + (r.min.x * ppp).round() as i32,
-                origin.y + (r.min.y * ppp).round() as i32,
-                (r.width() * ppp).round().max(0.0) as u32,
-                (r.height() * ppp).round().max(0.0) as u32,
-            );
+            let px = icon_geometry(r, ppp);
             if self.sent_icon_rects.get(&id) == Some(&px) {
                 continue;
             }
@@ -150,10 +150,9 @@ impl DockApp {
 
 // ── contrat des surfaces secondaires ───────────────────────────────────────────────────────────────────────────────
 //
-// Types **neutres** (aucune dépendance vers `dockcraft-layer-host`) qui décrivent ce que le Dock demandera à un hôte
-// capable d'ouvrir plus d'une surface, et ce que l'hôte lui renverra. Rien ne les émet encore : sous l'hôte actuel,
-// `ui_step` abandonne ces fenêtres. Le jour où l'hôte expose ses APIs, le branchement se limite à produire des
-// `SurfaceCommand` à la place de `show_*` et à consommer des `HostEvent`.
+// Types **neutres** (aucune dépendance vers `dockcraft-layer-host`) décrivant un protocole explicite entre le Dock et
+// un hôte. `dockcraft-layer-host` ne s'en sert pas : il ouvre ses surfaces à partir des viewports egui. Rien ne les émet
+// dans le code compilé (`surfaces.rs`, qui les utilise, n'est pas déclaré comme module).
 //
 // Conventions communes :
 // - longueurs en **points logiques**, repère de la surface du Dock (origine en haut à gauche) — la même unité que
@@ -287,8 +286,7 @@ pub enum HostEvent {
     FilesDropped(FileDrop),
 }
 
-/// Ce que l'hôte sait faire ; tout à `false` pour l'hôte actuel (surface unique, pas de glisser-déposer).
-/// Le Dock s'en sert pour choisir entre la surface native et l'abandon décrit en tête de ce module.
+/// Ce qu'un hôte de ce protocole sait faire ; tout à `false` par défaut. Sans effet sur `dockcraft-layer-host`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct HostSurfaceSupport {
     pub popups: bool,
@@ -300,6 +298,13 @@ pub struct HostSurfaceSupport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_geometry_is_local_to_the_dock_surface() {
+        let icon = Rect::from_min_size(Pos2::new(10.0, 4.0), Vec2::splat(48.0));
+        assert_eq!(icon_geometry(icon, 1.0), PxRect::new(10, 4, 48, 48));
+        assert_eq!(icon_geometry(icon, 1.5), PxRect::new(15, 6, 72, 72));
+    }
 
     #[test]
     fn a_request_reports_the_kind_it_replaces() {

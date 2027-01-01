@@ -168,7 +168,7 @@ struct DockApp {
     quit_tx: Option<mpsc::Sender<()>>,
     /// Icônes au repos vues pendant l'image en cours (fenêtre → rectangle en points, repère de la surface).
     icon_hints: Vec<(WindowId, egui::Rect)>,
-    /// Dernier rectangle (px absolus) transmis à `set_window_icon_geometry` pour chaque fenêtre.
+    /// Dernier rectangle (px physiques, locaux à la surface) transmis à `set_window_icon_geometry` pour chaque fenêtre.
     sent_icon_rects: HashMap<WindowId, PxRect>,
 }
 
